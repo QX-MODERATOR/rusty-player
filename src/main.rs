@@ -270,7 +270,8 @@ enum Action {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     if args.first() == Some(&PathBuf::from("--version")) {
-        println!("{}", env!("CARGO_PKG_VERSION"));
+        // Those that came before it do not know the second word.
+        println!("{}{}", env!("CARGO_PKG_VERSION"), if args.get(1) == Some(&PathBuf::from("native")) { " native" } else { "" });
         return Ok(());
     }
     // Makes the edition that brings Whisper: a folder, and what the new file is called.
@@ -287,17 +288,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return native::run(own, args.split_off(asked as usize));
     }
     // One that was out of the way stays there after an update.
-    let (mut small, mut behind, mut away) = (false, false, false);
-    if args.first() == Some(&PathBuf::from("--updated")) {
-        small = args.iter().any(|a| a.as_os_str() == "small");
-        behind = args.iter().any(|a| a.as_os_str() == "behind");
-        away = args.iter().any(|a| a.as_os_str() == "away");
-        if let Some(pid) = args.get(1).and_then(|p| p.to_str()?.parse().ok()) {
-            update::follow(pid);
-        }
-        args.clear();
-    }
-    pin::name();
+    let (small, behind, away) = update::follows(&mut args);
+    pin::name(pin::PLAYER);
     update::clean();
     let check_window = cfg!(debug_assertions) && args.first() == Some(&PathBuf::from("--smoke-window"));
     let smoke = check_window || cfg!(debug_assertions) && args.first() == Some(&PathBuf::from("--smoke"));
@@ -1030,7 +1022,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 "update:fetch" => {
                     let (tell, Some(new)) = (teller.clone(), news.clone()) else { return };
-                    std::thread::spawn(move || tell.send_event(Action::Fetched(update::fetch(&new).map_err(|e| e.to_string()))));
+                    std::thread::spawn(move || tell.send_event(Action::Fetched(update::fetch(&new, false).map_err(|e| e.to_string()))));
                     return;
                 }
                 "update:restart" => {

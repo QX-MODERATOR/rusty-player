@@ -1,6 +1,7 @@
 //! The player without a page: its window is drawn by `draw`, its songs are played by `sound`.
 mod cards;
 mod disc;
+mod news;
 
 use crate::{
     art,
@@ -8,14 +9,15 @@ use crate::{
     cover::Art,
     draw::{decode, rect, Align, Bitmap, Gfx, Layer, Painter, Rect, TextStyle, MONO},
     glass::Glass,
-    kind, lyrics, online, remote, scan_folder,
+    kind, lyrics, online, pin, remote, scan_folder,
     session::Session,
     song,
     sound::{self, Heard, Sound},
-    suggest, tube, web, Action, Covers, HUES, TYPES,
+    suggest, tube, update, web, Action, Covers, HUES, TYPES,
 };
 use cards::{Card, Do, What, TOOLS};
 use disc::{Disc, Listened};
+use news::News;
 use serde_json::{json, Value};
 use std::{
     cell::{Cell, RefCell},
@@ -326,6 +328,11 @@ struct Player {
     listened: Listened,
     /// For which song and queue it was thought about what could come next.
     thought: Option<(Option<PathBuf>, usize)>,
+    news: News,
+    /// The icon beside the clock, while the window is away.
+    tray: Option<crate::tray::Tray>,
+    /// This was all.
+    quit: bool,
 }
 
 const PAD: f32 = 14.0;
@@ -1292,7 +1299,7 @@ impl Player {
         }
     }
     /// Says whether the program ends.
-    fn act(&mut self, spot: Spot) -> bool {
+    fn act(&mut self, spot: Spot) {
         if !matches!(spot, Spot::Do(_)) {
             self.close_all();
         }
@@ -1300,7 +1307,7 @@ impl Player {
             Spot::Do(what) => self.perform(what),
             Spot::Settings => self.open(What::Settings),
             Spot::Help => self.open(What::Keys),
-            Spot::Close => return true,
+            Spot::Close => self.shut(),
             Spot::Minimize => self.window.set_minimized(true),
             Spot::Maximize => self.window.set_maximized(!self.window.is_maximized()),
             Spot::Add => self.ask_files(),
@@ -1371,7 +1378,6 @@ impl Player {
             Spot::Search | Spot::Seek | Spot::Volume | Spot::Move | Spot::List => (),
         }
         self.dirty = true;
-        false
     }
     fn ask_files(&self) {
         let (dialog, proxy) = (rfd::FileDialog::new().set_parent(&self.window), self.proxy.clone());
@@ -1431,34 +1437,33 @@ impl Player {
             _ => (),
         }
     }
-    fn chars(&mut self, typed: &RefCell<Vec<u16>>) -> bool {
+    fn chars(&mut self, typed: &RefCell<Vec<u16>>) {
         let new = std::mem::take(&mut *typed.borrow_mut());
-        char::decode_utf16(new).flatten().any(|c| self.char(c))
+        char::decode_utf16(new).flatten().for_each(|c| self.char(c));
     }
     /// A character, as the keyboard of the user has it. Ctrl and a letter come as one of the first 26.
-    fn char(&mut self, c: char) -> bool {
+    fn char(&mut self, c: char) {
         if !self.cards.is_empty() {
-            self.card_char(c);
-            return false;
+            return self.card_char(c);
         }
         if self.typing && c == '\u{16}' {
             self.find.extend(song::paste_text(self.window.hwnd()).unwrap_or_default().chars().filter(|c| !c.is_control()));
             (self.scroll, self.dirty) = (0.0, true);
-            return false;
+            return;
         }
         if self.typing && !c.is_control() {
             self.find.push(c);
             (self.scroll, self.dirty) = (0.0, true);
-            return false;
+            return;
         }
         let spot = match c {
             '\u{f}' if self.keys.shift_key() => Spot::Folder,
             '\u{f}' => Spot::Add,
             '\u{6}' => {
                 (self.typing, self.dirty) = (true, true);
-                return false;
+                return;
             }
-            _ if self.typing => return false,
+            _ if self.typing => return,
             _ => match c.to_ascii_lowercase() {
                 ' ' | 'k' => Spot::Play,
                 '?' => Spot::Help,
@@ -1469,10 +1474,10 @@ impl Player {
                 'r' => Spot::Repeat,
                 'q' => Spot::Queue,
                 'l' => Spot::Lyrics,
-                _ => return false,
+                _ => return,
             },
         };
-        self.act(spot)
+        self.act(spot);
     }
     fn wheel(&mut self, by: f32) {
         if !self.cards.is_empty() {
@@ -1647,8 +1652,20 @@ fn opened(dir: &Path, path: &Path) -> sound::Open {
     }
 }
 
-pub fn run(dir: PathBuf, given: Vec<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
+pub fn run(dir: PathBuf, mut given: Vec<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
+    // One that was out of the way stays there after an update.
+    let (small, behind, away) = update::follows(&mut given);
+    pin::name(pin::NATIVE);
+    update::clean();
     fs::create_dir_all(&dir)?;
+    let asked = (given.first() == Some(&PathBuf::from("--play"))).then(|| given.get(1).map_or(String::new(), |id| id.to_string_lossy().into_owned()));
+    // One that is open already does it.
+    if asked.as_ref().map_or_else(|| remote::open(&dir, &given), |id| remote::ask(&dir, id)) {
+        return Ok(());
+    }
+    if asked.is_some() {
+        given.clear();
+    }
     // What is typed, from Windows itself: the events of the window do not always say which letter it was.
     let typed: Rc<RefCell<Vec<u16>>> = Rc::default();
     let hears = typed.clone();
@@ -1678,7 +1695,9 @@ pub fn run(dir: PathBuf, given: Vec<PathBuf>) -> Result<(), Box<dyn std::error::
         .with_title("Rusty Music")
         .with_inner_size(LogicalSize::new(960., 560.))
         .with_min_inner_size(LogicalSize::new(440., 460.))
-        .with_visible(false)
+        // One that stays behind others is there at once, or it would come before them.
+        .with_visible((small || behind) && !away)
+        .with_focused(!small && !behind)
         .build(&events)?;
     let glass = Glass::new(window.hwnd())?;
     let gfx = Gfx::new(glass.above.Compositor()?)?;
@@ -1795,6 +1814,9 @@ pub fn run(dir: PathBuf, given: Vec<PathBuf>) -> Result<(), Box<dyn std::error::
         plays: suggest::Plays::load(&dir.join("plays.json")),
         listened: Listened::default(),
         thought: None,
+        news: News::new(),
+        tray: None,
+        quit: false,
         dir,
     };
     p.sound.volume(volume);
@@ -1808,13 +1830,26 @@ pub fn run(dir: PathBuf, given: Vec<PathBuf>) -> Result<(), Box<dyn std::error::
             p.sound.seek(to);
         }
     } else {
-        p.add(given);
+        p.open_files(given);
+    }
+    if let Some(id) = asked {
+        let _ = p.proxy.send_event(Action::Play(id));
     }
     let fit = |p: &Player| drop(p.glass.fit(p.window.inner_size(), p.window.scale_factor(), p.window.is_maximized()));
     fit(&p);
     p.draw();
-    p.window.set_visible(true);
-    p.window.set_focus();
+    if away {
+        p.hide();
+    } else if small {
+        p.window.set_minimized(true);
+    } else if !behind {
+        p.window.set_visible(true);
+        p.window.set_focus();
+    }
+    p.welcome();
+    if let Err(e) = remote::listen(&p.dir, p.proxy.clone()) {
+        eprintln!("Others cannot open songs here {e}");
+    }
     let mut frame = Instant::now();
     crate::desk::watch(p.proxy.clone());
     let own = p.window.id();
@@ -1827,6 +1862,9 @@ pub fn run(dir: PathBuf, given: Vec<PathBuf>) -> Result<(), Box<dyn std::error::
             let (s, (x, y)) = (p.scale(), pressed.get());
             p.pointer = (x as f32 / s, y as f32 / s);
         }
+        if let Event::WindowEvent { event: WindowEvent::MouseInput { .. } | WindowEvent::CursorMoved { .. } | WindowEvent::KeyboardInput { .. } | WindowEvent::MouseWheel { .. }, .. } = &event {
+            p.news.touch();
+        }
         match event {
             Event::UserEvent(a) => match a {
                 Action::Sound(h) => p.heard(h),
@@ -1837,7 +1875,24 @@ pub fn run(dir: PathBuf, given: Vec<PathBuf>) -> Result<(), Box<dyn std::error::
                     // Windows puts the others in their places first.
                     p.look_at = p.look_at.min(Instant::now() + Duration::from_millis(60));
                 }
-                Action::Hand(what, by) => p.touch_desk(what, by),
+                Action::Hand(what, by) => {
+                    p.news.touch();
+                    p.touch_desk(what, by);
+                }
+                Action::News(what) => p.news_came(what),
+                Action::Fetched(done) => p.news_fetched(done),
+                Action::Pin(tries) => p.try_pin(tries),
+                Action::Pinned(is) => p.say(if is { "Rusty Music stays in the taskbar" } else { "Not pinned" }),
+                Action::Tray(what) => p.beside_clock(what),
+                Action::Open(files) => {
+                    p.show();
+                    p.open_files(files);
+                }
+                Action::Play(id) => {
+                    if let Some(i) = p.files.iter().position(|t| remote::is(&t.path, &id)) {
+                        p.select(i, true, None);
+                    }
+                }
                 Action::Heard(path, what) => p.known(path, what),
                 Action::Picture(path, side, bytes) => {
                     let on = p.track().is_some_and(|t| t.path == path);
@@ -1881,7 +1936,7 @@ pub fn run(dir: PathBuf, given: Vec<PathBuf>) -> Result<(), Box<dyn std::error::
                 _ => (),
             },
             Event::WindowEvent { event, .. } => match event {
-                WindowEvent::CloseRequested => *flow = ControlFlow::Exit,
+                WindowEvent::CloseRequested => p.shut(),
                 WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                     fit(&p);
                     p.draw_record();
@@ -1893,9 +1948,7 @@ pub fn run(dir: PathBuf, given: Vec<PathBuf>) -> Result<(), Box<dyn std::error::
                 WindowEvent::ModifiersChanged(m) => p.keys = m,
                 WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                     // What was typed before it comes first.
-                    if p.chars(&typed) {
-                        *flow = ControlFlow::Exit;
-                    }
+                    p.chars(&typed);
                     p.key(&event.logical_key, event.physical_key);
                     p.hide_tip();
                 }
@@ -1938,19 +1991,21 @@ pub fn run(dir: PathBuf, given: Vec<PathBuf>) -> Result<(), Box<dyn std::error::
                     if down == Some(Spot::Volume) {
                         p.prefs.set("volume", p.volume);
                     }
-                    if down.is_some() && down == p.spot().map(|s| s.1) && p.act(down.unwrap()) {
-                        *flow = ControlFlow::Exit;
+                    if let Some(d) = down.filter(|_| down == p.spot().map(|s| s.1)) {
+                        p.act(d);
                     }
                     p.dirty = true;
                 }
                 WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Right, .. } => p.context(),
                 _ => (),
             },
-            Event::LoopDestroyed => p.keep_place(),
+            Event::LoopDestroyed => {
+                p.keep_place();
+                p.tray = None;
+            }
             Event::MainEventsCleared => {
-                if p.chars(&typed) {
-                    *flow = ControlFlow::Exit;
-                }
+                p.chars(&typed);
+                p.run_news();
                 if p.message.is_some_and(|m| m <= Instant::now()) {
                     p.message = None;
                     let _ = p.toast.visual.SetIsVisible(false);
@@ -1976,11 +2031,16 @@ pub fn run(dir: PathBuf, given: Vec<PathBuf>) -> Result<(), Box<dyn std::error::
                 if p.fresh || p.moving.get() {
                     p.draw_cards();
                 }
-                if *flow != ControlFlow::Exit {
+                if p.quit {
+                    *flow = ControlFlow::Exit;
+                } else {
                     let soon = p.moving.get().then(|| Instant::now() + Duration::from_millis(16));
                     let look = p.looks().map(|_| p.look_at);
-                    let next =
-                        [p.playing.then_some(frame), p.message, p.tip_at, soon, look, p.desk.as_ref().and_then(|d| d.view.due())].into_iter().flatten().chain(p.leaving.iter().map(|l| l.1)).min();
+                    let next = [p.playing.then_some(frame), p.message, p.tip_at, soon, look, p.news_due(), p.desk.as_ref().and_then(|d| d.view.due())]
+                        .into_iter()
+                        .flatten()
+                        .chain(p.leaving.iter().map(|l| l.1))
+                        .min();
                     *flow = next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
                 }
             }

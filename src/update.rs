@@ -16,6 +16,8 @@ use windows::Win32::{
     System::Threading::{OpenProcess, WaitForSingleObject, CREATE_NO_WINDOW, PROCESS_SYNCHRONIZE},
 };
 
+/// The player without a page does not become one with a page.
+pub const OTHER: &str = "The new version is the player of before";
 const REPO: &str = "QX-MODERATOR/rusty-player";
 const FILE: &str = "rusty-music.exe";
 /// Nothing this program has a reason to be bigger than.
@@ -77,11 +79,12 @@ fn old(exe: &Path) -> PathBuf {
     exe.with_extension("old.exe")
 }
 /// Fetch it and put it in the place of this program, which only has to start it and end then.
-pub fn fetch(r: &Release) -> Result<(), Box<dyn Error>> {
+/// `native`: it has to be a player without a page as well.
+pub fn fetch(r: &Release, native: bool) -> Result<(), Box<dyn Error>> {
     let bytes = online::fresh(&r.url)?;
-    replace(&std::env::current_exe()?, &bytes, r)
+    replace(&std::env::current_exe()?, &bytes, r, native)
 }
-fn replace(exe: &Path, bytes: &[u8], r: &Release) -> Result<(), Box<dyn Error>> {
+fn replace(exe: &Path, bytes: &[u8], r: &Release, native: bool) -> Result<(), Box<dyn Error>> {
     if bytes.len() as u64 != r.size || sum(bytes) != r.sum {
         return Err("What arrived is not what was published".into());
     }
@@ -89,8 +92,12 @@ fn replace(exe: &Path, bytes: &[u8], r: &Release) -> Result<(), Box<dyn Error>> 
     let swapped = (|| -> Result<(), Box<dyn Error>> {
         // Its folder may belong to administrators.
         fs::write(&new, bytes).map_err(|_| "Rusty Music may not change files in its folder")?;
-        if says(&new).as_deref() != Some(&r.version) {
+        let answer = says(&new).unwrap_or_default();
+        if answer.split(' ').next() != Some(&r.version) {
             return Err("The new version does not start on this PC".into());
+        }
+        if native && !answer.ends_with(" native") {
+            return Err(OTHER.into());
         }
         let _ = fs::remove_file(old(exe));
         // Windows lets a program that is running be renamed, but not overwritten.
@@ -103,9 +110,9 @@ fn replace(exe: &Path, bytes: &[u8], r: &Release) -> Result<(), Box<dyn Error>> 
     }
     swapped
 }
-/// What a program answers to `--version`, if it does so soon.
+/// What a program answers to `--version native`, if it does so soon. Those with a page say only the number.
 fn says(exe: &Path) -> Option<String> {
-    let mut p = Command::new(exe).arg("--version").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).spawn().ok()?;
+    let mut p = Command::new(exe).args(["--version", "native"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).spawn().ok()?;
     // Whoever looks for viruses wants to see a new program first.
     let until = Instant::now() + Duration::from_secs(20);
     while p.try_wait().ok()?.is_none() {
@@ -122,6 +129,8 @@ fn says(exe: &Path) -> Option<String> {
 /// `small`, `behind`, `away`: how the window of this one is, for the next.
 pub fn restart(small: bool, behind: bool, away: bool) -> io::Result<()> {
     let mut next = Command::new(std::env::current_exe().map(|e| if e.exists() { e } else { back(&e) })?);
+    // The same player again, however it was opened.
+    next.args((std::env::args_os().nth(1).as_deref() == Some("--native".as_ref())).then_some("--native"));
     next.args(["--updated", &std::process::id().to_string()]);
     next.args(small.then_some("small")).args(behind.then_some("behind")).args(away.then_some("away")).spawn().map(drop)
 }
@@ -129,8 +138,20 @@ pub fn restart(small: bool, behind: bool, away: bool) -> io::Result<()> {
 fn back(exe: &Path) -> PathBuf {
     exe.with_extension("").with_extension("exe")
 }
-/// The program before this one: wait for it.
-pub fn follow(pid: u32) {
+/// If this one was started by the version before it, wait until that has ended. How its window was: small, behind
+/// others, away.
+pub fn follows(args: &mut Vec<PathBuf>) -> (bool, bool, bool) {
+    if args.first().is_none_or(|a| a.as_os_str() != "--updated") {
+        return (false, false, false);
+    }
+    let all = std::mem::take(args);
+    if let Some(pid) = all.get(1).and_then(|p| p.to_str()?.parse().ok()) {
+        follow(pid);
+    }
+    let was = |how: &str| all.iter().any(|a| a.as_os_str() == how);
+    (was("small"), was("behind"), was("away"))
+}
+fn follow(pid: u32) {
     unsafe {
         if let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
             WaitForSingleObject(p, 15_000);
@@ -171,6 +192,15 @@ mod tests {
         assert_eq!(read(b"{\"message\":\"Not Found\"}", "0.9.1"), None);
     }
     #[test]
+    fn the_next_one_is_like_the_last() {
+        let mut args: Vec<PathBuf> = ["--updated", "0", "behind", "away"].map(PathBuf::from).to_vec();
+        assert_eq!(follows(&mut args), (false, true, true));
+        assert!(args.is_empty());
+        let mut args = vec![PathBuf::from("away.mp3")];
+        assert_eq!(follows(&mut args), (false, false, false));
+        assert_eq!(args.len(), 1);
+    }
+    #[test]
     fn a_wrong_file_changes_nothing() {
         assert_eq!(sum(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
         let dir = std::env::temp_dir().join(format!("rusty-update-{}", std::process::id()));
@@ -178,9 +208,9 @@ mod tests {
         let exe = dir.join("Rusty Music 1.0.exe");
         fs::write(&exe, "the old one").unwrap();
         let mut r = read(&answer("v0.10.0", URL), "0.9.1").unwrap();
-        assert!(replace(&exe, b"something", &r).is_err(), "not what was published");
+        assert!(replace(&exe, b"something", &r, true).is_err(), "not what was published");
         r.sum = sum(b"something");
-        assert!(replace(&exe, b"something", &r).is_err(), "not a program");
+        assert!(replace(&exe, b"something", &r, true).is_err(), "not a program");
         assert_eq!(fs::read_to_string(&exe).unwrap(), "the old one");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         assert_eq!(back(&old(&exe)), exe);

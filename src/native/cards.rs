@@ -59,6 +59,10 @@ pub(super) enum Do {
     Field(usize),
     Save,
     Clear,
+    Pin,
+    /// Look for a new version, and fetch it.
+    News,
+    Fetch,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Act {
@@ -141,6 +145,7 @@ pub(super) enum What {
     Details { path: PathBuf, rows: Vec<(String, String)> },
     Rename { path: PathBuf, known: bool, fields: [Field; 2], on: usize },
     Clear,
+    News,
     Pick { which: Which, by: Rect },
 }
 pub(super) struct Card {
@@ -157,6 +162,9 @@ impl Card {
     pub(super) fn is_settings(&self) -> bool {
         matches!(self.what, What::Settings)
     }
+    pub(super) fn is_news(&self) -> bool {
+        matches!(self.what, What::News)
+    }
 }
 
 enum Kind {
@@ -165,6 +173,8 @@ enum Kind {
     Modes,
     Hues,
     Go,
+    /// Something to press that says how it is.
+    State(String),
     Bad,
     Place(usize),
 }
@@ -376,6 +386,7 @@ impl Player {
                 What::Details { path, rows } => me.draw_details(g, a, y, path, rows, thumb.as_deref(), &mut spots),
                 What::Rename { path, known, fields, on } => me.draw_rename(g, a, web::of(path).is_some(), *known, fields, *on, &mut spots),
                 What::Clear => me.draw_clear(g, a, &mut spots),
+                What::News => me.draw_news(g, a, y, &mut spots),
                 What::Pick { which, .. } => me.draw_pick(g, a, y, *which, &mut spots),
             }
         });
@@ -415,6 +426,10 @@ impl Player {
             What::Details { rows, .. } => middle(380.0, 16.0 + 38.0 + 100.0 + self.facts_high(rows, 380f32.min(w - 32.0)) + 32.0 + 44.0),
             What::Rename { known, .. } => middle(380.0, 16.0 + 40.0 + if *known { 30.0 } else { 0.0 } + 2.0 * 74.0 + 36.0 + 18.0),
             What::Clear => middle(320.0, 158.0),
+            What::News => {
+                let (text, notes) = self.news_high(340f32.min(w - 32.0));
+                middle(340.0, 52.0 + text + notes + 72.0)
+            }
             What::Pick { which, by } => {
                 let high = self.choices(*which).0.len() as f32 * 38.0 + 10.0;
                 let below = by.bottom() + 4.0 + high <= h - 12.0;
@@ -488,6 +503,16 @@ impl Player {
                 note: "",
             },
             Group {
+                title: "Program",
+                cells: vec![
+                    go("tile-pin", 0x0a84ff, "Pin to taskbar", Do::Pin),
+                    switch("tile-stays", 0xff9500, "Keep playing when closed", "stays", on("stays", true)),
+                    switch("tile-bell", 0xff3b30, "Update automatically", "updates", on("updates", true)),
+                    Cell { tile: "tile-update", color: 0x34c759, label: "Check for updates".into(), kind: Kind::State(self.news.state.clone()), act: Some(Do::News) },
+                ],
+                note: "Closed, the player goes on beside the clock; right-click its icon to quit. It asks GitHub for a new version when it opens and every six hours, and changes to it once nothing plays.",
+            },
+            Group {
                 title: "",
                 cells: vec![go("tile-keys", 0x636366, "Keyboard shortcuts", Do::Keys), Cell { tile: "", color: 0, label: "Reset toolbar and glass".into(), kind: Kind::Bad, act: Some(Do::Reset) }],
                 note: "",
@@ -557,7 +582,7 @@ impl Player {
             g.fill(box_, 14.0, cell);
             for (i, c) in group.cells.iter().enumerate() {
                 let r = rect(box_.x, y + i as f32 * CELL, box_.w, CELL);
-                if matches!(c.kind, Kind::Go | Kind::Bad) && c.act.is_some_and(|d| self.hot(d)) {
+                if matches!(c.kind, Kind::Go | Kind::State(_) | Kind::Bad) && c.act.is_some_and(|d| self.hot(d)) {
                     // The corners of the group stay round.
                     g.clip(r);
                     let (up, down) = (if i == 0 { 0.0 } else { 14.0 }, if i + 1 == group.cells.len() { 0.0 } else { 14.0 });
@@ -652,9 +677,14 @@ impl Player {
                 }
                 right = end - 100.0;
             }
-            Kind::Go => {
+            Kind::Go | Kind::State(_) => {
                 g.icon("tile-go", rect(end - 13.0, r.cy() - 8.0, 16.0, 16.0), p.dim.alpha(p.dim.a * 0.7), false);
                 right = end - 16.0;
+                if let Kind::State(s) = &c.kind {
+                    let wide = g.measure(s, 13.0, 400) + 2.0;
+                    right -= wide;
+                    g.text(s, rect(right, r.y, wide, r.h), style(13.0, 400, p.dim).right());
+                }
             }
             Kind::Bad => return g.text(&c.label, r, style(14.5, 400, self.bad()).middle()),
         }
@@ -928,6 +958,40 @@ impl Player {
         spots.push((b, Spot::Do(Do::Clear)));
     }
 
+    fn news_text(&self) -> String {
+        match &self.news.why {
+            Some(why) => format!("{why}. Nothing was changed."),
+            None if self.news.fetching => "Getting the new version…".into(),
+            None => "A new version is here. The player closes for a moment and opens on the same song.".into(),
+        }
+    }
+    /// How high the text and the list of what is new are.
+    fn news_high(&self, wide: f32) -> (f32, f32) {
+        let high = |s: &str, w: f32| self.gfx.shared.measure(s, 13.0, 400, Some(w)).1;
+        let notes = self.news.fresh.iter().flat_map(|r| &r.notes).map(|n| high(n, wide - 62.0) + 5.0).sum::<f32>();
+        (high(&self.news_text(), wide - 40.0), if notes > 0.0 { notes + 14.0 } else { 0.0 })
+    }
+    fn draw_news(&self, g: &mut Painter, a: Rect, scroll: f32, spots: &mut Vec<(Rect, Spot)>) {
+        let (p, (high, _)) = (self.palette, self.news_high(a.w));
+        let Some(new) = &self.news.fresh else { return };
+        g.clip(rect(1.0, 1.0, a.w - 2.0, a.h - 62.0));
+        g.text(&format!("Rusty Music {}", new.version), rect(16.0, 16.0 + scroll, a.w - 32.0, 26.0), style(17.0, 600, p.text).middle());
+        g.text(&self.news_text(), rect(20.0, 48.0 + scroll, a.w - 40.0, high), TextStyle { wrap: true, ..style(13.0, 400, p.dim).middle() });
+        let mut y = 48.0 + scroll + high + 14.0;
+        for n in &new.notes {
+            let high = self.gfx.shared.measure(n, 13.0, 400, Some(a.w - 62.0)).1;
+            g.circle(29.0, y + 9.0, 2.2, p.accent);
+            g.text(n, rect(40.0, y, a.w - 62.0, high), TextStyle { wrap: true, ..style(13.0, 400, p.text) });
+            y += high + 5.0;
+        }
+        g.unclip();
+        let (half, y) = ((a.w - 40.0) / 2.0, a.h - 52.0);
+        self.button(g, rect(16.0, y, half, 36.0), "Later", false, Do::Done, spots);
+        if !self.news.fetching {
+            self.button(g, rect(24.0 + half, y, half, 36.0), "Update", true, Do::Fetch, spots);
+        }
+    }
+
     // What is done on them.
     pub(super) fn perform(&mut self, what: Do) {
         match what {
@@ -951,6 +1015,7 @@ impl Player {
                             self.forget_plays();
                         }
                     }
+                    "updates" => self.updates_changed(),
                     "words" if on => self.find_words(),
                     "words" => self.sheet = Sheet::None,
                     _ => (),
@@ -1005,6 +1070,9 @@ impl Player {
                 }
             }
             Do::Save => self.rename(),
+            Do::Pin => self.pin(),
+            Do::News => self.ask_for_news(),
+            Do::Fetch => self.get_news(),
             Do::Clear => {
                 self.close_all();
                 self.sound.stop();
@@ -1390,7 +1458,8 @@ mod tests {
     #[test]
     fn everything_has_its_icon() {
         let none = icon("no such icon");
-        for name in ["blend", "loud", "moon", "sun", "brush", "drop", "words", "letters", "record", "layers", "hand", "star", "grid", "keys", "back", "go", "choose"] {
+        for name in ["blend", "loud", "moon", "sun", "brush", "drop", "words", "letters", "record", "layers", "hand", "star", "pin", "stays", "bell", "update", "grid", "keys", "back", "go", "choose"]
+        {
             assert_ne!(icon(&format!("tile-{name}")), none, "{name}");
         }
         assert!(TOOLS.iter().filter(|t| !t.3.is_empty()).all(|t| icon(t.3) != none));

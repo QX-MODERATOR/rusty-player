@@ -1175,6 +1175,10 @@ impl Disc {
     pub fn set_seen(&mut self, seen: bool) {
         self.seen = seen;
     }
+    /// Somebody holds the record or its arm.
+    pub fn held(&self) -> bool {
+        self.hand.is_some()
+    }
     pub fn seen(&self) -> bool {
         self.seen
     }
