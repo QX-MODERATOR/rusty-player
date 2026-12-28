@@ -1,14 +1,13 @@
-# Rusty Music 0.1.11 (beta)
+# Rusty Music 0.1.12 (beta)
 
-New: **a first look at the next player, written in Rust alone.** Everything you know stays as it is; the new one is there to try.
+New: **lyrics for many more songs.**
 
-- Draws its own window and plays its own sound, without WebView2
-- Songs, lists, menus and buttons move smoothly; *Reduce motion* switches that off
-- Plays files, videos, YouTube and Spotify links, and puts the record on your desktop
-- Starts with your queue and your settings, once this version has been open, and keeps its own from then on
-- Does not write lyrics with AI yet
+- Looks inside the song file, in an `.lrc` file beside it, at LRCLIB and now at YouTube Music as well
+- Understands the messy names of downloaded songs, and uses the artist and title saved in the file
+- Songs that had no lyrics are looked for again the next time you play them
+- If only another version of a song has lyrics, they are shown without following the music
 
-**To try it**, copy `rusty-music.exe`, name the copy `Rusty Music Native.exe` and open it.
+**The next player, written in Rust alone**, is still there to try: copy `rusty-music.exe`, name the copy `Rusty Music Native.exe` and open it. It does not need WebView2, and does not write lyrics with AI yet.
 
 ### Which file?
 
@@ -21,7 +20,7 @@ New: **a first look at the next player, written in Rust alone.** Everything you 
 - **Finds your music:** looks through your disks for songs and skips voice messages, games and recordings
 - **Album covers:** from the file, its folder, Deezer or YouTube
 - **Recognises songs by their sound:** *Listen and identify* asks AcoustID what a recording is
-- **Lyrics:** they open by themselves and light up word by word, if LRCLIB has them
+- **Lyrics:** they open by themselves and light up word by word, if LRCLIB or YouTube Music has them
 - **Suggestions:** three songs of your queue that could come next
 - **Easy listening:** blended songs, even loudness and a sleep timer
 - **Remembers your place:** opens on the same song, at the same second
@@ -29,7 +28,7 @@ New: **a first look at the next player, written in Rust alone.** Everything you 
 
 ### Privacy
 
-No account and no tracking. Finding covers sends song names to Deezer and YouTube and, for songs they do not know, a code made of their sound to AcoustID. The sound itself never leaves your computer. Finding lyrics sends artist and title to LRCLIB, and Arabic ones to Deezer as well. Lyrics by AI are written on your computer and sent nowhere. Both can be turned off in the settings, and so can asking GitHub for new versions.
+No account and no tracking. Finding covers sends song names to Deezer and YouTube and, for songs they do not know, a code made of their sound to AcoustID. The sound itself never leaves your computer. Finding lyrics sends artist and title to LRCLIB and YouTube Music, and Arabic ones to Deezer as well. Lyrics by AI are written on your computer and sent nowhere. Both can be turned off in the settings, and so can asking GitHub for new versions.
 
 Your Chrome history is read only if you allow it, and only on your computer. Songs from the web are played by YouTube, which sees which ones you play. The new player gets their sound with yt-dlp, which it downloads from GitHub the first time.
 
