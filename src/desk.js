@@ -757,6 +757,18 @@ window.setSeen = (value) => {
   tick();
 };
 
+// Whether it is away from the upper edge of the screen.
+let awayAt;
+window.setAway = (value) => {
+  clearTimeout(awayAt);
+  const light = $("glow").classList;
+  if (value) light.add("edge");
+  else awayAt = setTimeout(() => light.remove("edge"), 900);
+  // So that the change can be seen.
+  $("glow").offsetWidth;
+  light.toggle("away", value);
+};
+
 // —— What the player says.
 const hears = {
   song(s) {

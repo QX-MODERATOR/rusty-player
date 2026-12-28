@@ -1,10 +1,10 @@
-# Rusty Music 0.1.8 (beta)
+# Rusty Music 0.1.9 (beta)
 
-New: **updates by themselves, and a record that always shows.**
+New: **a calmer record over your windows.**
 
-- The record and its lyrics now show whatever other programs lie on the wallpaper
-- New versions are installed by themselves, and open when nothing plays. *Update automatically* in the settings turns that off
-- *Pin to taskbar* now pins by itself; Windows only asks you to confirm
+- Only maximized windows move the record now; it stays in its corner over smaller ones, and fades out while their buttons are there
+- It glides to its place instead of jumping
+- Its glow ends softly everywhere
 
 ### Highlights
 

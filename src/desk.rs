@@ -3,9 +3,12 @@
 //! What it looks like, and what a click means, is up to its page. Parts are (c) 2026 Smooth contributors, under the
 //! MIT licence in LICENSE-MIT.
 use crate::Action;
-use std::sync::{
-    atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed},
-    Mutex,
+use std::{
+    sync::{
+        atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
 };
 use tao::{
     dpi::PhysicalSize,
@@ -18,7 +21,7 @@ use windows::{
     Win32::{
         Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::{
-            Dwm::{DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_CLOAKED, DWMWA_EXCLUDED_FROM_PEEK, DWMWA_EXTENDED_FRAME_BOUNDS},
+            Dwm::{DwmFlush, DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_CLOAKED, DWMWA_EXCLUDED_FROM_PEEK, DWMWA_EXTENDED_FRAME_BOUNDS},
             Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, GetMonitorInfoW, MonitorFromWindow, ScreenToClient, SetWindowRgn, MONITORINFO, MONITOR_DEFAULTTOPRIMARY, RGN_OR},
         },
         System::LibraryLoader::GetModuleHandleW,
@@ -58,6 +61,9 @@ pub struct Desk {
     /// Whether it takes clicks there.
     hands: bool,
     out: bool,
+    /// Not at the upper edge of the screen, if the page was told.
+    away: Option<bool>,
+    glide: Glide,
 }
 
 fn tell(what: Action) {
@@ -176,8 +182,12 @@ fn holds(a: &RECT, b: &RECT) -> bool {
 fn meets(a: &RECT, b: &RECT) -> bool {
     a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
 }
-/// Where the buttons to close, maximize and minimize are, of every window whose buttons can be seen.
-fn buttons(all: &[(HWND, RECT)], scale: f64) -> Vec<RECT> {
+/// Whether a window is as high as the screen: maximized, or put on one half of it.
+fn fills(r: &RECT, area: &RECT) -> bool {
+    r.top <= area.top && r.bottom >= area.bottom
+}
+/// Every window whose buttons to close, maximize and minimize can be seen, and where these are.
+fn buttons(all: &[(HWND, RECT)], scale: f64) -> Vec<(RECT, RECT)> {
     let corner = |(i, (h, r)): (usize, &(HWND, RECT))| {
         // Many programs draw their own, so it is at least the usual size.
         let mut b = RECT { left: r.right - (BUTTONS.0 * scale) as i32, bottom: r.top + (BUTTONS.1 * scale) as i32, ..*r };
@@ -188,7 +198,7 @@ fn buttons(all: &[(HWND, RECT)], scale: f64) -> Vec<RECT> {
                 b.bottom = b.bottom.max(whole.top + told.bottom);
             }
         }
-        (!all[..i].iter().any(|(_, f)| holds(f, &b))).then_some(b)
+        (!all[..i].iter().any(|(_, f)| holds(f, &b))).then_some((*r, b))
     };
     all.iter().enumerate().filter_map(corner).collect()
 }
@@ -222,6 +232,107 @@ pub fn watch(player: EventLoopProxy<Action>) {
     }
 }
 
+/// What moves by itself, like something on a soft spring: it may be sent elsewhere at any time without a jerk.
+#[derive(Clone, Copy, Debug)]
+struct Spring {
+    at: f64,
+    speed: f64,
+}
+impl Spring {
+    /// `pull`: how quickly it gets there.
+    fn go(&mut self, to: f64, pull: f64, time: f64) {
+        let off = self.at - to;
+        let push = self.speed + pull * off;
+        let left = (-pull * time).exp();
+        self.at = to + (off + push * time) * left;
+        self.speed = (push - pull * (off + push * time)) * left;
+    }
+    fn rests(&self, to: f64) -> bool {
+        (self.at - to).abs() < 0.5 && self.speed.abs() < 10.
+    }
+}
+/// Where the window is to be from the top of the screen, or that it is to be gone. A thread takes it there, in step
+/// with the screen.
+struct Glide {
+    window: isize,
+    to: Arc<Mutex<Way>>,
+}
+#[derive(Default)]
+struct Way {
+    top: i32,
+    shown: bool,
+    /// How much of it can be seen, up to 255.
+    alpha: f64,
+    /// Counts the threads. Only the last one may move it.
+    turn: u32,
+    moving: bool,
+}
+impl Glide {
+    fn new(window: HWND) -> Glide {
+        Glide { window: window.0 as _, to: Arc::default() }
+    }
+    fn stop(&self) {
+        let mut way = self.to.lock().unwrap();
+        way.turn += 1;
+        way.moving = false;
+    }
+    fn to(&self, top: Option<i32>) {
+        let mut way = self.to.lock().unwrap();
+        way.shown = top.is_some();
+        way.top = top.unwrap_or(way.top);
+        let mut r = RECT::default();
+        let _ = unsafe { GetWindowRect(HWND(self.window as _), &mut r) };
+        if way.moving || r.top == way.top && way.alpha == if way.shown { 255. } else { 0. } {
+            return;
+        }
+        way.moving = true;
+        way.turn += 1;
+        let (window, to, turn) = (self.window, self.to.clone(), way.turn);
+        let (mut y, mut alpha) = (Spring { at: r.top as f64, speed: 0. }, Spring { at: way.alpha, speed: 0. });
+        std::thread::spawn(move || {
+            let window = HWND(window as _);
+            let mut last = Instant::now();
+            loop {
+                // Until the next picture is on the screen.
+                if unsafe { DwmFlush() }.is_err() {
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+                let mut way = to.lock().unwrap();
+                if way.turn != turn {
+                    return;
+                }
+                let time = last.elapsed().as_secs_f64().min(0.05);
+                last = Instant::now();
+                let (top, full) = (way.top as f64, if way.shown { 255. } else { 0. });
+                y.go(top, 9., time);
+                alpha.go(full, 14., time);
+                let done = y.rests(top) && alpha.rests(full);
+                if done {
+                    (y.at, alpha.at) = (top, full);
+                }
+                way.alpha = alpha.at.clamp(0., 255.);
+                way.moving = !done;
+                // The window belongs to another thread, which may wait for this one: it is only told.
+                unsafe {
+                    let _ = SetWindowPos(window, None, way_left(window), y.at.round() as i32, 0, 0, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOZORDER | SWP_NOSIZE | SWP_ASYNCWINDOWPOS);
+                    let _ = SetLayeredWindowAttributes(window, COLORREF(0), way.alpha.round() as u8, LWA_ALPHA);
+                    if done && !way.shown {
+                        let _ = ShowWindowAsync(window, SW_HIDE);
+                    }
+                }
+                if done {
+                    return;
+                }
+            }
+        });
+    }
+}
+fn way_left(window: HWND) -> i32 {
+    let mut r = RECT::default();
+    let _ = unsafe { GetWindowRect(window, &mut r) };
+    r.left
+}
+
 impl Desk {
     pub fn new(target: &EventLoopWindowTarget<Action>, over: bool, hands: bool, page: impl FnOnce(&Window) -> wry::Result<WebView>) -> Result<Desk, Box<dyn std::error::Error>> {
         let window = WindowBuilder::new()
@@ -242,7 +353,7 @@ impl Desk {
         let input = unsafe {
             let style = GetWindowLongW(show, GWL_EXSTYLE) | (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT).0 as i32;
             SetWindowLongW(show, GWL_EXSTYLE, style);
-            SetLayeredWindowAttributes(show, COLORREF(0), 255, LWA_ALPHA)?;
+            SetLayeredWindowAttributes(show, COLORREF(0), 0, LWA_ALPHA)?;
             let module = GetModuleHandleW(None)?;
             let style = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
             CreateWindowExW(style, CLASS, w!("Rusty Music"), WS_POPUP, 0, 0, 1, 1, None, None, Some(module.into()), None)?
@@ -262,7 +373,7 @@ impl Desk {
                 let _ = DwmSetWindowAttribute(h, DWMWA_EXCLUDED_FROM_PEEK, &on as *const _ as _, 4);
             }
         }
-        let mut desk = Desk { view, window, input, scale: 0., boxes: vec![], seen: true, over, hands: hands || !over, out: false };
+        let mut desk = Desk { view, window, input, scale: 0., boxes: vec![], seen: true, over, hands: hands || !over, out: false, away: None, glide: Glide::new(show) };
         desk.look();
         Ok(desk)
     }
@@ -272,6 +383,8 @@ impl Desk {
     /// Take clicks in these rounded boxes only: left, top, width, height and radius.
     pub fn reach(&mut self, boxes: Vec<[f64; 5]>) {
         self.boxes = boxes;
+        // The page is there now, if it was not before.
+        self.away = None;
         unsafe {
             let all = CreateRectRgn(0, 0, 0, 0);
             for b in self.boxes.iter().filter(|_| self.hands) {
@@ -297,34 +410,53 @@ impl Desk {
             let corner = RECT { left: area.right - w, top: area.top, right: area.right, bottom: area.top + h };
             let place = if self.over {
                 let all = windows();
-                free(&area, w, h, (4. * scale) as i32, &buttons(&all, scale)).filter(|_| !film())
+                let (big, small): (Vec<_>, Vec<_>) = buttons(&all, scale).into_iter().partition(|(r, _)| fills(r, &area));
+                let taken: Vec<_> = big.into_iter().map(|(_, b)| b).collect();
+                // It makes way for the large ones. It would never rest if it did so for all of them, so it is gone while
+                // the buttons of a small one are there.
+                free(&area, w, h, (4. * scale) as i32, &taken).filter(|at| !film() && !small.iter().any(|(_, b)| meets(b, at)))
             } else {
                 Some(corner)
             };
-            if place.is_some() != self.out {
-                self.out = place.is_some();
-                // Where it is to be, before it is shown.
-                if !self.out {
-                    let _ = ShowWindow(show, SW_HIDE);
+            let Some(wanted) = place else {
+                if !std::mem::replace(&mut self.out, true) {
+                    // Clicks belong to what is below at once.
                     let _ = ShowWindow(self.input, SW_HIDE);
+                    self.glide.to(None);
                 }
-            }
-            let Some(wanted) = place else { return std::mem::replace(&mut self.seen, false).then_some(false) };
+                return std::mem::replace(&mut self.seen, false).then_some(false);
+            };
             let flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
-            for o in [show, self.input] {
+            let put = |o: HWND| {
                 let mut r = RECT::default();
                 if GetWindowRect(o, &mut r).is_ok() && r != wanted {
                     let _ = SetWindowPos(o, None, wanted.left, wanted.top, w, h, flags | SWP_NOZORDER);
                 }
+            };
+            put(self.input);
+            let mut now = RECT::default();
+            let _ = GetWindowRect(show, &mut now);
+            // Up and down it glides. Anything else is another screen, or the first time.
+            let far = now.left != wanted.left || now.right != wanted.right || now.bottom - now.top != h;
+            if far || !IsWindowVisible(show).as_bool() {
+                self.glide.stop();
+                put(show);
+            }
+            self.out = false;
+            self.glide.to(Some(wanted.top));
+            if self.away != Some(wanted.top > 0) {
+                self.away = Some(wanted.top > 0);
+                let _ = self.view.evaluate_script(&format!("window.setAway?.({})", wanted.top > 0));
             }
             if scale != self.scale {
                 self.scale = scale;
                 let boxes = std::mem::take(&mut self.boxes);
                 self.reach(boxes);
             }
-            if !IsWindowVisible(show).as_bool() {
-                let _ = ShowWindow(show, SW_SHOWNOACTIVATE);
-                let _ = ShowWindow(self.input, SW_SHOWNOACTIVATE);
+            for o in [show, self.input] {
+                if !IsWindowVisible(o).as_bool() {
+                    let _ = ShowWindow(o, SW_SHOWNOACTIVATE);
+                }
             }
             if self.over {
                 for o in [show, self.input] {
@@ -358,6 +490,7 @@ impl Desk {
 }
 impl Drop for Desk {
     fn drop(&mut self) {
+        self.glide.stop();
         let _ = unsafe { DestroyWindow(self.input) };
         INSIDE.store(false, Relaxed);
         MOVED.store(false, Relaxed);
@@ -371,6 +504,32 @@ mod tests {
     fn a_place_left_of_the_window_is_not_far_to_the_right() {
         assert_eq!(point(0x0010_0020), (32, 16));
         assert_eq!(point(((-5i16 as u16 as isize) << 16) | -3i16 as u16 as isize), (-3, -5));
+    }
+    #[test]
+    fn it_glides_and_does_not_overshoot() {
+        let mut s = Spring { at: 0., speed: 0. };
+        let (mut before, mut largest, mut frames) = (0., 0f64, 0);
+        while !s.rests(120.) {
+            s.go(120., 9., 1. / 60.);
+            assert!(s.at >= before && s.at <= 120.01, "{s:?}");
+            largest = largest.max(s.at - before);
+            (before, frames) = (s.at, frames + 1);
+        }
+        assert!(largest < 8., "a jump of {largest}");
+        assert!((30..75).contains(&frames), "{frames} pictures");
+        // Sent back on its way, it does not stop at once.
+        let mut s = Spring { at: 0., speed: 0. };
+        (0..8).for_each(|_| s.go(120., 9., 1. / 60.));
+        let turned = s.at;
+        s.go(0., 9., 1. / 60.);
+        assert!(s.at > turned);
+    }
+    #[test]
+    fn only_large_windows_move_it() {
+        let r = |left, top, right, bottom| RECT { left, top, right, bottom };
+        let area = r(0, 0, 1000, 800);
+        assert!(fills(&r(-8, -8, 1008, 808), &area) && fills(&r(500, 0, 1000, 800), &area));
+        assert!(!fills(&r(40, 100, 800, 700), &area) && !fills(&r(500, 0, 1000, 400), &area));
     }
     #[test]
     fn it_is_never_on_the_buttons_of_a_window() {
