@@ -6,10 +6,11 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     rc::Rc,
+    time::{Duration, Instant},
 };
 use windows::{
     core::*,
-    Foundation::Size,
+    Foundation::{Size, TimeSpan},
     Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat},
     Win32::{
         Foundation::{HMODULE, POINT},
@@ -284,6 +285,8 @@ pub struct Gfx {
     /// Bumped when the graphics device is replaced; every surface must be painted again.
     generation: Cell<u64>,
     icons: RefCell<HashMap<String, ID2D1PathGeometry1>>,
+    /// Old pictures that fade away over the new ones.
+    ghosts: RefCell<Vec<(SpriteVisual, SpriteVisual, Instant)>>,
 }
 
 /// Painting happens on the processor: a page is a few milliseconds of work, once, and every
@@ -320,6 +323,7 @@ impl Gfx {
                 surfaces,
                 generation: Cell::new(1),
                 icons: RefCell::default(),
+                ghosts: RefCell::default(),
             }))
         }
     }
@@ -354,7 +358,20 @@ impl Gfx {
             surface: RefCell::new(None),
             size: Cell::new((0, 0)),
             painted: Cell::new(0),
+            placed: Cell::new(Vector3::default()),
         })
+    }
+    /// Let go what has faded away. Says when the next one will have.
+    pub fn sweep(&self) -> Option<Instant> {
+        let mut all = self.ghosts.borrow_mut();
+        all.retain(|(under, ghost, end)| {
+            let still = *end > Instant::now();
+            if !still {
+                let _ = under.Children().and_then(|c| c.Remove(ghost));
+            }
+            still
+        });
+        all.iter().map(|g| g.2).min()
     }
 }
 
@@ -366,6 +383,7 @@ pub struct Layer {
     surface: RefCell<Option<CompositionDrawingSurface>>,
     size: Cell<(i32, i32)>,
     painted: Cell<u64>,
+    placed: Cell<Vector3>,
 }
 
 impl Layer {
@@ -379,8 +397,42 @@ impl Layer {
         s.SetMask(&self.brush)?;
         self.visual.SetShadow(&s)
     }
+    /// Where it belongs. A movement towards it goes on.
+    pub fn place(&self, to: Vector3) -> Result<()> {
+        if self.placed.replace(to) == to {
+            return Ok(());
+        }
+        self.visual.SetOffset(to)
+    }
+    pub fn placed(&self) -> Vector3 {
+        self.placed.get()
+    }
+    /// What is on it now fades away over what is painted next. Only for what nothing shines through.
+    pub fn melt(&self, ms: u64) -> Result<()> {
+        let Some(old) = self.surface.borrow_mut().take() else { return Ok(()) };
+        let c = &self.gfx.compositor;
+        let (ghost, brush) = (c.CreateSpriteVisual()?, c.CreateSurfaceBrushWithSurface(&old)?);
+        brush.SetStretch(CompositionStretch::None)?;
+        brush.SetHorizontalAlignmentRatio(0.0)?;
+        brush.SetVerticalAlignmentRatio(0.0)?;
+        ghost.SetBrush(&brush)?;
+        ghost.SetSize(self.visual.Size()?)?;
+        self.visual.Children()?.InsertAtTop(&ghost)?;
+        let a = c.CreateScalarKeyFrameAnimation()?;
+        a.InsertKeyFrame(0.0, 1.0)?;
+        a.InsertKeyFrame(1.0, 0.0)?;
+        a.SetDuration(TimeSpan { Duration: ms as i64 * 10_000 })?;
+        ghost.cast::<CompositionObject>()?.StartAnimation(h!("Opacity"), &a)?;
+        self.gfx.ghosts.borrow_mut().push((self.visual.clone(), ghost, Instant::now() + Duration::from_millis(ms + 30)));
+        Ok(())
+    }
     /// Paint `w`×`h` DIPs at `scale`. The surface is reused while the size stays the same.
     pub fn paint(&self, w: f32, h: f32, scale: f32, draw: impl FnOnce(&mut Painter)) -> Result<()> {
+        self.paint_part(rect(0.0, 0.0, w, h), scale, draw)
+    }
+    /// Paint the part `a` of something larger, in its places.
+    pub fn paint_part(&self, a: Rect, scale: f32, draw: impl FnOnce(&mut Painter)) -> Result<()> {
+        let (w, h) = (a.w, a.h);
         let px = ((w * scale).ceil().max(1.0) as i32, (h * scale).ceil().max(1.0) as i32);
         unsafe {
             let mut slot = self.surface.borrow_mut();
@@ -403,10 +455,10 @@ impl Layer {
             let mut at = POINT::default();
             let dc: ID2D1DeviceContext = interop.BeginDraw(None, &mut at)?;
             dc.SetDpi(96.0, 96.0);
-            let base = Matrix3x2 { M11: scale, M12: 0.0, M21: 0.0, M22: scale, M31: at.x as f32, M32: at.y as f32 };
+            let base = Matrix3x2 { M11: scale, M12: 0.0, M21: 0.0, M22: scale, M31: at.x as f32 - (a.x * scale).round(), M32: at.y as f32 - (a.y * scale).round() };
             dc.SetTransform(&base);
             dc.Clear(None);
-            draw(&mut Painter::new(&dc, &self.gfx, base, scale, (w, h)));
+            draw(&mut Painter::new(&dc, &self.gfx, base, scale, a));
             interop.EndDraw()?;
             self.painted.set(self.gfx.generation());
             Ok(())
@@ -561,12 +613,12 @@ fn v2(x: f32, y: f32) -> Vector2 {
 }
 
 impl<'a> Painter<'a> {
-    pub(crate) fn new(dc: &'a ID2D1DeviceContext, gfx: &'a Gfx, base: Matrix3x2, scale: f32, size: (f32, f32)) -> Self {
+    pub(crate) fn new(dc: &'a ID2D1DeviceContext, gfx: &'a Gfx, base: Matrix3x2, scale: f32, seen: Rect) -> Self {
         unsafe {
             dc.SetTransform(&base);
             dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         }
-        Self { dc, gfx, base, scale, seen: rect(0.0, 0.0, size.0, size.1), clips: vec![] }
+        Self { dc, gfx, base, scale, seen, clips: vec![] }
     }
     /// Whether any of `a` shows.
     pub fn sees(&self, a: Rect) -> bool {

@@ -86,6 +86,21 @@ pub struct Palette {
 }
 
 impl Palette {
+    pub fn mix(self, o: Palette, t: f32) -> Palette {
+        let m = |a: Color, b: Color| a.mix(b, t);
+        Palette {
+            text: m(self.text, o.text),
+            dim: m(self.dim, o.dim),
+            card: m(self.card, o.card),
+            track: m(self.track, o.track),
+            line: m(self.line, o.line),
+            accent: m(self.accent, o.accent),
+            on_accent: m(self.on_accent, o.on_accent),
+            tint: (m(self.tint.0, o.tint.0), m(self.tint.1, o.tint.1)),
+            solid: m(self.solid, o.solid),
+            rim: m(self.rim, o.rim),
+        }
+    }
     pub fn new(dark: bool, accent: Color, strength: f32) -> Self {
         let (h, _, _) = accent.hsl();
         let strength = strength.clamp(0.3, 0.95);

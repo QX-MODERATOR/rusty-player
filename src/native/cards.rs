@@ -177,7 +177,7 @@ pub(super) enum What {
 }
 pub(super) struct Card {
     what: What,
-    layer: Layer,
+    pub(super) layer: Layer,
     area: Rect,
     /// In the window, also of what is scrolled away.
     pub(super) spots: Vec<(Rect, Spot)>,
@@ -324,38 +324,43 @@ impl Player {
             What::Pick { by, .. } => Some((by.right() - 24.0, by.cy())),
             _ => None,
         };
+        let n = self.cards.len();
+        self.forget(|k| matches!(k, Go::Card(i, _) if i == n) || matches!(k, Go::On(Spot::Do(_)) | Go::Mode | Go::Shelf));
         self.cards.push(Card { what, layer, area: Rect::default(), spots: vec![], scroll: 0.0, high: 0.0 });
         let n = self.cards.len() - 1;
         self.draw_card(n);
         let c = &self.cards[n];
         let grow = if from.is_some() { 0.6 } else { 0.95 };
         let from = from.unwrap_or(if matches!(c.what, What::Settings) { (c.area.right(), c.area.y) } else { (c.area.cx(), c.area.cy()) });
-        if !self.prefs.on("calm", false) {
+        if self.live && matches!(c.what, What::Buttons | What::Keys) && n > 0 {
+            // A page comes from the side.
+            if let Ok(v) = c.layer.visual.cast::<Visual>() {
+                self.slide(&v, c.layer.placed(), (64.0, 0.0), false, 380);
+                self.fade(&v, Some(0.0), 1.0, 150);
+            }
+        } else if self.live {
             let at = ((from.0 - c.area.x).clamp(0.0, c.area.w), (from.1 - c.area.y).clamp(0.0, c.area.h));
-            let _ = self.rise(&c.layer, (at.0 * self.scale(), at.1 * self.scale()), grow, true);
+            let _ = self.rise(&c.layer, (at.0 * self.scale(), at.1 * self.scale()), grow);
         }
         self.over = None;
         self.dirty = true;
     }
-    fn rise(&self, l: &Layer, from: (f32, f32), grow: f32, up: bool) -> Win<()> {
+    fn rise(&self, l: &Layer, from: (f32, f32), small: f32) -> Win<()> {
         let c = &self.gfx.compositor;
-        let (a, b, small) = if up { (0.0, 1.0, grow) } else { (1.0, 0.0, 1.0) };
         let soft = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.22, Y: 1.0 }, Vector2 { X: 0.36, Y: 1.0 })?;
         let time = |ms: i64| TimeSpan { Duration: ms * 10_000 };
         let light = c.CreateScalarKeyFrameAnimation()?;
-        light.InsertKeyFrame(0.0, a)?;
-        light.InsertKeyFrame(1.0, b)?;
-        light.SetDuration(time(if up { 160 } else { 120 }))?;
+        light.InsertKeyFrame(0.0, 0.0)?;
+        light.InsertKeyFrame(1.0, 1.0)?;
+        light.SetDuration(time(160))?;
         let v: CompositionObject = l.visual.cast()?;
         v.StartAnimation(h!("Opacity"), &light)?;
-        if up {
-            l.visual.SetCenterPoint(Vector3 { X: from.0, Y: from.1, Z: 0.0 })?;
-            let wide = c.CreateVector3KeyFrameAnimation()?;
-            wide.InsertKeyFrame(0.0, Vector3 { X: small, Y: small, Z: 1.0 })?;
-            wide.InsertKeyFrameWithEasingFunction(1.0, Vector3 { X: 1.0, Y: 1.0, Z: 1.0 }, &soft)?;
-            wide.SetDuration(time(260))?;
-            v.StartAnimation(h!("Scale"), &wide)?;
-        }
+        l.visual.SetCenterPoint(Vector3 { X: from.0, Y: from.1, Z: 0.0 })?;
+        let wide = c.CreateVector3KeyFrameAnimation()?;
+        wide.InsertKeyFrame(0.0, Vector3 { X: small, Y: small, Z: 1.0 })?;
+        wide.InsertKeyFrameWithEasingFunction(1.0, Vector3 { X: 1.0, Y: 1.0, Z: 1.0 }, &soft)?;
+        wide.SetDuration(time(340))?;
+        v.StartAnimation(h!("Scale"), &wide)?;
         Ok(())
     }
     pub(super) fn close(&mut self) {
@@ -363,7 +368,15 @@ impl Player {
         if matches!(c.what, What::Finder | What::Chrome) {
             self.library.closed(c.is_chrome());
         }
-        let _ = self.rise(&c.layer, (0.0, 0.0), 1.0, false);
+        if let Ok(v) = c.layer.visual.cast::<Visual>() {
+            let k = self.scale();
+            if matches!(c.what, What::Buttons | What::Keys) && !self.cards.is_empty() {
+                self.slide(&v, c.layer.placed(), (64.0, 0.0), true, 260);
+            } else {
+                self.grow(&v, (c.area.w * k, c.area.h * k), 1.0, 0.95, 260);
+            }
+            self.fade(&v, None, 0.0, 120);
+        }
         self.leaving.push((c.layer, Instant::now() + Duration::from_millis(130)));
         self.over = None;
         (self.dirty, self.fresh) = (true, true);
@@ -383,6 +396,7 @@ impl Player {
     }
     pub(super) fn draw_cards(&mut self) {
         (self.fresh, self.moving) = (false, Default::default());
+        self.alive.set(self.alive.get() & !(1 << CARDS));
         for n in 0..self.cards.len() {
             self.draw_card(n);
         }
@@ -394,9 +408,17 @@ impl Player {
             What::Details { path, .. } => self.picture(&path.clone(), 256),
             _ => None,
         };
+        self.part.set(CARDS);
         (c.area, c.high) = self.room(&c.what);
         c.scroll = c.scroll.clamp(0.0, (c.high - c.area.h).max(0.0));
-        let covers = if c.is_chrome() { self.chrome_covers(c.scroll, c.area.h) } else { HashMap::new() };
+        if c.has_top() || c.is_news() {
+            // It grows with what is on it.
+            let go = |k: u8, to: f32| self.glide(Go::Card(n, k), to, to, 75.0);
+            let a = c.area;
+            c.area = rect(go(1, a.x), go(2, a.y), go(3, a.w), go(4, a.h));
+        }
+        let scroll = self.glide(Go::Card(n, 0), c.scroll, c.scroll, 62.0);
+        let covers = if c.is_chrome() { self.chrome_covers(scroll, c.area.h) } else { HashMap::new() };
         let (scale, p, a, mut spots) = (self.scale(), self.palette, c.area, vec![]);
         let round = match c.what {
             What::Settings | What::Buttons | What::Keys | What::Finder | What::Chrome => 24.0,
@@ -414,7 +436,7 @@ impl Player {
             };
             g.fill(all, round, back);
             g.stroke(all, round, 1.0, if me.dark { p.rim } else { Color::BLACK.alpha(0.12) });
-            let y = -c.scroll;
+            let y = -scroll;
             match &c.what {
                 What::Settings => me.draw_groups(g, a, y, "Settings", &me.settings(), &mut spots),
                 What::Buttons => me.draw_groups(g, a, y, "Buttons", &me.buttons(), &mut spots),
@@ -433,7 +455,7 @@ impl Player {
         if let Err(e) = done {
             eprintln!("Cannot draw a card {e}");
         }
-        let _ = c.layer.visual.SetOffset(at(a.x, a.y, scale));
+        let _ = c.layer.place(at(a.x, a.y, scale));
         c.spots = spots.into_iter().map(|(r, s): (Rect, Spot)| (r.offset(a.x, a.y), s)).collect();
         self.cards.insert(n, c);
     }
@@ -635,11 +657,12 @@ impl Player {
             g.fill(box_, 14.0, cell);
             for (i, c) in group.cells.iter().enumerate() {
                 let r = rect(box_.x, y + i as f32 * CELL, box_.w, CELL);
-                if matches!(c.kind, Kind::Go | Kind::State(_) | Kind::Bad) && c.act.is_some_and(|d| self.hot(d)) {
+                let warm = c.act.filter(|_| matches!(c.kind, Kind::Go | Kind::Value(_) | Kind::State(_) | Kind::Bad)).map_or(0.0, |d| self.warm(Spot::Do(d)));
+                if warm > 0.0 {
                     // The corners of the group stay round.
                     g.clip(r);
                     let (up, down) = (if i == 0 { 0.0 } else { 14.0 }, if i + 1 == group.cells.len() { 0.0 } else { 14.0 });
-                    g.fill(rect(r.x, r.y - up, r.w, r.h + up + down), 14.0, press);
+                    g.fill(rect(r.x, r.y - up, r.w, r.h + up + down), 14.0, press.alpha(press.a * warm));
                     g.unclip();
                 }
                 if i > 0 {
@@ -685,9 +708,8 @@ impl Player {
                 self.switch(g, right, r.cy(), TOOLS[i].0, !self.hidden(i));
                 for (k, icon, act, may) in [(1.0, "down", Do::Down(*n), n + 1 < TOOLS.len()), (2.0, "up", Do::Up(*n), *n > 0)] {
                     let b = rect(right - 8.0 - k * 32.0, r.cy() - 15.0, 30.0, 30.0);
-                    if self.hot(act) {
-                        g.fill(b, 15.0, self.cell_colors().1);
-                    }
+                    let press = self.cell_colors().1;
+                    g.fill(b, 15.0, press.alpha(press.a * self.warm(Spot::Do(act))));
                     g.icon(icon, b.center(18.0, 18.0), p.accent.alpha(if may { 1.0 } else { 0.35 }), false);
                     if may {
                         spots.push((b, Spot::Do(act)));
@@ -706,13 +728,11 @@ impl Player {
                 let each = 52.0;
                 let all = rect(end - 3.0 * each - 4.0, r.cy() - 15.0, 3.0 * each + 4.0, 30.0);
                 g.fill(all, 9.0, rgb(0x787880).alpha(0.24));
+                let first = rect(all.x + 2.0, all.y + 2.0, each, 26.0);
+                self.pill(g, first.offset(self.glide(Go::Mode, self.mode() as f32, self.mode() as f32, 60.0) * each, 0.0));
                 for (i, name) in names.into_iter().enumerate() {
-                    let b = rect(all.x + 2.0 + i as f32 * each, all.y + 2.0, each, 26.0);
+                    let b = first.offset(i as f32 * each, 0.0);
                     let on = self.mode() == i;
-                    if on {
-                        g.fill(b.offset(0.0, 1.0), 7.0, Color::BLACK.alpha(0.14));
-                        g.fill(b, 7.0, if self.dark { rgb(0x7a7a82) } else { Color::WHITE });
-                    }
                     g.text(name, b, style(13.0, if on { 600 } else { 400 }, p.text).middle());
                     spots.push((b, Spot::Do(Do::Mode(i))));
                 }
@@ -722,9 +742,9 @@ impl Player {
                 for (i, hue) in HUES.into_iter().enumerate() {
                     let x = end - 12.0 - (HUES.len() - 1 - i) as f32 * 34.0;
                     let col = Palette::new(self.dark, rgb(hue), 0.62).accent;
-                    if self.prefs.number("hue", 0.0) as usize == i {
-                        g.stroke(rect(x - 16.0, r.cy() - 16.0, 32.0, 32.0), 16.0, 2.0, col);
-                    }
+                    let on = self.lit(Spot::Do(Do::Hue(i)), self.prefs.number("hue", 0.0) as usize == i);
+                    let ring = 12.0 + 4.0 * on;
+                    g.stroke(rect(x - ring, r.cy() - ring, 2.0 * ring, 2.0 * ring), ring, 2.0, col.alpha(on));
                     g.circle(x, r.cy(), 12.0, col);
                     spots.push((rect(x - 17.0, r.cy() - 17.0, 34.0, 34.0), Spot::Do(Do::Hue(i))));
                 }
@@ -747,20 +767,17 @@ impl Player {
         let wide = g.measure(label, 14.5, 400);
         g.text(&more, rect(x + wide, r.y, right - x - wide - 8.0, r.h), style(12.5, 400, p.dim));
     }
+    /// What lies behind the one of several that is chosen.
+    pub(super) fn pill(&self, g: &Painter, b: Rect) {
+        g.fill(b.offset(0.0, 1.0), 7.0, Color::BLACK.alpha(0.14));
+        g.fill(b, 7.0, if self.dark { rgb(0x7a7a82) } else { Color::WHITE });
+    }
     pub(super) fn bad(&self) -> Color {
         rgb(if self.dark { 0xff6961 } else { 0xd70015 })
     }
     fn switch(&self, g: &Painter, x: f32, cy: f32, name: &'static str, on: bool) {
         let goal = on as u8 as f32;
-        let mut all = self.knobs.borrow_mut();
-        let k = all.entry(name).or_insert(goal);
-        *k += (goal - *k) * 0.34;
-        if (goal - *k).abs() < 0.01 || self.prefs.on("calm", false) {
-            *k = goal;
-        } else {
-            self.moving.set(true);
-        }
-        let k = *k;
+        let k = self.glide(Go::Knob(name), goal, goal, 55.0);
         let back = rgb(0x787880).alpha(0.32).mix(rgb(0x34c759), k);
         g.fill(rect(x, cy - 14.5, 48.0, 29.0), 14.5, back);
         g.circle(x + 14.5 + 19.0 * k, cy + 1.0, 12.8, Color::BLACK.alpha(0.13));
@@ -792,9 +809,8 @@ impl Player {
         let lit = |i: usize| self.hot(Do::Choose(which, i));
         for (i, name) in all.iter().enumerate() {
             let r = rect(5.0, 5.0 + scroll + i as f32 * 38.0, a.w - 10.0, 38.0);
-            if lit(i) {
-                g.fill(r, 11.0, p.text.alpha(0.13));
-            } else if i > 0 && !lit(i - 1) {
+            g.fill(r, 11.0, p.text.alpha(0.13 * self.warm(Spot::Do(Do::Choose(which, i)))));
+            if !lit(i) && i > 0 && !lit(i - 1) {
                 g.fill(rect(r.x + 36.0, r.y, r.w - 44.0, 1.0), 0.0, p.text.alpha(0.09));
             }
             if i == on {
@@ -886,10 +902,9 @@ impl Player {
             .enumerate()
             {
                 let b = rect(6.0 + k as f32 * each, y, each - 2.0, 32.0);
-                if self.hot(Do::Song(act)) && may {
-                    g.fill(b, 8.0, p.track);
-                }
-                g.icon(name, b.center(16.0, 16.0), p.text.alpha(if may { 1.0 } else { 0.35 }), false);
+                let (warm, size) = if may { (self.warm(Spot::Do(Do::Song(act))), 16.0 * self.size_of(Spot::Do(Do::Song(act)))) } else { (0.0, 16.0) };
+                g.fill(b, 8.0, p.track.alpha(p.track.a * warm));
+                g.icon(name, b.center(size, size), p.text.alpha(if may { 1.0 } else { 0.35 }), false);
                 if may {
                     spots.push((b, Spot::Do(Do::Song(act))));
                 }
@@ -904,9 +919,7 @@ impl Player {
                 continue;
             };
             let r = rect(6.0, y, a.w - 12.0, 29.0);
-            if self.over == Some(i.act) {
-                g.fill(r, 8.0, p.track);
-            }
+            g.fill(r, 8.0, p.track.alpha(p.track.a * self.warm(i.act)));
             let col = if i.bad { self.bad() } else { p.text };
             g.icon(i.icon, rect(r.x + 10.0, r.cy() - 8.0, 16.0, 16.0), col, false);
             g.text(&i.label, rect(r.x + 37.0, r.y, r.w - 47.0, r.h), style(13.0, 400, col));
@@ -953,25 +966,14 @@ impl Player {
         let p = self.palette;
         g.text(title, rect(16.0, 14.0, a.w - 70.0, 32.0), style(19.0, 600, p.text));
         let x = rect(a.w - 48.0, 14.0, 32.0, 32.0);
-        if self.hot(Do::Done) {
-            g.fill(x, 8.0, p.track);
-        }
+        g.fill(x, 8.0, p.track.alpha(p.track.a * self.warm(Spot::Do(Do::Done))));
         g.icon("remove", x.center(16.0, 16.0), p.text, false);
         spots.push((x, Spot::Do(Do::Done)));
     }
     fn button(&self, g: &Painter, b: Rect, label: &str, main: bool, act: Do, spots: &mut Vec<(Rect, Spot)>) {
-        let (p, hot) = (self.palette, self.hot(act));
-        g.fill(
-            b,
-            8.0,
-            if main {
-                p.accent.alpha(if hot { 0.88 } else { 1.0 })
-            } else if hot {
-                p.track
-            } else {
-                p.card
-            },
-        );
+        let (p, warm) = (self.palette, self.warm(Spot::Do(act)));
+        let size = 1.0 - (1.0 - self.size_of(Spot::Do(act))) * 0.4;
+        g.fill(b.center(b.w * size, b.h * size), 8.0, if main { p.accent.alpha(1.0 - 0.12 * warm) } else { p.card.mix(p.track, warm) });
         g.text(label, b, style(14.0, if main { 600 } else { 400 }, if main { p.on_accent } else { p.text }).middle());
         spots.push((b, Spot::Do(act)));
     }
@@ -1005,7 +1007,7 @@ impl Player {
         let half = (a.w - 40.0) / 2.0;
         self.button(g, rect(16.0, a.h - 52.0, half, 36.0), "Cancel", false, Do::Done, spots);
         let b = rect(24.0 + half, a.h - 52.0, half, 36.0);
-        g.fill(b, 8.0, rgb(0xe5484d).alpha(if self.hot(Do::Clear) { 0.88 } else { 1.0 }));
+        g.fill(b, 8.0, rgb(0xe5484d).alpha(1.0 - 0.12 * self.warm(Spot::Do(Do::Clear))));
         g.text("Clear", b, style(14.0, 600, Color::WHITE).middle());
         spots.push((b, Spot::Do(Do::Clear)));
     }
@@ -1491,7 +1493,11 @@ impl Player {
         })
     }
     pub(super) fn hide_tip(&mut self) {
-        let _ = self.tip.visual.SetIsVisible(false);
+        if std::mem::take(&mut self.tip_on) {
+            if let Ok(v) = self.tip.visual.cast::<Visual>() {
+                self.fade(&v, None, 0.0, 90);
+            }
+        }
         self.tip_at = self.over.and_then(|s| self.called(s)).map(|_| Instant::now() + Duration::from_millis(650));
     }
     pub(super) fn show_tip(&mut self) {
@@ -1505,11 +1511,17 @@ impl Player {
             g.stroke(a, 8.0, 1.0, p.rim);
             g.text(text, a, style(12.0, 400, p.text).middle());
         });
-        let spots = self.cards.last().map_or(&self.spots, |c| &c.spots);
-        let Some(by) = spots.iter().rev().find(|s| Some(s.1) == self.over).map(|s| s.0) else { return };
+        let of = |all: &[(Rect, Spot)]| all.iter().rev().find(|s| Some(s.1) == self.over).map(|s| s.0);
+        let Some(by) = self.cards.last().map_or_else(|| self.spots.iter().find_map(|s| of(s)), |c| of(&c.spots)) else { return };
         let x = (by.cx() - wide / 2.0).clamp(8.0, (w - wide - 8.0).max(8.0));
         let y = if by.bottom() + 40.0 > h { by.y - 34.0 } else { by.bottom() + 8.0 };
-        let _ = self.tip.visual.SetOffset(at(x, y, scale)).and_then(|()| self.tip.visual.SetIsVisible(true));
+        let _ = self.tip.place(at(x, y, scale));
+        self.tip_on = true;
+        if let Ok(v) = self.tip.visual.cast::<Visual>() {
+            let up = if by.bottom() + 40.0 > h { 5.0 } else { -5.0 };
+            self.slide(&v, self.tip.placed(), (0.0, up), false, 220);
+            self.fade(&v, Some(0.0), 1.0, 120);
+        }
     }
 }
 /// These are not turned with the rest of a card.

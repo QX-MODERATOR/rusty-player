@@ -1612,7 +1612,7 @@ impl Player {
         if ideas != self.ideas {
             let first = self.ideas.is_empty();
             self.ideas = ideas;
-            self.ideas_at = Instant::now();
+            self.ideas_came = true;
             self.dirty = true;
             // They took some room from the list.
             if let Some(at) = self.now.filter(|_| first).and_then(|i| self.shown().iter().position(|n| *n == i)) {

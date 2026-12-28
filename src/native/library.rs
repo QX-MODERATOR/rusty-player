@@ -497,13 +497,14 @@ impl Player {
         g.text(number, w, style(32.0, 600, p.text));
         g.text(note, rect(w.x, y + 43.0, w.w, 18.0), style(12.0, 400, p.dim));
     }
-    fn tick(&self, g: &Painter, x: f32, cy: f32, on: bool, faint: f32) {
+    /// `on` is how far it is chosen.
+    fn tick(&self, g: &Painter, x: f32, cy: f32, on: f32, faint: f32) {
         let p = self.palette;
-        if on {
-            g.circle(x + 11.0, cy, 11.0, p.accent.alpha(faint));
-            g.icon("tick", rect(x + 4.0, cy - 7.0, 14.0, 14.0), p.on_accent, false);
-        } else {
-            g.stroke(rect(x, cy - 11.0, 22.0, 22.0), 11.0, 1.5, rgb(0x787880).alpha(0.6));
+        g.stroke(rect(x, cy - 11.0, 22.0, 22.0), 11.0, 1.5, rgb(0x787880).alpha(0.6 * (1.0 - on)));
+        if on > 0.02 {
+            let k = 0.5 + 0.5 * on;
+            g.circle(x + 11.0, cy, 11.0 * k, p.accent.alpha(faint * on));
+            g.icon("tick", rect(x + 11.0 - 7.0 * k, cy - 7.0 * k, 14.0 * k, 14.0 * k), p.on_accent.alpha(p.on_accent.a * on), false);
         }
     }
     /// The large button below. It says how many there are.
@@ -514,7 +515,8 @@ impl Player {
             g.fill(b, 14.0, p.solid.mix(p.text, 0.16));
             return g.text(none, b, style(15.5, 600, p.dim).middle());
         }
-        g.fill(b, 14.0, p.accent.alpha(if self.hot(Do::Get(what)) { 0.88 } else { 1.0 }));
+        let (warm, size) = (self.warm(Spot::Do(Do::Get(what))), 1.0 - (1.0 - self.size_of(Spot::Do(Do::Get(what)))) * 0.25);
+        g.fill(b.center(b.w * size, b.h * size), 14.0, p.accent.alpha(1.0 - 0.12 * warm));
         g.text(&format!("Add {}", many(n, "song")), b, style(15.5, 600, p.on_accent).middle());
         spots.push((b, Spot::Do(Do::Get(what))));
     }
@@ -538,10 +540,8 @@ impl Player {
             if i > 0 {
                 g.fill(rect(r.x + 46.0, r.y, r.w - 46.0, 1.0), 0.0, self.cell_colors().2);
             }
-            if self.over == Some(act) {
-                g.fill(r.inset(3.0, 3.0), 11.0, p.text.alpha(0.06));
-            }
-            self.tick(g, r.x + 12.0, r.cy(), f.chosen, 1.0);
+            g.fill(r.inset(3.0, 3.0), 11.0, p.text.alpha(0.06 * self.warm(act)));
+            self.tick(g, r.x + 12.0, r.cy(), self.lit(act, f.chosen), 1.0);
             let n = count(f.songs.len());
             let wide = g.measure(&n, 13.0, 400) + 2.0;
             g.text(&n, rect(r.right() - 14.0 - wide, r.y, wide, r.h), style(13.0, 400, p.dim).right());
@@ -590,7 +590,7 @@ impl Player {
         }
         let (yes, no) = (rect(14.0, all.bottom() + 14.0, all.w, 46.0), rect(14.0, all.bottom() + 64.0, all.w, 34.0));
         let hot = |w| self.hot(Do::Get(w));
-        g.fill(yes, 14.0, p.accent.alpha(if hot(Get::Allow) { 0.88 } else { 1.0 }));
+        g.fill(yes, 14.0, p.accent.alpha(1.0 - 0.12 * self.warm(Spot::Do(Do::Get(Get::Allow)))));
         g.text("Allow", yes, style(16.0, 600, p.on_accent).middle());
         g.text("Not now", no, style(16.0, 600, p.accent.alpha(if hot(Get::Refuse) { 0.7 } else { 1.0 })).middle());
         spots.extend([(yes, Spot::Do(Do::Get(Get::Allow))), (no, Spot::Do(Do::Get(Get::Refuse)))]);
@@ -625,12 +625,10 @@ impl Player {
                 y += 44.0;
                 let tabs = rect(14.0, y, a.w - 28.0, 32.0);
                 g.fill(tabs, 9.0, rgb(0x787880).alpha(0.24));
+                let (half, goal) = ((tabs.w - 4.0) / 2.0, !l.sure as u8 as f32);
+                self.pill(g, rect(tabs.x + 2.0 + half * self.glide(Go::Shelf, goal, goal, 60.0), tabs.y + 2.0, half, 28.0));
                 for (i, (name, sure)) in [("Songs", true), ("Not sure", false)].into_iter().enumerate() {
                     let b = rect(tabs.x + 2.0 + i as f32 * (tabs.w - 4.0) / 2.0, tabs.y + 2.0, (tabs.w - 4.0) / 2.0, 28.0);
-                    if l.sure == sure {
-                        g.fill(b.offset(0.0, 1.0), 7.0, Color::BLACK.alpha(0.14));
-                        g.fill(b, 7.0, if self.dark { rgb(0x7a7a82) } else { Color::WHITE });
-                    }
                     g.text(&format!("{name} {}", count(l.shelf(sure))), b, style(13.0, if l.sure == sure { 600 } else { 400 }, p.text).middle());
                     spots.push((b, Spot::Do(Do::Get(Get::Shelf(sure)))));
                 }
@@ -666,7 +664,7 @@ impl Player {
                     g.fill_gradient(t, 7.0, &[(0.0, rgb(col).mix(Color::WHITE, 0.16)), (1.0, rgb(col))], false);
                     g.icon(name, t.center(17.0, 17.0), Color::WHITE, false);
                 };
-                let hot = |w| if self.hot(Do::Get(w)) { press } else { press.alpha(0.0) };
+                let hot = |w| press.alpha(press.a * self.warm(Spot::Do(Do::Get(w))));
                 match i {
                     0 => {
                         g.fill(r, 14.0, hot(Get::Sort));
@@ -722,7 +720,7 @@ impl Player {
         if line {
             g.fill(rect(r.x + 98.0, r.y, r.w - 98.0, 1.0), 0.0, self.cell_colors().2);
         }
-        self.tick(g, r.x + 12.0, r.cy(), m.here || m.chosen, if m.here { 0.4 } else { 1.0 });
+        self.tick(g, r.x + 12.0, r.cy(), self.lit(all, m.here || m.chosen), if m.here { 0.4 } else { 1.0 });
         let art = rect(r.x + 46.0, r.cy() - 21.0, 42.0, 42.0);
         match cover {
             Some(b) => g.image(b, art, 9.0, 1.0),
@@ -732,9 +730,9 @@ impl Player {
                 g.icon("music", art.center(19.0, 19.0), Color::WHITE.alpha(0.85), false);
             }
         }
-        let lit = self.over == Some(hear) || m.here;
-        g.circle(b.cx(), b.cy(), 15.0, if lit { p.accent.alpha(0.2) } else { rgb(0x787880).alpha(0.22) });
-        g.icon("play", b.center(15.0, 15.0), if lit { p.accent } else { p.dim }, true);
+        let lit = if m.here { 1.0 } else { self.warm(hear) };
+        g.circle(b.cx(), b.cy(), 15.0 * self.size_of(hear), rgb(0x787880).alpha(0.22).mix(p.accent.alpha(0.2), lit));
+        g.icon("play", b.center(15.0, 15.0), p.dim.mix(p.accent, lit), true);
         let n = format!("{}×", m.plays);
         let wide = g.measure(&n, 13.0, 400) + 2.0;
         g.text(&n, rect(b.x - 10.0 - wide, r.y, wide, r.h), style(13.0, 400, p.dim).right());
