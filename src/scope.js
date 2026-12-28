@@ -8,13 +8,16 @@ let lastTick = -1,
   overview,
   previewRequest,
   previewVersion = 0,
-  frequencyTap;
+  frequencyTap,
+  // How loud each part of the song is, for the record on the desktop.
+  grooves = null;
 const spectrumBins = new Uint8Array(512);
 const levels = new Float32Array(64);
 function clearOverview() {
   previewVersion++;
   previewRequest?.abort();
-  overview = studied = null;
+  overview = studied = grooves = null;
+  deskGrooves();
   levels.fill(0);
 }
 // The song is decoded once, for the overview while paused and to know how loud it is.
@@ -66,6 +69,8 @@ async function study() {
     }
     learnLoud(item, powers, Math.max(...peaks));
     overview = peaks;
+    grooves = powers.map((p) => p ** 0.25);
+    deskGrooves();
     studied = item.id;
     if (media.paused || calm) paintScope();
   } catch {

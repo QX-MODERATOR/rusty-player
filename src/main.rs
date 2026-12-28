@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod color;
 mod cover;
+mod desk;
 mod glass;
 mod history;
 mod listen;
@@ -35,7 +36,7 @@ use tao::{
 };
 use wry::{
     http::{Request, Response},
-    DragDropEvent, WebContext, WebViewBuilder,
+    DragDropEvent, WebContext, WebViewBuilder, WebViewBuilderExtWindows,
 };
 
 const TYPES: &[(&str, &str)] = &[
@@ -106,10 +107,23 @@ fn page(smoke: bool) -> String {
                 "\n",
                 include_str!("lyrics.js"),
                 "\n",
-                include_str!("toolbar.js")
+                include_str!("toolbar.js"),
+                "\n",
+                include_str!("desktop.js")
             ),
         )
         .replace("/*test*/", if smoke { "window.rustySmoke=true;" } else { "" })
+}
+/// The page with the record on the desktop.
+fn desk_page() -> String {
+    include_str!("desk.html").replace("/*script*/", include_str!("desk.js"))
+}
+/// The cover of one song of the queue, by its address.
+fn cover_at(route: &str, files: &Mutex<Vec<PathBuf>>, covers: &Covers) -> Option<Reply> {
+    let index = route.strip_prefix("/cover/")?.parse::<usize>().ok()?;
+    let Some(path) = files.lock().unwrap().get(index).cloned() else { return Some(fail(404)) };
+    let a = art(covers, path);
+    Some(Response::builder().header("Content-Type", a.mime).header("Cache-Control", "no-store").body(Cow::Owned(a.bytes.to_vec())).unwrap())
 }
 /// How often to see whether the window is covered.
 const LOOK: Duration = Duration::from_secs(1);
@@ -210,6 +224,12 @@ enum Action {
     Words(PathBuf, Option<String>),
     /// Somebody wants this song.
     Play(String),
+    /// Another window came to the front.
+    Look,
+    /// What the pointer does to the record on the desktop, and how far the wheel was turned.
+    Hand(&'static str, i32),
+    /// Where that record can be touched.
+    Reach(Vec<[f64; 5]>),
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
@@ -287,15 +307,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut session = session::Session::attach(window.hwnd(), events.create_proxy()).map_err(|e| eprintln!("Windows media controls unavailable {e}")).ok();
     let mut context = WebContext::new(Some(dir.join("WebView")));
+    // Both pages share one browser, so it has to be asked for in the same way.
+    let native = session.is_some();
+    let arguments = "--disable-features=HardwareMediaKeyHandling,msWebOOUI,msPdfOOUI --autoplay-policy=no-user-gesture-required";
     let builder = WebViewBuilder::new_with_web_context(&mut context);
     // Keep one hardware-key owner. If native transport is unavailable, leave
     // Chromium's media controls enabled and use the page's Media Session API.
-    let builder = if session.is_some() {
-        use wry::WebViewBuilderExtWindows;
-        builder.with_additional_browser_args("--disable-features=HardwareMediaKeyHandling,msWebOOUI,msPdfOOUI --autoplay-policy=no-user-gesture-required")
-    } else {
-        builder
-    };
+    let builder = if native { builder.with_additional_browser_args(arguments) } else { builder };
     let view = builder
         .with_transparent(true)
         .with_initialization_script(format!("window.nativeGlass={acrylic};"))
@@ -307,15 +325,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if route == "/" {
                 return Response::builder().header("Content-Type", "text/html; charset=utf-8").body(Cow::Owned(page(smoke).into_bytes())).unwrap();
             }
-            if let Some(index) = route.strip_prefix("/cover/").and_then(|n| n.parse::<usize>().ok()) {
-                let path = registry.lock().unwrap().get(index).cloned();
-                return path.map_or_else(
-                    || fail(404),
-                    |p| {
-                        let a = art(&shown, p);
-                        Response::builder().header("Content-Type", a.mime).header("Cache-Control", "no-store").body(Cow::Owned(a.bytes.to_vec())).unwrap()
-                    },
-                );
+            if let Some(reply) = cover_at(route, &registry, &shown) {
+                return reply;
             }
             let Some(index) = route.strip_prefix("/track/").and_then(|n| n.parse::<usize>().ok()) else { return fail(404) };
             let path = registry.lock().unwrap().get(index).cloned();
@@ -345,8 +356,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build(&window)?;
     // A window that is covered or minimized has nothing to draw.
     let (mut look_at, mut seen, mut small) = (Instant::now() + LOOK, true, false);
-    events.run(move |event, _, flow| {
-        if look_at <= Instant::now() {
+    // The record on the desktop: whether it is wanted, and whether somebody else has one there.
+    let (mut wants_desk, mut taken) = (false, false);
+    let mut record: Option<desk::Desk> = None;
+    if !smoke {
+        desk::watch(events.create_proxy());
+    }
+    let (reacher, queue, pictures) = (events.create_proxy(), files.clone(), covers.clone());
+    events.run(move |event, target, flow| {
+        let look_now = look_at <= Instant::now();
+        if look_now {
             look_at = Instant::now() + LOOK;
             let now = remote::in_sight(window.hwnd());
             if now != seen {
@@ -354,12 +373,56 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let _ = view.evaluate_script(&format!("window.setSeen?.({now})"));
             }
         }
-        *flow = if small { ControlFlow::Wait } else { ControlFlow::WaitUntil(look_at) };
+        if wants_desk && look_now {
+            if taken != desk::taken() {
+                taken = !taken;
+                let _ = view.evaluate_script(&format!("deskTaken({taken})"));
+            }
+            if taken {
+                record = None;
+            } else if record.is_none() {
+                let made = desk::Desk::new(target, |window| {
+                    let (reacher, queue, pictures) = (reacher.clone(), queue.clone(), pictures.clone());
+                    let builder = WebViewBuilder::new_with_web_context(&mut context);
+                    let builder = if native { builder.with_additional_browser_args(arguments) } else { builder };
+                    builder
+                        .with_transparent(true)
+                        .with_focused(false)
+                        .with_custom_protocol("rusty".into(), move |_, req| match req.uri().path() {
+                            "/desk" => Response::builder().header("Content-Type", "text/html; charset=utf-8").body(Cow::Owned(desk_page().into_bytes())).unwrap(),
+                            route => cover_at(route, &queue, &pictures).unwrap_or_else(|| fail(404)),
+                        })
+                        .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
+                        .with_ipc_handler(move |req| {
+                            if let Some(boxes) = req.body().strip_prefix("reach:").and_then(|b| serde_json::from_str(b).ok()) {
+                                let _ = reacher.send_event(Action::Reach(boxes));
+                            }
+                        })
+                        .with_url("rusty://localhost/desk")
+                        .build(window)
+                });
+                match made {
+                    Ok(d) => record = Some(d),
+                    Err(e) => {
+                        eprintln!("No record on the desktop {e}");
+                        wants_desk = false;
+                    }
+                }
+            }
+            if let Some(d) = &mut record {
+                if let Some(seen) = d.look() {
+                    let _ = d.view.evaluate_script(&format!("setSeen({seen})"));
+                }
+            }
+        }
+        *flow = if small && !wants_desk { ControlFlow::Wait } else { ControlFlow::WaitUntil(look_at) };
         let mut scanned = false;
         let mut added = vec![];
         let mut changed = false;
         let mut play = false;
         match event {
+            // The record closes with the player and not by itself.
+            Event::WindowEvent { window_id, .. } if window_id != window.id() => return,
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
                 *flow = ControlFlow::Exit;
                 return;
@@ -379,6 +442,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             Event::UserEvent(Action::Transport(cmd)) => {
                 let _ = view.evaluate_script(&format!("transport({})", json!(cmd)));
+                return;
+            }
+            Event::UserEvent(Action::Look) => {
+                // Windows puts the others in their places first.
+                look_at = Instant::now() + Duration::from_millis(60);
+                *flow = ControlFlow::WaitUntil(look_at);
+                return;
+            }
+            Event::UserEvent(Action::Hand(what, by)) => {
+                if let Some(d) = &record {
+                    let ((x, y), k) = (desk::pointer(), d.scale());
+                    let _ = d.view.evaluate_script(&format!("touch?.('{what}',{},{},{by})", x as f64 / k, y as f64 / k));
+                }
+                return;
+            }
+            Event::UserEvent(Action::Reach(boxes)) => {
+                if let Some(d) = &mut record {
+                    d.reach(boxes);
+                }
                 return;
             }
             Event::UserEvent(Action::Play(id)) => {
@@ -737,6 +819,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             session.verify().unwrap();
                         }
                     }
+                    return;
+                }
+                "desk:on" | "desk:off" => {
+                    wants_desk = s == "desk:on" && !smoke;
+                    // It is told again, if so.
+                    taken = false;
+                    record = None;
+                    look_at = Instant::now();
+                    *flow = ControlFlow::WaitUntil(look_at);
                     return;
                 }
                 "ready" => {

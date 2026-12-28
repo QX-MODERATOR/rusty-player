@@ -163,6 +163,7 @@ const tiles = {
   search: icons.searchIcon,
   globe: icons.web,
   screen: "M3 5h18v11H3ZM9 20h6M12 16v4",
+  record: "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 0 0 0-17ZM12 9.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 0 0 0-5Z",
   lock: "M6 11h12v9H6ZM8.500 11V8a3.500 3.500 0 0 1 7 0v3",
   link: icons.path,
   letters: "M3 19 8 6l5 13M5 15h6M15 19l3-8 3 8M16 17h4",
@@ -353,6 +354,7 @@ if (browserSession) {
   }
 }
 function publish() {
+  deskState();
   const playing = !media.paused && !media.ended && !media.error;
   if(browserSession) browserSession.playbackState = !current||media.error ? "none" : playing ? "playing" : "paused";
   $("now").hidden = !current || !settings.now;
@@ -410,6 +412,10 @@ media.addEventListener("timeupdate", () => {
   counting.at = media.currentTime;
   // Jumps are not listening.
   if (step > 0 && step < 2) counting.time += step;
+  if (!counting.kept && counting.time > 8) {
+    counting.kept = true;
+    keepRecord();
+  }
   // Its words, but not for songs that are only skipped.
   if (!counting.sung && counting.time > 1.2 && media.duration > 30) {
     counting.sung = true;

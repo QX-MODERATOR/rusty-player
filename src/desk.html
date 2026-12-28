@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Rusty Music on the desktop</title>
+<style>
+/* The middle of the record is at 374, 86. */
+:root { --accent: #ffab69; --ink: color-mix(in srgb, #fff 84%, var(--accent)); --ease: cubic-bezier(.22, 1, .36, 1); }
+* { box-sizing: border-box; margin: 0; }
+html, body { width: 460px; height: 270px; overflow: hidden; background: transparent; user-select: none; cursor: default; }
+body { position: relative; font: 400 13px/19px "Segoe UI Variable", "Segoe UI", sans-serif; color: var(--ink); opacity: 0; transition: opacity .6s; }
+body.on { opacity: 1; }
+body > * , #glow > *, #glow > * > *, #plate > *, #plate > * > *, #record > * { position: absolute; }
+svg { overflow: visible; }
+#glow { left: 224px; top: -64px; width: 300px; height: 300px; opacity: .5; transition: opacity 1.4s; }
+#glow canvas { width: 100%; height: 100%; }
+#glow > div { inset: 0; }
+#glow .beam { opacity: 0; scale: .84; }
+#glow.calm.playing { animation: breathe 7s ease-in-out infinite; }
+@keyframes breathe { 50% { opacity: .85; scale: 1.05; } }
+#record { left: 296px; top: 8px; width: 156px; height: 156px; }
+#base, #plate, #plate > *, #sheen { inset: 0; width: 156px; height: 156px; }
+#plate canvas { left: 18.64px; top: 18.64px; width: 118.72px; height: 118.72px; }
+#sheen { left: 18.64px; top: 18.64px; width: 118.72px; height: 118.72px; }
+#ring { left: 0; top: 0; width: 156px; height: 156px; fill: none; stroke-linecap: round; }
+#ring .value { stroke: color-mix(in srgb, #fff 25%, var(--accent)); stroke-width: 2.5; opacity: .8; transition: opacity .3s; }
+#spots circle { fill: #ffcc6b; stroke: #0004; stroke-width: 1.4; }
+#arm { left: 0; top: 0; width: 156px; height: 156px; pointer-events: none; }
+#swing { transform-origin: 140px 16px; transition: transform .75s var(--ease); }
+#swing.led { transition: none; }
+#shade { transition: transform .3s var(--ease); transform: translate(-.8px, 1.6px); }
+.led #shade { transform: translate(-3px, 5px); }
+.words { right: 182px; width: 278px; text-align: right; text-shadow: 0 1px 2px #0009, 0 1px 5px #0008, 0 0 12px #0006; }
+.words b { display: block; font-size: 18px; font-weight: 600; line-height: 25px; }
+.words b, .words span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 8px; }
+.words span { display: block; opacity: .88; }
+#keys { left: 171px; top: 92px; width: 108px; height: 36px; }
+#keys.low { top: 83px; }
+#keys svg { position: absolute; width: 36px; height: 36px; fill: currentColor; filter: drop-shadow(0 1px 1px #0009) drop-shadow(0 0 4px #0007); transition: scale .25s var(--ease), opacity .2s; opacity: .86; }
+#keys svg:nth-child(2) { left: 36px; }
+#keys svg:nth-child(3) { left: 72px; }
+#keys svg.over { opacity: 1; scale: 1.14; }
+#keys svg.down { scale: .9; }
+.verse { right: 190px; top: 142px; width: 254px; text-align: right; font-size: 17px; font-weight: 600; line-height: 23px; color: #fff; text-shadow: 0 1px 2px #000a, 0 1px 6px #0009; transition: opacity .3s; }
+#keys.low ~ .verse { top: 133px; }
+.verse i { font-style: normal; opacity: .5; transition: opacity .25s, text-shadow .4s; }
+.verse i.sung { opacity: 1; text-shadow: 0 1px 2px #0009, 0 0 14px color-mix(in srgb, var(--accent) 80%, transparent); }
+.verse small { display: block; font-size: 13px; font-weight: 400; line-height: 19px; margin-top: 3px; opacity: .6; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fan .verse { opacity: 0; }
+#fan > * { position: absolute; width: 47px; height: 47px; margin: -23.5px; border-radius: 50%; background: #111 center/62% no-repeat; box-shadow: 0 0 0 1px #fff2, 0 3px 9px #0007; opacity: 0; scale: .5; transition: translate .45s var(--ease), scale .45s var(--ease), opacity .3s; }
+#fan > * > img { position: absolute; inset: 19%; width: 62%; height: 62%; object-fit: cover; border-radius: 50%; }
+#fan { left: 374px; top: 86px; }
+.fan #fan > * { opacity: 1; scale: 1; }
+.fan #fan > .over { scale: 1.12; }
+.still *, .still { transition: none !important; animation: none !important; }
+.unseen * { animation-play-state: paused !important; }
+</style>
+<div id="glow"></div>
+<div id="fan"></div>
+<div id="record"><canvas id="base"></canvas>
+ <svg id="ring" viewBox="0 0 156 156"><circle class="value" cx="78" cy="78" r="63" pathLength="1" stroke-dasharray="0 2" transform="rotate(-90 78 78)"/></svg>
+ <div id="plate"></div><canvas id="sheen"></canvas>
+ <svg id="spots" viewBox="0 0 156 156" width="156" height="156"></svg>
+ <svg id="arm" viewBox="0 0 156 156"><g id="swing"><g id="shade" fill="#000" fill-opacity=".16"><rect x="135.9" y="1.2" width="8.2" height="9.6" rx="2.8"/><rect x="137.9" y="7.2" width="4.2" height="71.6" rx="2"/><rect x="135.9" y="76.2" width="8.2" height="16.6" rx="2.6"/><circle cx="140" cy="16" r="9.6"/></g>
+ <g fill-opacity=".88"><rect x="136.75" y="2" width="6.5" height="8" rx="2" fill="#858689"/><rect x="138.7" y="8" width="2.6" height="70" rx="1.3" fill="#cccdd2"/><rect x="136.7" y="77" width="6.6" height="15" rx="1.8" fill="#a8a9ad"/><rect x="136.7" y="77" width="6.6" height="3" rx="1.4" fill="#dbdce2"/><rect x="143" y="85" width="4.4" height="1.6" rx=".8" fill="#cccdd2"/><rect x="139.3" y="10" width=".7" height="66" rx=".3" fill="#fff" fill-opacity=".55"/><rect x="139.2" y="91" width="1.6" height="4" rx=".8" fill="#f2f3fa"/></g>
+ <circle cx="140" cy="16" r="8.4" fill="#212126" fill-opacity=".72"/><circle cx="140" cy="16" r="7.6" fill="none" stroke="#fff" stroke-opacity=".22" stroke-width=".8"/><circle cx="140" cy="16" r="4.6" fill="#bdbec3"/><circle cx="140" cy="16" r="1.5" fill-opacity=".5"/></g></svg>
+</div>
+<div id="keys"><svg viewBox="0 0 36 36"><path d="M12 11.5a1 1 0 0 1 2 0v13a1 1 0 0 1-2 0ZM25 12.3v11.4c0 .9-1 1.400-1.700.9l-7.600-5.7a1.1 1.1 0 0 1 0-1.8l7.600-5.7c.7-.5 1.7 0 1.700.9Z"/></svg><svg viewBox="0 0 36 36"><path></path></svg><svg viewBox="0 0 36 36"><path d="M22 11.5a1 1 0 0 1 2 0v13a1 1 0 0 1-2 0ZM11 12.3v11.4c0 .9 1 1.4 1.700.9l7.600-5.7a1.1 1.1 0 0 0 0-1.8l-7.600-5.7c-.7-.5-1.7 0-1.700.9Z"/></svg></div>
+<script>/*script*/</script>
+</html>

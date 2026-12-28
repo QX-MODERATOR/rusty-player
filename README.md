@@ -13,6 +13,7 @@
 - **Shows covers.** From the file, from a picture beside it, or from Deezer. A song without one gets a drawing that is always the same.
 - **Sounds good.** Songs blend into each other and are equally loud, and a sleep timer ends the evening quietly. The files are not changed.
 - **Shows lyrics** that light up word by word, if [LRCLIB](https://lrclib.net) has them. Click a line to play from there.
+- **A record on your desktop**, behind your windows, that turns and glows with the music. Lead the needle to any part of the song, double-click to keep a moment, scroll to flick through what you played last. *Settings → Show on desktop* turns it off.
 - **Suggests what could come next** from your queue: what fits, what you forgot and what you never played.
 - **Remembers your place**, to the second.
 - **Looks the way you like.** Light and dark, three accents, glass, and a toolbar you can arrange.
@@ -77,4 +78,4 @@ AcoustID needs a [key for applications](https://acoustid.org/new-application), w
 
 ## Licence
 
-Free software under the [GNU GPL, version 3](LICENSE). Parts of `src/color.rs` come from [Smooth](https://github.com/fursonek/smooth) under the [MIT licence](LICENSE-MIT). Not affiliated with Microsoft, Deezer, LRCLIB or AcoustID.
+Free software under the [GNU GPL, version 3](LICENSE). Parts of `src/color.rs`, `src/desk.rs`, `src/desk.html` and `src/desk.js` come from [Smooth](https://github.com/fursonek/smooth) under the [MIT licence](LICENSE-MIT). Not affiliated with Microsoft, Deezer, LRCLIB or AcoustID.

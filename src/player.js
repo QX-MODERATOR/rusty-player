@@ -347,6 +347,7 @@ function newCover(id, found) {
   if (current?.id !== id) return;
   current.found = found;
   showCover(current);
+  deskState();
   if (web) webArt(current);
   if (!calm && seen) $("record").animate([{ scale: 1 }, { scale: 1.05, offset: 0.4 }, { scale: 1 }], { duration: 1100, easing: "ease-in-out" });
 }

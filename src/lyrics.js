@@ -39,6 +39,7 @@ function timeWords(line, next) {
 function clearLyrics() {
   sung = null;
   showSheet();
+  deskLyrics();
 }
 function lyricsCame(id, text) {
   if (id !== current?.id || !text || prefs.lyrics === "false") return;
@@ -68,6 +69,7 @@ function lyricsCame(id, text) {
     }),
   );
   showSheet();
+  deskLyrics();
 }
 function showSheet() {
   // Open whenever there are lyrics, until somebody closes it.
@@ -186,12 +188,14 @@ const because = {
 function suggested(id, songs) {
   if (id !== null && (id !== current?.id || !mayCount())) return;
   const all = songs.map(([n, why]) => [tracks.find((t) => t.id === n), why]).filter(([t]) => t);
+  // Either a word or { forgotten: weeks }.
+  const say = (why) => (typeof why === "string" ? [why] : Object.entries(why)[0]);
+  deskNext(all.map(([item, why]) => [item, because[say(why)[0]](say(why)[1])]));
   $("ideas").hidden = !all.length;
   $("ideas").lastElementChild.replaceChildren(
     ...all.map(([item, why]) => {
       const b = document.createElement("button"),
-        // Either a word or { forgotten: weeks }.
-        [kind, weeks] = typeof why === "string" ? [why] : Object.entries(why)[0],
+        [kind, weeks] = say(why),
         [title, artist] = parts(item);
       b.innerHTML = '<span class="thumb"></span><b dir="auto"></b><small></small>';
       b.title = (artist === "Local file" ? "" : artist + " - ") + title;

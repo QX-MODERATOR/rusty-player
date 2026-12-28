@@ -1,8 +1,15 @@
-# Rusty Music 0.1.5 (beta)
+# Rusty Music 0.1.6 (beta)
 
 Private version, not for passing on.
 
-New: **import from Chrome.** *Add songs* puts the music you played on YouTube and Spotify into your queue, and it plays inside Rusty Music. Links from YouTube and Spotify can be pasted as well. *Close* only closes the window.
+New: **a record on your desktop.** It lies on the wallpaper in the top right corner, behind your windows, with the cover, the song and the line that is sung, and it glows with the music.
+
+- Lead the needle to any part of the song, or turn the record with a finger
+- Take the needle off to pause; put it back and the music goes on where it stopped
+- Double-click to keep a moment, right-click its dot on the ring to forget it
+- Scroll to flick through what you played last, and point at the record for three songs that could come next
+
+It is on from the start. *Settings → Show on desktop* turns it off.
 
 ### Highlights
 
