@@ -1,8 +1,8 @@
-<p align="center"><img src="assets/rusty-music.gif" width="720" alt="The logo of Rusty Music, a record of copper that glows with the sound"></p>
+<p align="center"><img src="assets/rusty-music.webp" width="100%" alt="Rusty Music, a small, beautiful music player for Windows 11. A copper record turns above a spectrum."></p>
 <h1 align="center">Rusty Music</h1>
 <p align="center">A small, beautiful music player for Windows 11, written in Rust.<br>Your own files, no account, no tracking.</p>
 
-![The player with a song, its spectrum and the queue](docs/player.png)
+![A song plays with its spectrum, the lyrics open and light up word by word, and the next song begins](docs/player.webp)
 
 > **State: 0.1, beta.** It has been tried on very few computers so far. Please [say so](https://github.com/QX-MODERATOR/rusty-player/issues) if something does not work.
 
