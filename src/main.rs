@@ -921,7 +921,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         "web" => done(song::find_online(&path), "", "There is no browser to open"),
                         "whole" => {
                             let tell = scanner.clone();
-                            std::thread::spawn(move || drop(tell.send_event(Action::Whole(id, online::whole(&name).ok().flatten()))));
+                            // YouTube does not play this one here; the same video would not help.
+                            let own = web::of(&path).filter(|w| w.0 == web::YOUTUBE).map_or(String::new(), |w| w.1.to_owned());
+                            std::thread::spawn(move || drop(tell.send_event(Action::Whole(id, online::other(&name, &own).ok().flatten()))));
                             return;
                         }
                         "copyfile" => done(song::copy_file(own, &path), "File copied", "The clipboard is busy"),

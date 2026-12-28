@@ -163,6 +163,21 @@ pub fn fresh(url: &str) -> Result<Vec<u8>> {
 pub fn get(url: &str) -> Result<Vec<u8>> {
     read(&client()?.GetBufferAsync(&Uri::CreateUri(&HSTRING::from(url))?)?.join()?)
 }
+/// What was asked for, but nobody waits for ever: some servers never answer.
+macro_rules! soon {
+    ($ask:expr) => {{
+        let (ask, begun) = ($ask, std::time::Instant::now());
+        while ask.Status()?.0 == 0 {
+            if begun.elapsed() > PATIENCE {
+                let _ = ask.Cancel();
+                return Err("the server does not answer".into());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        ask.GetResults()?
+    }};
+}
+const PATIENCE: Duration = Duration::from_secs(12);
 /// So many bytes of a file from there on, and how many it has.
 pub fn part(url: &str, from: u64, many: u64) -> Tried<(Vec<u8>, Option<u64>)> {
     // The same connection for every piece.
@@ -173,12 +188,12 @@ pub fn part(url: &str, from: u64, many: u64) -> Tried<(Vec<u8>, Option<u64>)> {
     })?;
     let ask = HttpRequestMessage::Create(&HttpMethod::Get()?, &Uri::CreateUri(&HSTRING::from(url))?)?;
     ask.Headers()?.TryAppendWithoutValidation(h!("Range"), &HSTRING::from(format!("bytes={from}-{}", from + many - 1)))?;
-    let answer = client.SendRequestAsync(&ask)?.join()?;
+    let answer = soon!(client.SendRequestAsync(&ask)?);
     if answer.StatusCode()? != HttpStatusCode::PartialContent {
         return Err(format!("the server answered {}", answer.StatusCode()?.0).into());
     }
     let whole = answer.Content()?.Headers()?.ContentRange()?.Length().and_then(|l| l.Value()).ok();
-    let bytes = read(&answer.Content()?.ReadAsBufferAsync()?.join()?)?;
+    let bytes = read(&soon!(answer.Content()?.ReadAsBufferAsync()?))?;
     Ok((bytes, whole))
 }
 /// Send a form. What comes back may be a refusal, which says why.
@@ -224,11 +239,15 @@ fn album(name: &str) -> Tried<Option<String>> {
 }
 /// The number of the video that has the same name.
 fn clip(name: &str) -> Tried<Option<String>> {
+    other(name, "")
+}
+/// The same, but not this one.
+pub fn other(name: &str, but: &str) -> Tried<Option<String>> {
     let q = words(name).join(" ");
     if q.is_empty() {
         return Ok(None);
     }
-    Ok(results(&q)?.into_iter().map(|(id, title)| (alike(name, &title), id)).filter(|c| c.0 >= 0.6).max_by(|a, b| a.0.total_cmp(&b.0)).map(|c| c.1))
+    Ok(results(&q)?.into_iter().filter(|c| c.0 != but).map(|(id, title)| (alike(name, &title), id)).filter(|c| c.0 >= 0.6).max_by(|a, b| a.0.total_cmp(&b.0)).map(|c| c.1))
 }
 fn results(q: &str) -> Tried<Vec<(String, String)>> {
     let page = String::from_utf8_lossy(&get(&format!("https://www.youtube.com/results?hl=en&search_query={}", escape(q)))?).into_owned();

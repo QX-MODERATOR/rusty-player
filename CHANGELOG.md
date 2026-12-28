@@ -1,6 +1,8 @@
-# Rusty Music 0.1.13 (beta)
+# Rusty Music 0.1.14 (beta)
 
-New: **find any song, and a desktop record that looks real.**
+Fixed: **songs from YouTube no longer hang on "Loading"** in the player written in Rust. YouTube sometimes gives an address that only has the first minute; the player notices at once and asks for another one. If a video cannot be played, the same song is taken from another.
+
+Since 0.1.13: **find any song, and a desktop record that looks real.**
 
 - **A search bar at the top:** write the name of a song, press Enter, and it plays in the program. `Ctrl+K` gets you there, and links from YouTube and Spotify work as well
 - **Readable everywhere:** the record on the desktop looks at what is behind it. Title, buttons and every single word of the lyrics turn dark on white and light on dark, softly

@@ -85,20 +85,39 @@ fn place(line: &str) -> Option<Place> {
     let host = url.strip_prefix("https://")?.split('/').next()?;
     host.ends_with(".googlevideo.com").then(|| Place { url: url.into(), size: size.parse().unwrap_or(0), length: length.parse().unwrap_or(0.0) })
 }
+/// It takes three seconds, or a little more on a slow line.
+const PATIENCE: Duration = Duration::from_secs(30);
 fn ask(tool: &Path, solver: Option<&Path>, id: &str) -> Tried<Place> {
     let mut c = Command::new(tool);
     c.args(["--ignore-config", "--no-playlist", "--no-warnings", "--no-js-runtimes", "--socket-timeout", "15"]);
     if let Some(s) = solver {
         c.arg("--js-runtimes").arg(format!("quickjs:{}", s.display()));
     }
-    // Only kinds that `sound` can read.
-    c.args(["-f", "140/bestaudio[ext=m4a]/best[ext=mp4][acodec^=mp4a]", "--print", "%(filesize,filesize_approx)s %(duration)s %(url)s"]);
+    // Only kinds that `sound` can read. The last one, a video, is often refused, so it is only taken if nothing helps.
+    let kinds = if solver.is_some() { "140/bestaudio[ext=m4a]/best[ext=mp4][acodec^=mp4a]" } else { "140/bestaudio[ext=m4a]" };
+    c.args(["-f", kinds, "--print", "%(filesize,filesize_approx)s %(duration)s %(url)s"]);
     c.arg("--").arg(format!("https://www.youtube.com/watch?v={id}"));
-    let out = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(CREATE_NO_WINDOW.0).output()?;
-    String::from_utf8_lossy(&out.stdout).lines().find_map(place).ok_or_else(|| {
-        let all = String::from_utf8_lossy(&out.stderr).into_owned();
-        why(&all).into()
-    })
+    let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(CREATE_NO_WINDOW.0).spawn()?;
+    let all = |from: Option<Box<dyn Read + Send>>| {
+        thread::spawn(move || {
+            let mut b = vec![];
+            let _ = from.map(|mut f| f.read_to_end(&mut b));
+            String::from_utf8_lossy(&b).into_owned()
+        })
+    };
+    let out = all(child.stdout.take().map(|o| Box::new(o) as _));
+    let bad = all(child.stderr.take().map(|o| Box::new(o) as _));
+    let begun = Instant::now();
+    while child.try_wait()?.is_none() {
+        if begun.elapsed() > PATIENCE {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("YouTube does not answer".into());
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let (out, bad) = (out.join().unwrap_or_default(), bad.join().unwrap_or_default());
+    out.lines().find_map(place).ok_or_else(|| why(&bad).into())
 }
 /// What went wrong, in a few words.
 fn why(said: &str) -> String {
@@ -131,13 +150,15 @@ fn known<T>(f: impl FnOnce(&mut Known) -> T) -> T {
 pub fn forget() {
     known(|k| k.clear());
 }
-fn find(dir: &Path, id: &str) -> Tried<Place> {
+/// Where the sound is. `solve`: ask with everything there is, because it was refused before.
+fn find(dir: &Path, id: &str, solve: bool) -> Tried<Place> {
     if let Some(p) = known(|k| k.get(id).filter(|p| p.1.elapsed() < GOOD).map(|p| p.0.clone())) {
         return Ok(p);
     }
     // Most songs come without a riddle, and much sooner.
     let tool = FINDER.path(dir, false)?;
-    let p = ask(&tool, None, id).or_else(|first| {
+    let easy = if solve { Err("".into()) } else { ask(&tool, None, id) };
+    let p = easy.or_else(|first: Box<dyn std::error::Error>| {
         if first.to_string().contains("not available") {
             return Err(first);
         }
@@ -154,39 +175,61 @@ fn find(dir: &Path, id: &str) -> Tried<Place> {
 pub fn expect(dir: PathBuf, id: String) {
     thread::spawn(move || {
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        if let Err(e) = find(&dir, &id) {
+        if let Err(e) = find(&dir, &id, false) {
             eprintln!("The next song {e}");
         }
     });
 }
-/// The first piece. The server refuses one now and then, and gives it a moment later.
-fn begin(url: &str) -> Tried<(Vec<u8>, Option<u64>)> {
-    for wait in [400, 900, 1800] {
-        if let Ok(b) = online::part(url, 0, PIECE) {
-            return Ok(b);
+/// Twice, as the server refuses a piece now and then.
+fn part(url: &str, from: u64, many: u64) -> Tried<(Vec<u8>, Option<u64>)> {
+    online::part(url, from, many).or_else(|_| {
+        thread::sleep(Duration::from_millis(300));
+        online::part(url, from, many)
+    })
+}
+/// An address that works, how large the file is, and its first piece. YouTube has some that only give the first
+/// minute, about one in six, so the end is asked for as well; a new one is most likely good.
+fn good(dir: &Path, id: &str) -> Tried<(Place, u64, Vec<u8>)> {
+    let once = |solve: bool| -> Tried<_> {
+        let p = find(dir, id, solve)?;
+        let whole = || -> Tried<_> {
+            let (first, all) = part(&p.url, 0, PIECE)?;
+            let size = all.unwrap_or(p.size);
+            if size == 0 {
+                return Err("YouTube did not say how long it is".into());
+            }
+            if size > PIECE {
+                part(&p.url, size - 1000, 1000)?;
+            }
+            Ok((size, first))
+        };
+        match whole() {
+            Ok((size, first)) => Ok((p, size, first)),
+            Err(e) => {
+                known(|k| k.remove(id));
+                Err(e)
+            }
         }
-        thread::sleep(Duration::from_millis(wait));
+    };
+    let mut last = None;
+    for solve in [false, false, false, true] {
+        match once(solve) {
+            Err(e) if !e.to_string().contains("not available") => last = Some(e),
+            done => return done,
+        }
     }
-    online::part(url, 0, PIECE)
+    Err(last.unwrap_or_else(|| "YouTube does not answer".into()))
 }
 pub fn song(dir: PathBuf, id: String) -> sound::Open {
     Box::new(move || {
-        let mut p = find(&dir, &id)?;
-        let first = match begin(&p.url) {
-            Ok(b) => b,
-            // The address became old, or belongs to another network.
-            Err(_) => {
-                known(|k| k.remove(&id));
-                p = find(&dir, &id)?;
-                begin(&p.url)?
-            }
-        };
-        let size = first.1.unwrap_or(p.size);
-        if size == 0 {
-            return Err("YouTube did not say how long it is".into());
-        }
+        let (p, size, first) = good(&dir, &id)?;
         let length = (p.length > 0.0).then_some(p.length);
-        Ok(sound::Source { media: Box::new(Far::new(p.url, size, first.0)), length })
+        // An address may also become old while the song is paused.
+        let anew = move || {
+            known(|k| k.remove(&id));
+            good(&dir, &id).ok().filter(|n| n.1 == size).map(|n| n.0.url)
+        };
+        Ok(sound::Source { media: Box::new(Far::new(p.url, size, first, anew)), length })
     })
 }
 
@@ -208,18 +251,18 @@ struct Far {
     size: u64,
 }
 impl Far {
-    fn new(url: String, size: u64, first: Vec<u8>) -> Far {
+    fn new(url: String, size: u64, first: Vec<u8>, anew: impl Fn() -> Option<String> + Send + 'static) -> Far {
         let begin = Pieces { have: HashMap::from([(0, Arc::new(first))]), ..Default::default() };
         let pieces = Arc::new((Mutex::new(begin), Condvar::new()));
         let theirs = pieces.clone();
         thread::spawn(move || {
             let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-            fill(&url, size, &theirs);
+            fill(url, size, &theirs, anew);
         });
         Far { pieces, at: 0, size }
     }
 }
-fn fill(url: &str, size: u64, pieces: &(Mutex<Pieces>, Condvar)) {
+fn fill(mut url: String, size: u64, pieces: &(Mutex<Pieces>, Condvar), anew: impl Fn() -> Option<String>) {
     let mut tries = 0;
     loop {
         let mut p = pieces.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -234,7 +277,7 @@ fn fill(url: &str, size: u64, pieces: &(Mutex<Pieces>, Condvar)) {
             p = pieces.1.wait(p).unwrap_or_else(|e| e.into_inner());
         };
         drop(p);
-        let came = online::part(url, next * PIECE, PIECE.min(size - next * PIECE));
+        let came = online::part(&url, next * PIECE, PIECE.min(size - next * PIECE));
         let mut p = pieces.0.lock().unwrap_or_else(|e| e.into_inner());
         match came {
             Ok((bytes, _)) => {
@@ -255,7 +298,10 @@ fn fill(url: &str, size: u64, pieces: &(Mutex<Pieces>, Condvar)) {
                     return;
                 }
                 drop(p);
-                thread::sleep(Duration::from_millis(400 << tries));
+                thread::sleep(Duration::from_millis(200 << tries));
+                if tries % 2 == 0 {
+                    url = anew().unwrap_or(url);
+                }
             }
         }
         pieces.1.notify_all();

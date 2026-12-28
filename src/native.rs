@@ -1122,14 +1122,17 @@ impl Player {
         let line = line_in(l);
         let goal = self.playing as u8 as f32;
         g.circle(line.x + 4.0, line.cy(), 4.0, p.dim.mix(p.accent, self.glide(Go::On(Spot::Move), goal, goal, 65.0)));
-        let status = if !self.ready {
+        let web = web::of(&t.path).is_some();
+        let status = if !self.ready && web {
+            "Getting it from YouTube"
+        } else if !self.ready {
             "Loading"
         } else if self.playing {
             "Now playing"
         } else {
             "Paused"
         };
-        g.text(status, rect(line.x + 16.0, line.y, 140.0, line.h), style(13.0, 400, p.dim));
+        g.text(status, rect(line.x + 16.0, line.y, 200.0, line.h), style(13.0, 400, p.dim));
         // The button of the words comes with them.
         let film = self.filmed();
         if film {
@@ -2126,7 +2129,17 @@ impl TextStyle {
 fn opened(dir: &Path, path: &Path) -> sound::Open {
     match web::of(path) {
         None => sound::file(path.into()),
-        Some((web::YOUTUBE, id)) => tube::song(dir.into(), id.into()),
+        Some((web::YOUTUBE, id)) => {
+            let (dir, id, name) = (dir.to_owned(), id.to_owned(), path.file_stem().unwrap_or_default().to_string_lossy().into_owned());
+            Box::new(move || {
+                tube::song(dir.clone(), id.clone())().or_else(|e| {
+                    // The same song may be there once more.
+                    eprintln!("Looking for another video, {e}");
+                    let other = online::other(&name, &id).ok().flatten().ok_or(e)?;
+                    tube::song(dir, other)()
+                })
+            })
+        }
         // Spotify gives its songs only to its own player, so the same song is played from YouTube.
         Some(_) => {
             let (dir, name) = (dir.to_owned(), path.file_stem().unwrap_or_default().to_string_lossy().into_owned());
