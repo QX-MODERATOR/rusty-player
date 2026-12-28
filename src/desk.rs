@@ -49,8 +49,21 @@ static AT: AtomicIsize = AtomicIsize::new(0);
 static MOVED: AtomicBool = AtomicBool::new(false);
 static INSIDE: AtomicBool = AtomicBool::new(false);
 
-pub struct Desk {
-    pub view: WebView,
+/// What is drawn in the window.
+pub trait Page {
+    /// Whether it is away from the upper edge of the screen.
+    fn away(&mut self, away: bool);
+    /// So many pixels are one unit now.
+    fn scaled(&mut self, _scale: f64) {}
+}
+impl Page for WebView {
+    fn away(&mut self, away: bool) {
+        let _ = self.evaluate_script(&format!("window.setAway?.({away})"));
+    }
+}
+
+pub struct Desk<P: Page> {
+    pub view: P,
     window: Window,
     input: HWND,
     scale: f64,
@@ -338,8 +351,13 @@ fn way_left(window: HWND) -> i32 {
     r.left
 }
 
-impl Desk {
-    pub fn new(target: &EventLoopWindowTarget<Action>, over: bool, hands: bool, page: impl FnOnce(&Window) -> wry::Result<WebView>) -> Result<Desk, Box<dyn std::error::Error>> {
+impl<P: Page> Desk<P> {
+    pub fn new<E: Into<Box<dyn std::error::Error>>>(
+        target: &EventLoopWindowTarget<Action>,
+        over: bool,
+        hands: bool,
+        page: impl FnOnce(&Window) -> Result<P, E>,
+    ) -> Result<Desk<P>, Box<dyn std::error::Error>> {
         let window = WindowBuilder::new()
             .with_title("Rusty Music")
             .with_decorations(false)
@@ -463,10 +481,11 @@ impl Desk {
             self.glide.to(Some(wanted.top));
             if self.away != Some(wanted.top > 0) {
                 self.away = Some(wanted.top > 0);
-                let _ = self.view.evaluate_script(&format!("window.setAway?.({})", wanted.top > 0));
+                self.view.away(wanted.top > 0);
             }
             if scale != self.scale {
                 self.scale = scale;
+                self.view.scaled(scale);
                 let boxes = std::mem::take(&mut self.boxes);
                 self.reach(boxes);
             }
@@ -512,7 +531,7 @@ impl Desk {
         }
     }
 }
-impl Drop for Desk {
+impl<P: Page> Drop for Desk<P> {
     fn drop(&mut self) {
         self.glide.stop();
         let _ = unsafe { DestroyWindow(self.input) };

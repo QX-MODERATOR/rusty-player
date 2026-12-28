@@ -535,8 +535,16 @@ impl Drop for Sound {
     }
 }
 
-/// All of a song at once: its peaks in 240 parts, and by how much it has to be louder or quieter to be like others.
-pub fn study(open: Open) -> Tried<(Vec<f32>, f32)> {
+/// All of a song at once.
+pub struct Study {
+    /// Its peaks in 240 parts.
+    pub look: Vec<f32>,
+    /// By how much it has to be louder or quieter to be like others.
+    pub loud: f32,
+    /// How loud each of 1008 parts is, for the grooves of a record.
+    pub grooves: Vec<f32>,
+}
+pub fn study(open: Open) -> Tried<Study> {
     let mut song = Song::open(open()?)?;
     // The power and the peak of every moment.
     let mut all: Vec<(f32, f32)> = vec![];
@@ -551,11 +559,20 @@ pub fn study(open: Open) -> Tried<(Vec<f32>, f32)> {
     }
     let powers: Vec<f32> = all.iter().map(|a| a.0).collect();
     let peak = all.iter().fold(0f32, |p, a| p.max(a.1));
-    let part = |i: usize| i * all.len() / PARTS;
-    let look = (0..PARTS).map(|i| all[part(i)..part(i + 1).max(part(i) + 1).min(all.len())].iter().fold(0f32, |p, a| p.max(a.1))).collect();
-    Ok((look, level(&powers, peak)))
+    if all.is_empty() {
+        return Err("there is nothing to hear".into());
+    }
+    let part = |i: usize, n: usize| {
+        let from = i * all.len() / n;
+        &all[from..((i + 1) * all.len() / n).max(from + 1)]
+    };
+    let look = (0..PARTS).map(|i| part(i, PARTS).iter().fold(0f32, |p, a| p.max(a.1))).collect();
+    let mean = |p: &[(f32, f32)]| p.iter().map(|a| a.0).sum::<f32>() / p.len() as f32;
+    let grooves = (0..GROOVES).map(|i| mean(part(i, GROOVES)).powf(0.25)).collect();
+    Ok(Study { look, loud: level(&powers, peak), grooves })
 }
 const PARTS: usize = 240;
+const GROOVES: usize = 1008;
 const MOMENT: usize = 1024;
 /// Parts of a song that are nearly silent do not make it a quiet song.
 fn level(powers: &[f32], peak: f32) -> f32 {
@@ -748,8 +765,9 @@ mod tests {
             std::fs::remove_file(to).unwrap();
             r
         };
-        let (look, quiet) = of(0.2);
-        let (_, loud) = of(1.4);
+        let Study { look, loud: quiet, grooves } = of(0.2);
+        let loud = of(1.4).loud;
+        assert!(grooves.len() == GROOVES && (grooves[100] - 0.0707f32.sqrt()).abs() < 0.01 && grooves[900] < 0.001);
         // Half of it is silent, which does not count.
         assert!((0.2 * 0.3535 * quiet - 0.1414).abs() < 0.004, "{quiet}");
         assert!((1.4 * 0.3535 * loud - 0.1414).abs() < 0.004, "{loud}");

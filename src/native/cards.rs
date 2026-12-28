@@ -461,9 +461,26 @@ impl Player {
                 note: "",
             },
             Group {
+                title: "Desktop",
+                cells: {
+                    let (desk, over) = (on("desk", true), on("deskOver", false));
+                    let mut all = vec![switch("tile-record", 0xff6b35, "Show on desktop", "desk", desk)];
+                    // What only matters for what is switched on.
+                    all.extend(desk.then(|| switch("tile-layers", 0x5e5ce6, "Show over windows", "deskOver", over)));
+                    all.extend((desk && over).then(|| switch("tile-hand", 0x30b0c7, "Controls over windows", "deskHands", on("deskHands", true))));
+                    all
+                },
+                note: "A record on the wallpaper, behind your windows. Put the needle on to play and take it off to pause, turn the record to another part of the song, double-click to keep a moment, and scroll to flick through what you played last. Over windows it keeps clear of their buttons to close, maximize and minimize; without controls every click goes through it.",
+            },
+            Group {
                 title: "Online",
                 cells: vec![switch("image", 0x34c759, "Find covers", "online", on("online", true)), switch("tile-words", 0xffb800, "Find lyrics", "words", on("words", true))],
                 note: "Covers send the names of songs without one to Deezer and YouTube, and for those they do not know a code made of their sound to AcoustID. Lyrics send the artist and title of the songs you play to LRCLIB, and Arabic ones to Deezer for their other spelling.",
+            },
+            Group {
+                title: "For you",
+                cells: vec![switch("tile-star", 0xff2d92, "Suggest songs", "suggest", on("suggest", true))],
+                note: "Counts on this PC what you play. Point at the record on the desktop, and three songs of the queue that could come next appear around it. Switching it off forgets the counts.",
             },
             Group {
                 title: "Toolbar",
@@ -916,7 +933,7 @@ impl Player {
         match what {
             Do::Done => self.close(),
             Do::Toggle(name) => {
-                let on = !self.prefs.on(name, name != "calm");
+                let on = !self.prefs.on(name, !matches!(name, "calm" | "deskOver"));
                 self.prefs.set(name, on);
                 match name {
                     "calm" => self.set_calm(on),
@@ -925,6 +942,13 @@ impl Player {
                         self.may_find.store(on, Relaxed);
                         if let Some(t) = self.track() {
                             let _ = self.painter.send((t.path.clone(), 0));
+                        }
+                    }
+                    "desk" | "deskOver" | "deskHands" => self.desk_changed(),
+                    "suggest" => {
+                        self.thought = None;
+                        if !on {
+                            self.forget_plays();
                         }
                     }
                     "words" if on => self.find_words(),
@@ -1366,7 +1390,7 @@ mod tests {
     #[test]
     fn everything_has_its_icon() {
         let none = icon("no such icon");
-        for name in ["blend", "loud", "moon", "sun", "brush", "drop", "words", "letters", "grid", "keys", "back", "go", "choose"] {
+        for name in ["blend", "loud", "moon", "sun", "brush", "drop", "words", "letters", "record", "layers", "hand", "star", "grid", "keys", "back", "go", "choose"] {
             assert_ne!(icon(&format!("tile-{name}")), none, "{name}");
         }
         assert!(TOOLS.iter().filter(|t| !t.3.is_empty()).all(|t| icon(t.3) != none));

@@ -247,7 +247,7 @@ enum Action {
     /// A few words for the user.
     Say(String),
     /// What a whole file looks like, and how much louder it has to be.
-    Studied(PathBuf, Vec<f32>, f32),
+    Studied(PathBuf, sound::Study),
     /// A cover as pixels, so many on each side.
     Picture(PathBuf, u32, Vec<u8>),
     /// Somebody wants this song.
@@ -442,7 +442,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut wants_desk = false;
     // Whether it is above the other windows, and takes clicks there.
     let (mut over, mut hands) = (false, true);
-    let mut record: Option<desk::Desk> = None;
+    let mut record: Option<desk::Desk<wry::WebView>> = None;
     // Whether it goes on when its window is closed, and its icon beside the clock while it does.
     let mut stays = !smoke;
     let mut icon = away.then(|| tray::Tray::new(events.create_proxy()).inspect_err(|e| eprintln!("No icon beside the clock {e}")).ok()).flatten();

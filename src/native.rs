@@ -1,5 +1,6 @@
 //! The player without a page: its window is drawn by `draw`, its songs are played by `sound`.
 mod cards;
+mod disc;
 
 use crate::{
     art,
@@ -11,9 +12,10 @@ use crate::{
     session::Session,
     song,
     sound::{self, Heard, Sound},
-    tube, web, Action, Covers, HUES, TYPES,
+    suggest, tube, web, Action, Covers, HUES, TYPES,
 };
 use cards::{Card, Do, What, TOOLS};
+use disc::{Disc, Listened};
 use serde_json::{json, Value};
 use std::{
     cell::{Cell, RefCell},
@@ -175,7 +177,7 @@ fn timed(row: &str, at: f64, next: f64) -> Vec<(String, f64, f64)> {
 }
 enum Sheet {
     None,
-    Timed(Vec<Verse>),
+    Timed(Rc<Vec<Verse>>),
     Plain(Vec<String>),
 }
 
@@ -314,6 +316,16 @@ struct Player {
     finder: Sender<online::Ask>,
     /// The whole song, for the picture while it does not play.
     overview: Option<Vec<f32>>,
+    grooves: Option<Rc<Vec<f32>>>,
+    /// The record on the desktop, when to look at the other windows again, and whether this one can be seen.
+    desk: Option<crate::desk::Desk<Disc>>,
+    desk_failed: bool,
+    look_at: Instant,
+    sight: bool,
+    plays: suggest::Plays,
+    listened: Listened,
+    /// For which song and queue it was thought about what could come next.
+    thought: Option<(Option<PathBuf>, usize)>,
 }
 
 const PAD: f32 = 14.0;
@@ -405,7 +417,7 @@ impl Player {
         self.envelope = [0.0; HISTORY];
         self.levels = [0.0; BANDS];
         (self.tick, self.peaks) = (-1, [0.0; 2]);
-        self.overview = None;
+        (self.overview, self.grooves, self.listened) = (None, None, Listened::default());
         self.up_next.retain(|p| *p != path);
         self.sound.load(self.turn, opened(&self.dir, &path), self.loud_of(&path), blend);
         self.play(play);
@@ -1100,13 +1112,13 @@ impl Player {
             self.envelope.copy_within(n.., 0);
             self.envelope[HISTORY - n.max(1)..].fill(level);
             self.tick = tick;
-            if self.spectrum {
+            if self.spectrum || self.desk.is_some() {
                 for (l, new) in self.levels.iter_mut().zip(bands(&seen)) {
                     *l = *l * 0.6 + new * 0.4;
                 }
             }
         }
-        if self.now.is_none() || self.covered() {
+        if self.now.is_none() || self.covered() || !self.sight {
             return;
         }
         if self.lyrics_on() {
@@ -1495,11 +1507,11 @@ impl Player {
         let Some(t) = self.track().filter(|t| web::of(&t.path).is_none() && length <= 1800.0) else { return };
         let (path, proxy) = (t.path.clone(), self.proxy.clone());
         thread::spawn(move || match sound::study(sound::file(path.clone())) {
-            Ok((all, loud)) => drop(proxy.send_event(Action::Studied(path, all, loud))),
+            Ok(all) => drop(proxy.send_event(Action::Studied(path, all))),
             Err(e) => eprintln!("Cannot study a song {e}"),
         });
     }
-    fn studied(&mut self, path: PathBuf, all: Vec<f32>, loud: f32) {
+    fn studied(&mut self, path: PathBuf, sound::Study { look, loud, grooves }: sound::Study) {
         let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         if self.prefs.all["loud"][&name].as_f64() != Some(loud as f64) {
             let mut known = self.prefs.all["loud"].as_object().cloned().unwrap_or_default();
@@ -1512,7 +1524,7 @@ impl Player {
         }
         if self.track().is_some_and(|t| t.path == path) {
             self.sound.loud(self.loud_of(&path));
-            self.overview = Some(all);
+            (self.overview, self.grooves) = (Some(look), Some(grooves.into()));
             self.dirty = true;
         }
     }
@@ -1582,6 +1594,12 @@ impl Player {
         }
         self.move_pictures(self.ready && !self.prefs.on("calm", false));
         self.drowse();
+        self.listen(at, length);
+        if self.playing && self.ready {
+            if let Some(d) = &mut self.desk {
+                d.view.dance(&self.levels);
+            }
+        }
         if at as i64 != self.second {
             self.second = at as i64;
             self.dirty = true;
@@ -1769,6 +1787,14 @@ pub fn run(dir: PathBuf, given: Vec<PathBuf>) -> Result<(), Box<dyn std::error::
         may_find,
         finder,
         overview: None,
+        grooves: None,
+        desk: None,
+        desk_failed: false,
+        look_at: Instant::now(),
+        sight: true,
+        plays: suggest::Plays::load(&dir.join("plays.json")),
+        listened: Listened::default(),
+        thought: None,
         dir,
     };
     p.sound.volume(volume);
@@ -1790,7 +1816,13 @@ pub fn run(dir: PathBuf, given: Vec<PathBuf>) -> Result<(), Box<dyn std::error::
     p.window.set_visible(true);
     p.window.set_focus();
     let mut frame = Instant::now();
-    events.run(move |event, _, flow| {
+    crate::desk::watch(p.proxy.clone());
+    let own = p.window.id();
+    events.run(move |event, target, flow| {
+        // The window of the record needs nothing but to be there.
+        if matches!(&event, Event::WindowEvent { window_id, .. } if *window_id != own) {
+            return;
+        }
         if let Event::WindowEvent { event: WindowEvent::MouseInput { .. }, .. } = &event {
             let (s, (x, y)) = (p.scale(), pressed.get());
             p.pointer = (x as f32 / s, y as f32 / s);
@@ -1800,7 +1832,12 @@ pub fn run(dir: PathBuf, given: Vec<PathBuf>) -> Result<(), Box<dyn std::error::
                 Action::Sound(h) => p.heard(h),
                 Action::Add(files) => p.add(files),
                 Action::Say(what) => p.say(&what),
-                Action::Studied(path, all, loud) => p.studied(path, all, loud),
+                Action::Studied(path, all) => p.studied(path, all),
+                Action::Look => {
+                    // Windows puts the others in their places first.
+                    p.look_at = p.look_at.min(Instant::now() + Duration::from_millis(60));
+                }
+                Action::Hand(what, by) => p.touch_desk(what, by),
                 Action::Heard(path, what) => p.known(path, what),
                 Action::Picture(path, side, bytes) => {
                     let on = p.track().is_some_and(|t| t.path == path);
@@ -1814,6 +1851,9 @@ pub fn run(dir: PathBuf, given: Vec<PathBuf>) -> Result<(), Box<dyn std::error::
                 Action::Cover(path) => {
                     *p.covers.1.lock().unwrap() = None;
                     p.pictures.retain(|k, _| k.0 != path);
+                    if let Some(d) = &mut p.desk {
+                        d.view.forget(&path);
+                    }
                     if p.track().is_some_and(|t| t.path == path) {
                         p.draw_record();
                         p.publish();
@@ -1822,7 +1862,7 @@ pub fn run(dir: PathBuf, given: Vec<PathBuf>) -> Result<(), Box<dyn std::error::
                 }
                 Action::Words(path, Some(text)) if p.track().is_some_and(|t| t.path == path) => {
                     p.sheet = match verses(&text) {
-                        Ok(v) => Sheet::Timed(v),
+                        Ok(v) => Sheet::Timed(v.into()),
                         Err(plain) => Sheet::Plain(plain),
                     };
                     p.dirty = true;
@@ -1915,15 +1955,17 @@ pub fn run(dir: PathBuf, given: Vec<PathBuf>) -> Result<(), Box<dyn std::error::
                     p.message = None;
                     let _ = p.toast.visual.SetIsVisible(false);
                 }
-                let live = p.playing && !p.window.is_minimized();
-                if live && frame <= Instant::now() {
-                    frame = Instant::now() + PICTURE;
-                    p.step();
-                } else if p.playing && frame <= Instant::now() {
-                    // Not seen, but songs still follow each other.
-                    frame = Instant::now() + Duration::from_millis(250);
+                if p.looks().is_some_and(|_| p.look_at <= Instant::now()) || p.desk.is_some() && !p.wants_desk() {
+                    p.look(target);
+                    p.look_at = Instant::now() + p.looks().unwrap_or(crate::LOOK);
+                }
+                if p.playing && frame <= Instant::now() {
+                    // If nobody sees it, songs still follow each other.
+                    let live = p.sight && !p.window.is_minimized() || p.desk_seen();
+                    frame = Instant::now() + if live { PICTURE } else { Duration::from_millis(250) };
                     p.step();
                 }
+                p.feed_desk();
                 if p.tip_at.is_some_and(|t| t <= Instant::now()) {
                     p.show_tip();
                 }
@@ -1936,7 +1978,9 @@ pub fn run(dir: PathBuf, given: Vec<PathBuf>) -> Result<(), Box<dyn std::error::
                 }
                 if *flow != ControlFlow::Exit {
                     let soon = p.moving.get().then(|| Instant::now() + Duration::from_millis(16));
-                    let next = [p.playing.then_some(frame), p.message, p.tip_at, soon].into_iter().flatten().chain(p.leaving.iter().map(|l| l.1)).min();
+                    let look = p.looks().map(|_| p.look_at);
+                    let next =
+                        [p.playing.then_some(frame), p.message, p.tip_at, soon, look, p.desk.as_ref().and_then(|d| d.view.due())].into_iter().flatten().chain(p.leaving.iter().map(|l| l.1)).min();
                     *flow = next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
                 }
             }

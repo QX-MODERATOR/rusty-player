@@ -28,7 +28,7 @@ use windows::{
     },
     UI::Composition::*,
 };
-use windows_numerics::{Matrix3x2, Vector2};
+use windows_numerics::{Matrix3x2, Vector2, Vector3};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
@@ -117,6 +117,10 @@ pub fn icon(name: &str) -> &'static str {
         "tile-letters" => "M3 19 8 6l5 13M5 15h6M15 19l3-8 3 8M16 17h4",
         "tile-grid" => "M4 4h6v6H4ZM14 4h6v6h-6ZM4 14h6v6H4ZM14 14h6v6h-6Z",
         "tile-keys" => "M3 6h18v12H3ZM7 10h.01M11 10h.01M15 10h.01M8 14h8",
+        "tile-record" => "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 0 0 0-17ZM12 9.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 0 0 0-5Z",
+        "tile-layers" => "M12 3l9 5-9 5-9-5ZM3 13l9 5 9-5",
+        "tile-hand" => "M5 3l14 7-6 2-2 6Z",
+        "tile-star" => "M12 3l2.500 6.500L21 12l-6.500 2.500L12 21l-2.500-6.500L3 12l6.500-2.500Z",
         "tile-back" => "m15 5-7 7 7 7",
         "tile-go" => "m9 5 7 7-7 7",
         "tile-choose" => "m7 9 5-5 5 5M7 15l5 5 5-5",
@@ -359,6 +363,16 @@ pub struct Layer {
 }
 
 impl Layer {
+    /// A soft shadow of what is painted on it, or a light, if it is of a bright colour.
+    pub fn shadow(&self, blur: f32, col: Color, below: f32) -> Result<()> {
+        let s = self.gfx.compositor.CreateDropShadow()?;
+        let v = |c: f32| (c * 255.0).round() as u8;
+        s.SetColor(windows::UI::Color { A: v(col.a), R: v(col.r), G: v(col.g), B: v(col.b) })?;
+        s.SetBlurRadius(blur)?;
+        s.SetOffset(Vector3 { X: 0.0, Y: below, Z: 0.0 })?;
+        s.SetMask(&self.brush)?;
+        self.visual.SetShadow(&s)
+    }
     /// Paint `w`×`h` DIPs at `scale`. The surface is reused while the size stays the same.
     pub fn paint(&self, w: f32, h: f32, scale: f32, draw: impl FnOnce(&mut Painter)) -> Result<()> {
         let px = ((w * scale).ceil().max(1.0) as i32, (h * scale).ceil().max(1.0) as i32);
@@ -590,6 +604,30 @@ impl<'a> Painter<'a> {
             unsafe { self.dc.FillEllipse(&D2D1_ELLIPSE { point: v2(x, y), radiusX: radius, radiusY: radius }, &b) }
         }
     }
+    /// A part of a circle with round ends, clockwise from the top; angles in turns.
+    pub fn arc(&self, x: f32, y: f32, radius: f32, part: f32, width: f32, col: Color) {
+        let end = part.clamp(0.0, 0.9999) * std::f32::consts::TAU;
+        let shape = self.path(|s| unsafe {
+            s.BeginFigure(v2(x, y - radius), D2D1_FIGURE_BEGIN_HOLLOW);
+            s.AddArc(&D2D1_ARC_SEGMENT {
+                point: v2(x + radius * end.sin(), y - radius * end.cos()),
+                size: D2D_SIZE_F { width: radius, height: radius },
+                rotationAngle: 0.0,
+                sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                arcSize: if part > 0.5 { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL },
+            });
+            s.EndFigure(D2D1_FIGURE_END_OPEN);
+        });
+        if let (Some(g), Some(b)) = (shape, self.brush(col)) {
+            unsafe { self.dc.DrawGeometry(&g, &b, width, &self.gfx.shared.round) }
+        }
+    }
+    /// Any shape, filled. It is drawn in the units it was made in.
+    pub fn shape(&self, d: &str, col: Color) {
+        if let (Some(g), Some(b)) = (self.path(|s| trace(d, s)), self.brush(col)) {
+            unsafe { self.dc.FillGeometry(&g, &b, None) }
+        }
+    }
     fn path(&self, build: impl FnOnce(&ID2D1GeometrySink)) -> Option<ID2D1PathGeometry1> {
         unsafe {
             let g = self.gfx.factory.CreatePathGeometry().ok()?;
@@ -689,10 +727,18 @@ impl<'a> Painter<'a> {
     }
     /// A line of a song from its own side, each word in its own colour. Says how high it is.
     pub fn verse(&self, words: &[(&str, Color)], a: Rect, size: f32, weight: u16, show: bool) -> f32 {
+        self.verse_from(words, a, size, weight, show, Align::Left)
+    }
+    /// The same from the right, whichever way it is read.
+    pub fn verse_right(&self, words: &[(&str, Color)], a: Rect, size: f32, weight: u16) -> f32 {
+        let own = words.iter().map(|w| w.0).collect::<Vec<_>>().join(" ");
+        self.verse_from(words, a, size, weight, true, if leftwards(&own) { Align::Left } else { Align::Right })
+    }
+    fn verse_from(&self, words: &[(&str, Color)], a: Rect, size: f32, weight: u16, show: bool, align: Align) -> f32 {
         let text = words.iter().map(|w| w.0).collect::<Vec<_>>().join(" ");
         let utf: Vec<u16> = text.encode_utf16().collect();
         let sh = &self.gfx.shared;
-        let made = sh.format(size, weight, Align::Left, true).and_then(|f| unsafe { sh.dwrite.CreateTextLayout(&utf, &f, a.w, 1e4) });
+        let made = sh.format(size, weight, align, true).and_then(|f| unsafe { sh.dwrite.CreateTextLayout(&utf, &f, a.w, 1e4) });
         let Ok(l) = made else { return 0.0 };
         unsafe {
             if leftwards(&text) {
