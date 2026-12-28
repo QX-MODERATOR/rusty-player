@@ -68,7 +68,7 @@ pub fn look() -> Result<Option<Release>, Box<dyn Error>> {
     Ok(read(&answer, env!("CARGO_PKG_VERSION")))
 }
 
-fn sum(bytes: &[u8]) -> String {
+pub fn sum(bytes: &[u8]) -> String {
     let mut hash = [0; 32];
     let ok = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, bytes, &mut hash) }.is_ok();
     hash.iter().filter(|_| ok).map(|b| format!("{b:02x}")).collect()

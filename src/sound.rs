@@ -1,0 +1,764 @@
+//! What is heard. Every song is a `Voice`: a thread decodes it, brings it to the rate of the output and to
+//! the speed that was asked for, and keeps half a second ready. One more thread mixes the voices for Windows.
+use std::{
+    collections::VecDeque,
+    f32::consts::{FRAC_PI_2, PI},
+    fs::File,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering::Relaxed},
+        Arc, Condvar, Mutex, MutexGuard,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use symphonia::core::{
+    audio::SampleBuffer,
+    codecs::{Decoder, DecoderOptions},
+    errors::Error as Bad,
+    formats::{FormatOptions, FormatReader, SeekMode, SeekTo},
+    io::{MediaSource, MediaSourceStream},
+    meta::MetadataOptions,
+    probe::Hint,
+    units::Time,
+};
+use windows::Win32::{
+    Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
+    Media::Audio::*,
+    System::{
+        Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED},
+        Threading::{CreateEventW, WaitForSingleObject},
+    },
+};
+
+type Tried<T> = Result<T, Box<dyn std::error::Error>>;
+type Pair = [f32; 2];
+pub const RATE: u32 = 48000;
+const READY: usize = RATE as usize / 2;
+/// How many samples the pictures of the sound are made of.
+pub const SEEN: usize = 2048;
+
+/// Where a song comes from; opened on the thread that decodes it, for it may take a while.
+pub type Open = Box<dyn FnOnce() -> Tried<Source> + Send>;
+pub struct Source {
+    pub media: Box<dyn MediaSource>,
+    /// In seconds, if it is known from somewhere else.
+    pub length: Option<f64>,
+}
+pub fn file(path: PathBuf) -> Open {
+    Box::new(move || Ok(Source { media: Box::new(File::open(path)?), length: None }))
+}
+#[derive(Debug, Clone, PartialEq)]
+pub enum Heard {
+    /// Its length in seconds is known.
+    Ready(u64, f64),
+    Ended(u64),
+    Failed(u64, String),
+}
+
+struct Song {
+    file: Box<dyn FormatReader>,
+    decoder: Box<dyn Decoder>,
+    track: u32,
+    rate: u32,
+    length: f64,
+    /// Samples that lie before the place that was asked for.
+    skip: u64,
+}
+impl Song {
+    fn open(source: Source) -> Tried<Song> {
+        let stream = MediaSourceStream::new(source.media, Default::default());
+        let options = FormatOptions { enable_gapless: true, ..Default::default() };
+        let file = symphonia::default::get_probe().format(&Hint::new(), stream, &options, &MetadataOptions::default())?.format;
+        // The one with sound, if there is a picture as well.
+        let track = file.tracks().iter().find(|t| t.codec_params.sample_rate.is_some()).ok_or("no sound")?;
+        let (id, params) = (track.id, track.codec_params.clone());
+        let decoder = symphonia::default::get_codecs().make(&params, &DecoderOptions::default())?;
+        let rate = params.sample_rate.unwrap_or(RATE);
+        let told = params.n_frames.zip(params.time_base).map(|(n, t)| t.calc_time(n)).map(|t| t.seconds as f64 + t.frac);
+        Ok(Song { file, decoder, track: id, rate, length: source.length.or(told).unwrap_or(0.0), skip: 0 })
+    }
+    fn seek(&mut self, to: f64) -> Tried<()> {
+        let time = Time::new(to as u64, to.fract());
+        let at = self.file.seek(SeekMode::Accurate, SeekTo::Time { time, track_id: Some(self.track) })?;
+        self.decoder.reset();
+        let base = self.file.tracks().iter().find(|t| t.id == self.track).and_then(|t| t.codec_params.time_base);
+        let gap = base.map_or(0.0, |b| {
+            let t = b.calc_time(at.actual_ts);
+            to - (t.seconds as f64 + t.frac)
+        });
+        self.skip = (gap.max(0.0) * self.rate as f64) as u64;
+        Ok(())
+    }
+    /// The next samples, or `None` at the end.
+    fn next(&mut self) -> Tried<Option<Vec<Pair>>> {
+        loop {
+            let packet = match self.file.next_packet() {
+                Ok(p) => p,
+                Err(Bad::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+                Err(Bad::ResetRequired) => return Ok(None),
+                Err(e) => return Err(e.into()),
+            };
+            if packet.track_id() != self.track {
+                continue;
+            }
+            let sound = match self.decoder.decode(&packet) {
+                Ok(s) => s,
+                // A damaged piece is left out.
+                Err(Bad::DecodeError(_)) => continue,
+                Err(e) => return Err(e.into()),
+            };
+            let (spec, n) = (*sound.spec(), sound.spec().channels.count());
+            self.rate = spec.rate;
+            let mut all = SampleBuffer::<f32>::new(sound.capacity() as u64, spec);
+            all.copy_interleaved_ref(sound);
+            let mut out: Vec<Pair> = all.samples().chunks_exact(n).map(mix).collect();
+            let gone = (self.skip as usize).min(out.len());
+            out.drain(..gone);
+            self.skip -= gone as u64;
+            if !out.is_empty() {
+                return Ok(Some(out));
+            }
+        }
+    }
+}
+/// Any number of channels as two.
+fn mix(s: &[f32]) -> Pair {
+    match *s {
+        [one] => [one, one],
+        [l, r] => [l, r],
+        [l, r, c] => [l + c * 0.707, r + c * 0.707],
+        [l, r, bl, br] => [l + bl * 0.707, r + br * 0.707],
+        [l, r, c, _, bl, br, ..] => [(l + c * 0.707 + bl * 0.707) * 0.6, (r + c * 0.707 + br * 0.707) * 0.6],
+        [l, r, c, ..] => [l + c * 0.707, r + c * 0.707],
+        [] => [0.0; 2],
+    }
+}
+
+/// From one number of samples a second to another.
+struct Resample {
+    from: u32,
+    up: usize,
+    down: usize,
+    half: usize,
+    table: Vec<f32>,
+    held: Vec<Pair>,
+    phase: usize,
+}
+impl Resample {
+    fn new(from: u32) -> Resample {
+        let gcd = |mut a: u32, mut b: u32| {
+            while b > 0 {
+                (a, b) = (b, a % b);
+            }
+            a
+        };
+        let g = gcd(from, RATE);
+        let (up, down) = ((RATE / g) as usize, (from / g) as usize);
+        // What the output cannot have is taken away.
+        let cut = (RATE as f32 / from as f32).min(1.0) * 0.95;
+        let half = (24.0 / cut).ceil() as usize;
+        let mut table = Vec::with_capacity(up * half * 2);
+        for p in 0..up {
+            let row: Vec<f32> = (0..half * 2)
+                .map(|i| {
+                    let x = i as f32 - (half - 1) as f32 - p as f32 / up as f32;
+                    let w = x / half as f32;
+                    let window = if w.abs() < 1.0 { 0.42 + 0.5 * (PI * w).cos() + 0.08 * (2.0 * PI * w).cos() } else { 0.0 };
+                    let y = PI * x * cut;
+                    window * cut * if y.abs() < 1e-5 { 1.0 } else { y.sin() / y }
+                })
+                .collect();
+            let sum: f32 = row.iter().sum();
+            table.extend(row.iter().map(|v| v / sum));
+        }
+        Resample { from, up, down, half, table, held: vec![[0.0; 2]; half - 1], phase: 0 }
+    }
+    fn run(&mut self, new: Vec<Pair>) -> Vec<Pair> {
+        if self.up == self.down {
+            return new;
+        }
+        self.held.extend(new);
+        let (mut at, wide) = (0, self.half * 2);
+        let mut out = Vec::with_capacity(self.held.len() * self.up / self.down + 1);
+        while at + wide <= self.held.len() {
+            let row = &self.table[self.phase * wide..][..wide];
+            let mut sum = [0.0; 2];
+            for (s, k) in self.held[at..at + wide].iter().zip(row) {
+                sum[0] += s[0] * k;
+                sum[1] += s[1] * k;
+            }
+            out.push(sum);
+            self.phase += self.down;
+            at += self.phase / self.up;
+            self.phase %= self.up;
+        }
+        self.held.drain(..at.min(self.held.len()));
+        out
+    }
+}
+
+/// Another speed at the same pitch: pieces are left out or said twice where the waves fit each other.
+struct Stretch {
+    speed: f64,
+    held: Vec<Pair>,
+    at: f64,
+    /// How the last piece would have gone on.
+    on: Vec<Pair>,
+}
+const PIECE: usize = 1024;
+const REACH: usize = 512;
+impl Stretch {
+    fn new(speed: f64) -> Stretch {
+        Stretch { speed, held: vec![], at: 0.0, on: vec![] }
+    }
+    fn run(&mut self, new: Vec<Pair>) -> Vec<Pair> {
+        if self.speed == 1.0 {
+            return new;
+        }
+        self.held.extend(new);
+        let mut out = vec![];
+        loop {
+            let near = self.at as usize;
+            if near + 2 * PIECE + REACH > self.held.len() {
+                break;
+            }
+            let from = near.saturating_sub(REACH);
+            let start = if self.on.is_empty() { near } else { (from..near + REACH).step_by(4).max_by(|a, b| self.fits(*a).total_cmp(&self.fits(*b))).unwrap_or(near) };
+            let start = if self.on.is_empty() { start } else { (start.saturating_sub(3)..start + 4).max_by(|a, b| self.fits(*a).total_cmp(&self.fits(*b))).unwrap_or(start) };
+            for i in 0..PIECE {
+                let new = self.held[start + i];
+                let w = 0.5 - 0.5 * (PI * i as f32 / PIECE as f32).cos();
+                out.push(self.on.get(i).map_or(new, |old| [old[0] * (1.0 - w) + new[0] * w, old[1] * (1.0 - w) + new[1] * w]));
+            }
+            self.on = self.held[start + PIECE..start + 2 * PIECE].to_vec();
+            self.at += PIECE as f64 * self.speed;
+        }
+        let gone = (self.at as usize).saturating_sub(REACH).min(self.held.len());
+        self.held.drain(..gone);
+        self.at -= gone as f64;
+        out
+    }
+    fn fits(&self, start: usize) -> f32 {
+        let (mut both, mut own) = (0.0, 1e-9);
+        for i in (0..PIECE).step_by(8) {
+            let (a, b) = (self.on[i], self.held[start + i]);
+            let (a, b) = (a[0] + a[1], b[0] + b[1]);
+            both += a * b;
+            own += b * b;
+        }
+        both / f32::sqrt(own)
+    }
+}
+
+/// What the thread that decodes and the one that mixes have in common.
+struct Flow {
+    ready: VecDeque<Pair>,
+    /// The second of the song where counting began, and what was heard since.
+    from: f64,
+    heard: u64,
+    speed: f64,
+    seek: Option<f64>,
+    length: f64,
+    done: bool,
+    told: bool,
+    gone: bool,
+}
+impl Flow {
+    fn at(&self) -> f64 {
+        let t = self.seek.unwrap_or(self.from + self.heard as f64 * self.speed / RATE as f64);
+        if self.length > 0.0 {
+            t.min(self.length)
+        } else {
+            t
+        }
+    }
+}
+struct Voice {
+    id: u64,
+    flow: Arc<(Mutex<Flow>, Condvar)>,
+    /// How far it is faded in, and what is added with every sample.
+    fade: f32,
+    step: f32,
+    loud: f32,
+}
+impl Drop for Voice {
+    fn drop(&mut self) {
+        lock(&self.flow.0).gone = true;
+        self.flow.1.notify_all();
+    }
+}
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+fn decode(open: Open, id: u64, flow: &(Mutex<Flow>, Condvar), tell: &dyn Fn(Heard)) -> Tried<()> {
+    let mut song = Song::open(open()?)?;
+    {
+        let mut f = lock(&flow.0);
+        f.length = song.length;
+        if f.gone {
+            return Ok(());
+        }
+    }
+    tell(Heard::Ready(id, song.length));
+    let mut resample = Resample::new(song.rate);
+    let mut stretch = Stretch::new(1.0);
+    let mut over = false;
+    loop {
+        let mut f = lock(&flow.0);
+        while !f.gone && f.seek.is_none() && (over || f.ready.len() >= READY) {
+            f = flow.1.wait(f).unwrap_or_else(|e| e.into_inner());
+        }
+        if f.gone {
+            return Ok(());
+        }
+        if let Some(to) = f.seek {
+            drop(f);
+            let to = if song.length > 0.0 { to.min(song.length - 0.05).max(0.0) } else { to };
+            // The very beginning needs no search, which some files refuse.
+            let sought = song.seek(to);
+            let mut f = lock(&flow.0);
+            // Somewhere else was asked for in the meantime.
+            if f.seek.is_some_and(|s| (s - to).abs() > 0.06) {
+                continue;
+            }
+            if let Err(e) = sought {
+                if to > 0.0 {
+                    eprintln!("Cannot go to that place {e}");
+                }
+            }
+            f.ready.clear();
+            (f.seek, f.from, f.heard, f.done, f.told) = (None, to, 0, false, false);
+            stretch = Stretch::new(f.speed);
+            resample = Resample::new(song.rate);
+            over = false;
+            continue;
+        }
+        drop(f);
+        let new = match song.next()? {
+            Some(s) => s,
+            None => {
+                over = true;
+                // What is still held comes out.
+                vec![[0.0; 2]; if stretch.speed == 1.0 { resample.half } else { 2 * PIECE + REACH }]
+            }
+        };
+        if resample.from != song.rate {
+            resample = Resample::new(song.rate);
+        }
+        let new = stretch.run(resample.run(new));
+        let mut f = lock(&flow.0);
+        if f.seek.is_none() {
+            f.ready.extend(new);
+            f.done = over;
+        }
+    }
+}
+
+struct Mix {
+    voices: Vec<Voice>,
+    playing: bool,
+    volume: f32,
+    /// What the volume is just now; it never jumps.
+    now: f32,
+    /// Quieter towards sleep.
+    sleep: f32,
+    seen: VecDeque<Pair>,
+}
+impl Mix {
+    /// Fills `out`, and says which songs ended.
+    fn fill(&mut self, out: &mut [Pair]) -> Vec<u64> {
+        let goal = if self.playing { self.volume * (self.sleep * FRAC_PI_2).sin() } else { 0.0 };
+        let mut ended = vec![];
+        out.fill([0.0; 2]);
+        // A hundredth of a second to be silent, so nothing clicks.
+        let slope = 1.0 / (RATE as f32 * 0.012);
+        let first = self.now;
+        let last = self.voices.len().wrapping_sub(1);
+        for (n, v) in self.voices.iter_mut().enumerate() {
+            if !self.playing && first == 0.0 {
+                break;
+            }
+            let mut f = lock(&v.flow.0);
+            if f.seek.is_some() {
+                continue;
+            }
+            let take = out.len().min(f.ready.len());
+            for (o, s) in out.iter_mut().zip(f.ready.drain(..take)) {
+                let by = (v.fade.clamp(0.0, 1.0) * FRAC_PI_2).sin() * v.loud;
+                v.fade = (v.fade + v.step).clamp(0.0, 1.0);
+                o[0] += s[0] * by;
+                o[1] += s[1] * by;
+                if n == last {
+                    self.seen.push_back(s);
+                }
+            }
+            f.heard += take as u64;
+            if f.done && f.ready.is_empty() && !f.told {
+                f.told = true;
+                ended.push(v.id);
+            }
+            v.flow.1.notify_all();
+        }
+        while self.seen.len() > SEEN {
+            self.seen.pop_front();
+        }
+        for o in out.iter_mut() {
+            self.now += (goal - self.now).clamp(-slope, slope);
+            // Louder than possible is bent, not cut.
+            *o = o.map(|s| soft(s * self.now));
+        }
+        // Those that were faded out, or had ended under another.
+        let n = self.voices.len();
+        let mut i = 0;
+        self.voices.retain(|v| {
+            i += 1;
+            i == n || (v.fade > 0.0 && !lock(&v.flow.0).told)
+        });
+        ended.retain(|id| self.voices.last().is_some_and(|v| v.id == *id));
+        ended
+    }
+}
+fn soft(x: f32) -> f32 {
+    if x.abs() <= 0.9 {
+        x
+    } else {
+        x.signum() * (0.9 + 0.1 * ((x.abs() - 0.9) / 0.1).tanh())
+    }
+}
+
+pub struct Sound {
+    mix: Arc<(Mutex<Mix>, Condvar)>,
+    tell: Arc<dyn Fn(Heard) + Send + Sync>,
+    speed: f64,
+    quit: Arc<AtomicBool>,
+}
+impl Sound {
+    pub fn new(tell: impl Fn(Heard) + Send + Sync + 'static) -> Sound {
+        let mix = Mix { voices: vec![], playing: false, volume: 0.75, now: 0.0, sleep: 1.0, seen: VecDeque::new() };
+        let sound = Sound { mix: Arc::new((Mutex::new(mix), Condvar::new())), tell: Arc::new(tell), speed: 1.0, quit: Default::default() };
+        let (mix, tell, quit) = (sound.mix.clone(), sound.tell.clone(), sound.quit.clone());
+        thread::spawn(move || {
+            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            while !quit.load(Relaxed) {
+                // Without headphones, or with others, it begins again.
+                if let Err(e) = play(&mix, &*tell, &quit) {
+                    eprintln!("The sound stopped {e}");
+                    thread::sleep(Duration::from_millis(400));
+                }
+            }
+        });
+        sound
+    }
+    fn with<T>(&self, f: impl FnOnce(&mut Mix) -> T) -> T {
+        let r = f(&mut lock(&self.mix.0));
+        self.mix.1.notify_all();
+        r
+    }
+    fn flow<T>(&self, f: impl FnOnce(&mut Flow) -> T) -> Option<T> {
+        let flow = self.with(|m| m.voices.last().map(|v| v.flow.clone()))?;
+        let r = f(&mut lock(&flow.0));
+        flow.1.notify_all();
+        Some(r)
+    }
+    /// Another song. With `blend` it comes in over so many seconds while the one before goes.
+    pub fn load(&mut self, id: u64, open: Open, loud: f32, blend: Option<f32>) {
+        let flow = Flow { ready: VecDeque::new(), from: 0.0, heard: 0, speed: self.speed, seek: (self.speed != 1.0).then_some(0.0), length: 0.0, done: false, told: false, gone: false };
+        let flow = Arc::new((Mutex::new(flow), Condvar::new()));
+        let (theirs, tell) = (flow.clone(), self.tell.clone());
+        thread::spawn(move || {
+            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            if let Err(e) = decode(open, id, &theirs, &*tell) {
+                if !lock(&theirs.0).gone {
+                    tell(Heard::Failed(id, e.to_string()));
+                }
+            }
+        });
+        let per = |s: f32| 1.0 / (RATE as f32 * s.max(0.01));
+        self.with(|m| {
+            match blend {
+                Some(s) => m.voices.iter_mut().for_each(|v| v.step = -per(s)),
+                None => m.voices.clear(),
+            }
+            // Twice as fast in as out, or there would be a hole.
+            m.voices.push(Voice { id, flow, fade: if blend.is_some() { 0.0 } else { 1.0 }, step: blend.map_or(0.0, |s| per(s / 2.0)), loud });
+            m.seen.clear();
+        });
+    }
+    pub fn stop(&self) {
+        self.with(|m| {
+            m.playing = false;
+            m.voices.clear();
+        });
+    }
+    pub fn play(&self, on: bool) {
+        self.with(|m| m.playing = on);
+    }
+    pub fn volume(&self, v: f32) {
+        self.with(|m| m.volume = v.clamp(0.0, 1.0));
+    }
+    pub fn sleep(&self, part: f32) {
+        self.with(|m| m.sleep = part.clamp(0.0, 1.0));
+    }
+    pub fn loud(&self, by: f32) {
+        self.with(|m| m.voices.last_mut().map(|v| v.loud = by));
+    }
+    pub fn seek(&self, to: f64) {
+        self.flow(|f| f.seek = Some(to.max(0.0)));
+    }
+    pub fn speed(&mut self, by: f64) {
+        self.speed = by;
+        self.flow(|f| {
+            f.seek = Some(f.at());
+            f.speed = by;
+        });
+    }
+    /// Where the song is, and how long it is, in seconds.
+    pub fn at(&self) -> (f64, f64) {
+        self.flow(|f| (f.at(), f.length)).unwrap_or_default()
+    }
+    /// What was heard last, for the pictures.
+    pub fn seen(&self) -> Vec<Pair> {
+        let m = lock(&self.mix.0);
+        let mut all = vec![[0.0; 2]; SEEN - m.seen.len().min(SEEN)];
+        all.extend(&m.seen);
+        all
+    }
+}
+impl Drop for Sound {
+    fn drop(&mut self) {
+        self.quit.store(true, Relaxed);
+        self.stop();
+    }
+}
+
+struct Signal(HANDLE);
+impl Drop for Signal {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+/// To the output that Windows uses now, until that is another one.
+fn play(mix: &(Mutex<Mix>, Condvar), tell: &dyn Fn(Heard), quit: &AtomicBool) -> Tried<()> {
+    unsafe {
+        let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let usual = || all.GetDefaultAudioEndpoint(eRender, eMultimedia);
+        let name = |d: &IMMDevice| {
+            let n = d.GetId()?;
+            let s = n.to_hstring();
+            CoTaskMemFree(Some(n.0 as _));
+            Ok::<_, windows::core::Error>(s)
+        };
+        let device = usual()?;
+        let own = name(&device)?;
+        let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+        let format = WAVEFORMATEX { wFormatTag: 3, nChannels: 2, nSamplesPerSec: RATE, nAvgBytesPerSec: RATE * 8, nBlockAlign: 8, wBitsPerSample: 32, cbSize: 0 };
+        let flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+        client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 400_000, 0, &format, None)?;
+        let signal = Signal(CreateEventW(None, false, false, None)?);
+        client.SetEventHandle(signal.0)?;
+        let to: IAudioRenderClient = client.GetService()?;
+        let room = client.GetBufferSize()?;
+        loop {
+            // Nothing to do: Windows may sleep.
+            {
+                let mut m = lock(&mix.0);
+                while !quit.load(Relaxed) && (!m.playing || m.voices.is_empty()) {
+                    m = mix.1.wait(m).unwrap_or_else(|e| e.into_inner());
+                }
+                if quit.load(Relaxed) {
+                    return Ok(());
+                }
+            }
+            if name(&usual()?)? != own {
+                return Ok(());
+            }
+            client.Start()?;
+            let mut looked = Instant::now();
+            loop {
+                // The headphones were put on.
+                if looked.elapsed().as_secs() >= 1 {
+                    looked = Instant::now();
+                    if name(&usual()?)? != own {
+                        return Ok(());
+                    }
+                }
+                if WaitForSingleObject(signal.0, 1000) != WAIT_OBJECT_0 {
+                    return Err("Windows does not ask for sound".into());
+                }
+                let n = room - client.GetCurrentPadding()?;
+                if n == 0 {
+                    continue;
+                }
+                let out = std::slice::from_raw_parts_mut(to.GetBuffer(n)? as *mut Pair, n as usize);
+                let (ended, silent) = {
+                    let mut m = lock(&mix.0);
+                    let ended = m.fill(out);
+                    (ended, (!m.playing || m.voices.is_empty()) && m.now == 0.0)
+                };
+                to.ReleaseBuffer(n, 0)?;
+                ended.into_iter().for_each(|id| tell(Heard::Ended(id)));
+                if silent || quit.load(Relaxed) {
+                    break;
+                }
+            }
+            client.Stop()?;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn wave(rate: u32, hertz: f32, n: usize) -> Vec<Pair> {
+        (0..n).map(|i| [(i as f32 * hertz * 2.0 * PI / rate as f32).sin() * 0.5; 2]).collect()
+    }
+    fn strength(s: &[Pair]) -> f32 {
+        (s.iter().map(|p| p[0] * p[0]).sum::<f32>() / s.len() as f32).sqrt()
+    }
+    /// How often a second it goes up through nothing.
+    fn pitch(s: &[Pair]) -> f32 {
+        s.windows(2).filter(|w| w[0][0] <= 0.0 && w[1][0] > 0.0).count() as f32 * RATE as f32 / s.len() as f32
+    }
+    fn wav(name: &str, sound: &[Pair], rate: u32) -> PathBuf {
+        let to = std::env::temp_dir().join(format!("rusty-{name}-{}.wav", std::process::id()));
+        let data: Vec<u8> = sound.iter().flat_map(|p| p.map(|s| ((s * 32767.0) as i16).to_le_bytes())).flatten().collect();
+        let n = data.len() as u32;
+        let head = [&b"RIFF"[..], &(36 + n).to_le_bytes(), b"WAVEfmt ", &16u32.to_le_bytes(), &[1, 0, 2, 0], &rate.to_le_bytes(), &(rate * 4).to_le_bytes(), &[4, 0, 16, 0], b"data", &n.to_le_bytes()];
+        std::fs::write(&to, [head.concat(), data].concat()).unwrap();
+        to
+    }
+    #[test]
+    fn other_rates_sound_the_same() {
+        for from in [22050, 44100, 48000, 96000] {
+            let mut r = Resample::new(from);
+            let out: Vec<_> = wave(from, 1000.0, from as usize).chunks(1000).flat_map(|c| r.run(c.to_vec())).collect();
+            assert!((out.len() as i32 - RATE as i32).abs() < 100, "{from}: {}", out.len());
+            let mid = &out[2000..40000];
+            assert!((strength(mid) - 0.3535).abs() < 0.004, "{from}: {}", strength(mid));
+            assert!((pitch(mid) - 1000.0).abs() < 3.0, "{from}: {}", pitch(mid));
+            assert!(mid.iter().zip(&wave(RATE, 1000.0, 1)).all(|(a, _)| a[0].abs() < 0.51));
+        }
+        // Too high for the output: silent, not another tone.
+        let mut r = Resample::new(96000);
+        assert!(strength(&r.run(wave(96000, 30000.0, 96000))[1000..]) < 0.002);
+    }
+    #[test]
+    fn another_speed_has_the_same_pitch() {
+        for speed in [0.5, 0.75, 1.25, 1.5, 2.0] {
+            let mut s = Stretch::new(speed);
+            let out: Vec<_> = wave(RATE, 440.0, RATE as usize * 4).chunks(1152).flat_map(|c| s.run(c.to_vec())).collect();
+            let want = RATE as f64 * 4.0 / speed;
+            assert!((out.len() as f64 - want).abs() < 6000.0, "{speed}: {} not {want}", out.len());
+            let mid = &out[5000..out.len() - 5000];
+            assert!((pitch(mid) - 440.0).abs() < 4.0, "{speed}: {}", pitch(mid));
+            assert!((strength(mid) - 0.3535).abs() < 0.02, "{speed}: {}", strength(mid));
+        }
+    }
+    fn voice(open: Open, tell: impl Fn(Heard) + Send + 'static) -> Voice {
+        let flow = Flow { ready: VecDeque::new(), from: 0.0, heard: 0, speed: 1.0, seek: None, length: 0.0, done: false, told: false, gone: false };
+        let flow = Arc::new((Mutex::new(flow), Condvar::new()));
+        let f = flow.clone();
+        thread::spawn(move || decode(open, 1, &f, &tell).map_err(|e| e.to_string()));
+        Voice { id: 1, flow, fade: 1.0, step: 0.0, loud: 1.0 }
+    }
+    fn ready(v: &Voice) {
+        for _ in 0..400 {
+            let f = lock(&v.flow.0);
+            if f.seek.is_none() && (f.done || f.ready.len() >= READY) {
+                return;
+            }
+            drop(f);
+            thread::sleep(Duration::from_millis(5));
+        }
+        panic!("nothing came");
+    }
+    #[test]
+    fn a_song_is_heard_from_any_place_to_its_end() {
+        // Silent for two seconds, then a tone for one.
+        let mut s = vec![[0.0; 2]; 88200];
+        s.extend(wave(44100, 500.0, 44100));
+        let to = wav("sought", &s, 44100);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut m = Mix { voices: vec![voice(file(to.clone()), move |h| drop(tx.send(h)))], playing: true, volume: 1.0, now: 1.0, sleep: 1.0, seen: VecDeque::new() };
+        ready(&m.voices[0]);
+        assert!(matches!(rx.recv().unwrap(), Heard::Ready(1, l) if (l - 3.0).abs() < 0.01));
+        let mut out = vec![[0.0; 2]; 4800];
+        m.fill(&mut out);
+        assert!(strength(&out) < 0.001 && (lock(&m.voices[0].flow.0).at() - 0.1).abs() < 0.001);
+        lock(&m.voices[0].flow.0).seek = Some(1.95);
+        m.voices[0].flow.1.notify_all();
+        ready(&m.voices[0]);
+        m.fill(&mut out);
+        assert!(strength(&out[..2200]) < 0.01 && strength(&out[2600..]) > 0.3, "{} {}", strength(&out[..2200]), strength(&out[2600..]));
+        let mut ended = vec![];
+        for _ in 0..12 {
+            thread::sleep(Duration::from_millis(15));
+            ended.extend(m.fill(&mut out));
+        }
+        assert_eq!(ended, [1]);
+        std::fs::remove_file(to).unwrap();
+    }
+    #[test]
+    fn a_song_that_goes_leaves_the_new_one() {
+        let to = wav("blend", &wave(48000, 300.0, 96000), 48000);
+        let mut m = Mix { voices: vec![voice(file(to.clone()), |_| ()), voice(file(to.clone()), |_| ())], playing: true, volume: 1.0, now: 1.0, sleep: 1.0, seen: VecDeque::new() };
+        m.voices.iter().for_each(ready);
+        m.voices[0].step = -1.0 / 9600.0;
+        (m.voices[1].fade, m.voices[1].step, m.voices[1].id) = (0.0, 1.0 / 4800.0, 2);
+        let mut out = vec![[0.0; 2]; 9700];
+        m.fill(&mut out);
+        assert!(m.voices.len() == 1 && m.voices[0].id == 2 && m.voices[0].fade == 1.0);
+        assert!(out.iter().all(|p| p[0].abs() <= 1.0));
+        m.playing = false;
+        m.fill(&mut out);
+        assert!(m.now == 0.0 && out[9000][0] == 0.0);
+        std::fs::remove_file(to).unwrap();
+    }
+    /// `RUSTY_SONG` is a file or the number of a video at YouTube, `RUSTY_DIR` where the tools go. It is silent.
+    #[test]
+    #[ignore = "needs sound, and for YouTube the network"]
+    fn it_plays() {
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let song = std::env::var("RUSTY_SONG").unwrap();
+        let path = PathBuf::from(&song);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let begun = Instant::now();
+        let mut s = Sound::new(move |h| drop(tx.send((h, Instant::now()))));
+        s.volume(0.0);
+        s.load(7, if path.exists() { file(path) } else { crate::tube::song(std::env::var("RUSTY_DIR").unwrap().into(), song) }, 1.0, None);
+        s.play(true);
+        let (h, t) = rx.recv_timeout(Duration::from_secs(60)).unwrap();
+        println!("{h:?} after {:.1} s", (t - begun).as_secs_f32());
+        let Heard::Ready(7, length) = h else { panic!() };
+        thread::sleep(Duration::from_secs(3));
+        let level = |s: &Sound| strength(&s.seen());
+        println!("at {:.2}, as loud as {:.3}", s.at().0, level(&s));
+        assert!(s.at().0 > 1.5 && length > 1.0);
+        for to in [length * 0.7, length * 0.3] {
+            let asked = Instant::now();
+            s.seek(to);
+            while s.at().0 < to + 0.05 && asked.elapsed().as_secs() < 20 {
+                thread::sleep(Duration::from_millis(10));
+            }
+            println!("at {to:.1} after {:.2} s", asked.elapsed().as_secs_f32());
+            thread::sleep(Duration::from_millis(500));
+            println!("as loud as {:.3}", level(&s));
+            assert!((s.at().0 - to - 0.55).abs() < 0.3, "{}", s.at().0);
+        }
+        s.speed(1.5);
+        thread::sleep(Duration::from_millis(500));
+        let (a, t) = (s.at().0, Instant::now());
+        thread::sleep(Duration::from_secs(2));
+        println!("speed {:.2}", (s.at().0 - a) / t.elapsed().as_secs_f64());
+        s.seek(length - 1.0);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(20)).unwrap().0, Heard::Ended(7));
+    }
+    #[test]
+    fn what_is_no_song_says_so() {
+        let to = std::env::temp_dir().join(format!("rusty-none-{}.mp3", std::process::id()));
+        std::fs::write(&to, "no sound").unwrap();
+        assert!(Song::open(file(to.clone())().unwrap()).is_err());
+        std::fs::remove_file(to).unwrap();
+    }
+}

@@ -16,7 +16,7 @@ use windows::{
     Storage::Streams::{DataReader, IBuffer, UnicodeEncoding},
     Web::Http::{
         Filters::{HttpBaseProtocolFilter, HttpCacheReadBehavior, HttpCacheWriteBehavior, HttpCookieUsageBehavior},
-        HttpClient, HttpStringContent,
+        HttpClient, HttpMethod, HttpRequestMessage, HttpStatusCode, HttpStringContent,
     },
     Win32::Globalization::{NormalizationKD, NormalizeString},
 };
@@ -164,6 +164,24 @@ pub fn get(url: &str) -> Result<Vec<u8>> {
     read(&client()?.GetBufferAsync(&Uri::CreateUri(&HSTRING::from(url))?)?.join()?)
 }
 /// Send a form. What comes back may be a refusal, which says why.
+/// So many bytes of a file from there on, and how many it has.
+pub fn part(url: &str, from: u64, many: u64) -> Tried<(Vec<u8>, Option<u64>)> {
+    // The same connection for every piece.
+    thread_local!(static CLIENT: std::cell::OnceCell<HttpClient> = const { std::cell::OnceCell::new() });
+    let client = CLIENT.with(|c| match c.get() {
+        Some(c) => Ok(c.clone()),
+        None => client().inspect(|new| drop(c.set(new.clone()))),
+    })?;
+    let ask = HttpRequestMessage::Create(&HttpMethod::Get()?, &Uri::CreateUri(&HSTRING::from(url))?)?;
+    ask.Headers()?.TryAppendWithoutValidation(h!("Range"), &HSTRING::from(format!("bytes={from}-{}", from + many - 1)))?;
+    let answer = client.SendRequestAsync(&ask)?.join()?;
+    if answer.StatusCode()? != HttpStatusCode::PartialContent {
+        return Err(format!("the server answered {}", answer.StatusCode()?.0).into());
+    }
+    let whole = answer.Content()?.Headers()?.ContentRange()?.Length().and_then(|l| l.Value()).ok();
+    let bytes = read(&answer.Content()?.ReadAsBufferAsync()?.join()?)?;
+    Ok((bytes, whole))
+}
 pub fn post(url: &str, form: &str) -> Result<Vec<u8>> {
     let body = HttpStringContent::CreateFromStringWithEncodingAndMediaType(&HSTRING::from(form), UnicodeEncoding::Utf8, h!("application/x-www-form-urlencoded"))?;
     let answer = client()?.PostAsync(&Uri::CreateUri(&HSTRING::from(url))?, &body)?.join()?;
