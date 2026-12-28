@@ -36,7 +36,7 @@ fn artwork(art: &Art) -> Result<RandomAccessStreamReference> {
 
 pub struct Session {
     art: Option<Art>,
-    id: usize,
+    pub id: usize,
     controls: Controls,
     buttons: i64,
     seek: i64,

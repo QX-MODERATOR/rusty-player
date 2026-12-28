@@ -2642,6 +2642,10 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                     if p.track().is_some_and(|t| t.path == path) {
                         p.draw_record();
                         p.publish();
+                        let new = art(&p.covers, path);
+                        if let Some(Err(e)) = p.session.as_mut().map(|s| s.recover(s.id, new)) {
+                            eprintln!("Cover unavailable {e}");
+                        }
                     }
                     p.dirty = true;
                 }
