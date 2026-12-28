@@ -38,13 +38,13 @@ function timeWords(line, next) {
 }
 function clearLyrics() {
   sung = null;
-  $("sing").replaceChildren();
   showSheet();
 }
 function lyricsCame(id, text) {
   if (id !== current?.id || !text || prefs.lyrics === "false") return;
   const lines = readLines(text);
   if (!lines.some((l) => l.words)) return;
+  swapped?.();
   sung = { lines, on: -1 };
   $("sing").replaceChildren(
     ...lines.map((l) => {
@@ -70,16 +70,47 @@ function lyricsCame(id, text) {
   showSheet();
 }
 function showSheet() {
-  const open = !!sung && prefs.sheet === "true";
-  $("singOpen").hidden = !sung;
+  // Open whenever there are lyrics, until somebody closes it.
+  const open = !!sung && prefs.singing !== "false",
+    opens = open && $("sing").hidden;
+  if (sung && $("singOpen").hidden) {
+    $("singOpen").hidden = false;
+    animateIn($("singOpen"), { opacity: 0, scale: 0.6 });
+  } else $("singOpen").hidden = !sung;
   pressed("singOpen", open);
-  $("sing").hidden = !open;
-  body.toggleAttribute("data-sing", open);
+  swap(open);
   if (!open) return;
   leafed = -Infinity;
   sung.on = -1;
   singAlong(true);
   keepSinging();
+  if (opens && !calm) glide($("sing"), sung.on, 70);
+}
+// The lyrics and the waveform melt into each other: the one that leaves stays above until it is gone.
+let swapped = null;
+function swap(open) {
+  swapped?.();
+  const sing = $("sing"),
+    [out, into] = open ? [$("scope"), sing] : [sing, $("scope")];
+  const empty = () => sung || sing.replaceChildren();
+  if (open !== sing.hidden) return empty();
+  const place = { left: out.offsetLeft, top: out.offsetTop, width: out.offsetWidth, height: out.offsetHeight };
+  sing.hidden = !open;
+  body.toggleAttribute("data-sing", open);
+  if (calm || !seen || document.hidden || !place.height) return empty();
+  out.classList.add("leaving");
+  for (const k in place) out.style[k] = place[k] + "px";
+  const easing = "cubic-bezier(.22,1,.36,1)",
+    away = out.animate({ opacity: [1, 0], scale: [1, 0.96], filter: ["blur(0)", "blur(10px)"] }, { duration: 420, easing, fill: "forwards" });
+  into.animate({ opacity: [0, 1], scale: [1.04, 1], filter: ["blur(10px)", "blur(0)"] }, { duration: 620, easing });
+  swapped = () => {
+    swapped = null;
+    away.cancel();
+    out.classList.remove("leaving");
+    for (const k in place) out.style[k] = "";
+    empty();
+  };
+  away.onfinish = () => swapped?.();
 }
 // How much of every word of the line was sung.
 function singWords() {
@@ -100,7 +131,10 @@ function keepSinging() {
   if (!sung || $("sing").hidden) return;
   singAlong();
   singWords();
-  if (!media.paused && seen && !document.hidden) singer = setTimeout(keepSinging, pause);
+  const on = !media.paused && seen && !document.hidden;
+  // The button glows with the sound.
+  $("singOpen").style.setProperty("--beat", on && !calm ? Math.min(1, 1.2 * Math.sqrt(envelope[239])).toFixed(2) : 0.25);
+  if (on) singer = setTimeout(keepSinging, pause);
 }
 function singAlong(atOnce = false) {
   if (!sung || $("sing").hidden) return;
@@ -128,12 +162,11 @@ function glide(box, on, way) {
     box.children[i].animate({ translate: ["0 " + way + "px", "0 0"] }, { duration: 620, delay: Math.max(0, i - on + 1) * 45, easing: "cubic-bezier(.22,1,.36,1)", fill: "backwards" });
 }
 $("singOpen").onclick = () => {
-  prefs.sheet = $("sing").hidden;
+  prefs.singing = $("sing").hidden;
   showSheet();
-  if (!$("sing").hidden) animateIn($("sing"), { opacity: 0, translate: "0 10px" });
 };
 for (const event of ["wheel", "pointerdown"]) $("sing").addEventListener(event, () => (leafed = performance.now()), { passive: true });
-for (const event of ["timeupdate", "seeked", "playing"]) media.addEventListener(event, () => singer || keepSinging());
+for (const event of ["timeupdate", "seeked", "playing", "pause"]) media.addEventListener(event, () => singer || keepSinging());
 
 // Three songs of the queue that could come next, and why.
 const because = {

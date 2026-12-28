@@ -1,4 +1,4 @@
-# Rusty Music 0.1.0 (beta)
+# Rusty Music 0.1.1 (beta)
 
 The first public version of a small music player for Windows 11.
 
@@ -7,7 +7,7 @@ The first public version of a small music player for Windows 11.
 - **Finds your music:** looks through your disks for songs and skips voice messages, games and recordings
 - **Album covers:** from the file, its folder or Deezer
 - **Recognises songs by their sound:** *Listen and identify* asks AcoustID what a recording is
-- **Lyrics:** word by word, if LRCLIB has them
+- **Lyrics:** they open by themselves and light up word by word, if LRCLIB has them
 - **Suggestions:** three songs of your queue that could come next
 - **Easy listening:** blended songs, even loudness and a sleep timer
 - **Remembers your place:** opens on the same song, at the same second
