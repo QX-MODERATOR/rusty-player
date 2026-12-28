@@ -1,4 +1,4 @@
-# Rusty Music 0.1.1 (beta)
+# Rusty Music 0.1.2 (beta)
 
 The first public version of a small music player for Windows 11.
 

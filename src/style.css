@@ -1909,15 +1909,28 @@ body.light[data-glass="solid"] #picker {
   translate: 0 -2px;
   filter: drop-shadow(0 0 7px color-mix(in srgb, var(--accent) 65%, transparent));
 }
-/* A pause: three dots. */
+/* A pause: a small spectrum. */
 #sing .rest span {
-  margin-inline-end: 0.2em;
-  font-size: 0.72em;
-  transition-duration: 0.7s;
+  width: 5px;
+  height: 1.25em;
+  padding: 0;
+  margin-inline-end: 4px;
+  vertical-align: middle;
+  scale: 1 0.35;
+  background: linear-gradient(to top, var(--accent) var(--edge), color-mix(in srgb, var(--accent) var(--rest), transparent) calc(var(--edge) + 20%));
+  border-radius: 3px;
+  transition:
+    scale 0.12s linear,
+    filter 0.5s var(--ease);
+}
+#sing .rest span:nth-child(even) {
+  scale: 1 0.65;
+}
+#sing .rest span:nth-child(3) {
+  scale: 1 0.95;
 }
 #sing .rest .now {
   translate: none;
-  scale: 1.25;
 }
 #sing[hidden]:not(.leaving),
 [data-sing] #scope:not(.leaving) {

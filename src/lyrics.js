@@ -19,8 +19,8 @@ function readLines(text) {
 // When each word begins and ends. Some lyrics say so; for the others the time of the line is shared out,
 // more of it for long words.
 function timeWords(line, next) {
-  // Three dots count a pause down.
-  if (!line.words) return [0, 1, 2].map((i) => ({ word: "●", from: line.at + ((next - line.at) * i) / 3, to: line.at + ((next - line.at) * (i + 1)) / 3 }));
+  // Five bars dance through a pause and count it down.
+  if (!line.words) return [0, 1, 2, 3, 4].map((i) => ({ word: "", from: line.at + ((next - line.at) * i) / 5, to: line.at + ((next - line.at) * (i + 1)) / 5 }));
   const told = [...line.text.matchAll(/<(\d+):(\d+(?:\.\d+)?)>([^<]*)/g)].map(([, m, s, w]) => ({ from: m * 60 + +s, word: w.trim() }));
   if (told.some((t) => t.word) && told.every((t) => t.from >= line.at - 0.5 && t.from <= next + 0.5))
     return told.map((t, i) => ({ ...t, to: told[i + 1]?.from ?? next })).filter((t) => t.word);
@@ -57,7 +57,7 @@ function lyricsCame(id, text) {
       l.parts.forEach((p, i) => {
         p.box = document.createElement("span");
         p.box.textContent = p.word;
-        b.append(i ? " " : "", p.box);
+        b.append(i && l.words ? " " : "", p.box);
       });
       b.onclick = () => {
         leafed = -Infinity;
@@ -132,6 +132,10 @@ function keepSinging() {
   singAlong();
   singWords();
   const on = !media.paused && seen && !document.hidden;
+  const line = sung.lines[sung.on];
+  if (line && !line.words)
+    // The newest sound is in the middle.
+    line.parts.forEach((p, i) => (p.box.style.scale = on && !calm ? "1 " + Math.min(1, 0.16 + 1.1 * Math.sqrt(envelope[239 - Math.abs(i - 2) * 3])).toFixed(2) : ""));
   // The button glows with the sound.
   $("singOpen").style.setProperty("--beat", on && !calm ? Math.min(1, 1.2 * Math.sqrt(envelope[239])).toFixed(2) : 0.25);
   if (on) singer = setTimeout(keepSinging, pause);
@@ -142,7 +146,10 @@ function singAlong(atOnce = false) {
   if (on === sung.on) return;
   const box = $("sing");
   box.children[sung.on]?.removeAttribute("aria-current");
-  for (const p of sung.lines[sung.on]?.parts || []) p.box.classList.remove("now");
+  for (const p of sung.lines[sung.on]?.parts || []) {
+    p.box.classList.remove("now");
+    p.box.style.scale = "";
+  }
   sung.on = on;
   const line = box.children[on];
   line?.setAttribute("aria-current", "true");
