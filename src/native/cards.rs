@@ -1,6 +1,6 @@
 //! What lies over the window: the settings, the menu of a song, lists to choose from, and questions. Each is a
 //! card with a layer of its own. The last one has the keys and the pointer, and goes when something else is pressed.
-use super::*;
+use super::{library::Get, *};
 use crate::{draw::leftwards, listen, song};
 use std::collections::HashSet;
 
@@ -39,6 +39,8 @@ pub(super) enum Which {
     Sleep,
     Glass,
     Size,
+    /// Whose Chrome.
+    Person,
 }
 /// What something on a card does.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -63,6 +65,7 @@ pub(super) enum Do {
     /// Look for a new version, and fetch it.
     News,
     Fetch,
+    Get(Get),
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Act {
@@ -99,7 +102,11 @@ impl Field {
         let text: Vec<char> = s.chars().collect();
         Field { at: text.len(), text, all }
     }
-    fn string(&self) -> String {
+    pub(super) fn draw(&self, g: &mut Painter, a: Rect, st: TextStyle, on: bool, accent: Color) {
+        let at: usize = self.text[..self.at].iter().map(|c| c.len_utf16()).sum();
+        g.field(&self.string(), a, st, on.then_some(at), (self.all && on).then_some(accent.alpha(0.35)));
+    }
+    pub(super) fn string(&self) -> String {
         self.text.iter().collect()
     }
     fn clear(&mut self) {
@@ -108,7 +115,7 @@ impl Field {
             self.at = 0;
         }
     }
-    fn write(&mut self, s: &str) {
+    pub(super) fn write(&mut self, s: &str) {
         self.clear();
         for c in s.chars().filter(|c| !c.is_control()) {
             if self.text.len() < 120 {
@@ -140,13 +147,33 @@ pub(super) enum What {
     Settings,
     Buttons,
     Keys,
-    Song { path: PathBuf, at: (f32, f32), sure: bool },
-    Queue { at: (f32, f32) },
-    Details { path: PathBuf, rows: Vec<(String, String)> },
-    Rename { path: PathBuf, known: bool, fields: [Field; 2], on: usize },
+    Song {
+        path: PathBuf,
+        at: (f32, f32),
+        sure: bool,
+    },
+    Queue {
+        at: (f32, f32),
+    },
+    Details {
+        path: PathBuf,
+        rows: Vec<(String, String)>,
+    },
+    Rename {
+        path: PathBuf,
+        known: bool,
+        fields: [Field; 2],
+        on: usize,
+    },
     Clear,
     News,
-    Pick { which: Which, by: Rect },
+    /// The songs on this PC.
+    Finder,
+    Chrome,
+    Pick {
+        which: Which,
+        by: Rect,
+    },
 }
 pub(super) struct Card {
     what: What,
@@ -164,6 +191,13 @@ impl Card {
     }
     pub(super) fn is_news(&self) -> bool {
         matches!(self.what, What::News)
+    }
+    pub(super) fn is_chrome(&self) -> bool {
+        matches!(self.what, What::Chrome)
+    }
+    /// It has a head that stays when the rest is turned.
+    fn has_top(&self) -> bool {
+        matches!(self.what, What::Settings | What::Buttons | What::Keys | What::Finder | What::Chrome)
     }
 }
 
@@ -191,7 +225,7 @@ struct Group {
     note: &'static str,
 }
 const CELL: f32 = 46.0;
-const TOP: f32 = 52.0;
+pub(super) const TOP: f32 = 52.0;
 
 struct Item {
     icon: &'static str,
@@ -326,6 +360,9 @@ impl Player {
     }
     pub(super) fn close(&mut self) {
         let Some(c) = self.cards.pop() else { return };
+        if matches!(c.what, What::Finder | What::Chrome) {
+            self.library.closed(c.is_chrome());
+        }
         let _ = self.rise(&c.layer, (0.0, 0.0), 1.0, false);
         self.leaving.push((c.layer, Instant::now() + Duration::from_millis(130)));
         self.over = None;
@@ -359,9 +396,10 @@ impl Player {
         };
         (c.area, c.high) = self.room(&c.what);
         c.scroll = c.scroll.clamp(0.0, (c.high - c.area.h).max(0.0));
+        let covers = if c.is_chrome() { self.chrome_covers(c.scroll, c.area.h) } else { HashMap::new() };
         let (scale, p, a, mut spots) = (self.scale(), self.palette, c.area, vec![]);
         let round = match c.what {
-            What::Settings | What::Buttons | What::Keys => 24.0,
+            What::Settings | What::Buttons | What::Keys | What::Finder | What::Chrome => 24.0,
             What::Song { .. } | What::Queue { .. } => 14.0,
             _ => 16.0,
         };
@@ -387,6 +425,8 @@ impl Player {
                 What::Rename { path, known, fields, on } => me.draw_rename(g, a, web::of(path).is_some(), *known, fields, *on, &mut spots),
                 What::Clear => me.draw_clear(g, a, &mut spots),
                 What::News => me.draw_news(g, a, y, &mut spots),
+                What::Finder => me.draw_finder(g, a, y, &mut spots),
+                What::Chrome => me.draw_chrome(g, a, y, &covers, &mut spots),
                 What::Pick { which, .. } => me.draw_pick(g, a, y, *which, &mut spots),
             }
         });
@@ -426,6 +466,8 @@ impl Player {
             What::Details { rows, .. } => middle(380.0, 16.0 + 38.0 + 100.0 + self.facts_high(rows, 380f32.min(w - 32.0)) + 32.0 + 44.0),
             What::Rename { known, .. } => middle(380.0, 16.0 + 40.0 + if *known { 30.0 } else { 0.0 } + 2.0 * 74.0 + 36.0 + 18.0),
             What::Clear => middle(320.0, 158.0),
+            What::Finder => middle(400.0, self.finder_high()),
+            What::Chrome => middle(420.0, self.chrome_high()),
             What::News => {
                 let (text, notes) = self.news_high(340f32.min(w - 32.0));
                 middle(340.0, 52.0 + text + notes + 72.0)
@@ -445,7 +487,7 @@ impl Player {
         let switch = |tile, color, label: &str, name: &'static str, on| Cell { tile, color, label: label.into(), kind: Kind::Switch(name, on), act: Some(Do::Toggle(name)) };
         let value = |tile, color, label: &str, which| {
             let (all, on) = self.choices(which);
-            Cell { tile, color, label: label.into(), kind: Kind::Value(all[on].into()), act: Some(Do::Ask(which)) }
+            Cell { tile, color, label: label.into(), kind: Kind::Value(all[on].clone()), act: Some(Do::Ask(which)) }
         };
         let go = |tile, color, label: &str, act| Cell { tile, color, label: label.into(), kind: Kind::Go, act: Some(act) };
         let on = |name, usual| self.prefs.on(name, usual);
@@ -498,6 +540,15 @@ impl Player {
                 note: "Counts on this PC what you play. Point at the record on the desktop, and three songs of the queue that could come next appear around it. Switching it off forgets the counts.",
             },
             Group {
+                title: "Music",
+                cells: {
+                    let mut all = vec![go("searchIcon", 0x007aff, "Songs on this PC", Do::Get(Get::Search))];
+                    all.extend(self.chrome.then(|| go("web", 0x30d158, "Music from Chrome", Do::Get(Get::Chrome))));
+                    all
+                },
+                note: "",
+            },
+            Group {
                 title: "Toolbar",
                 cells: vec![value("tile-letters", 0x8e8e93, "Button size", Which::Size), switch("music", 0xfa2d48, "Now playing", "pill", on("pill", true)), go("tile-grid", 0x5856d6, "Buttons", Do::Buttons)],
                 note: "",
@@ -524,11 +575,13 @@ impl Player {
         vec![Group { title: "", cells, note: "The arrows change the order in the toolbar." }]
     }
     /// What there is to choose from, and what is chosen.
-    fn choices(&self, which: Which) -> (Vec<&'static str>, usize) {
+    fn choices(&self, which: Which) -> (Vec<String>, usize) {
+        let own = |all: &[&str]| all.iter().map(|s| s.to_string()).collect();
         match which {
-            Which::Sleep => (SLEEP.iter().map(|s| s.0).collect(), self.sleep_kind),
-            Which::Glass => (vec!["Frosted", "Clear", "Solid"], self.glass()),
-            Which::Size => (vec!["Compact", "Regular", "Large"], (self.prefs.number("size", 1.0) as usize).min(2)),
+            Which::Sleep => (own(&SLEEP.map(|s| s.0)), self.sleep_kind),
+            Which::Glass => (own(&["Frosted", "Clear", "Solid"]), self.glass()),
+            Which::Size => (own(&["Compact", "Regular", "Large"]), (self.prefs.number("size", 1.0) as usize).min(2)),
+            Which::Person => (self.library.people.iter().map(|p| p.1.clone()).collect(), self.library.people.iter().position(|p| p.0 == self.library.who).unwrap_or(0)),
         }
     }
     fn note_high(&self, note: &str, wide: f32) -> f32 {
@@ -542,17 +595,17 @@ impl Player {
         let each = |g: &Group| if g.title.is_empty() { 0.0 } else { 23.0 } + g.cells.len() as f32 * CELL + self.note_high(g.note, wide) + 20.0;
         TOP + 12.0 + all.iter().map(each).sum::<f32>() - 4.0
     }
-    fn cell_colors(&self) -> (Color, Color, Color) {
+    pub(super) fn cell_colors(&self) -> (Color, Color, Color) {
         if self.dark {
             (Color::WHITE.alpha(0.078), Color::WHITE.alpha(0.14), Color::WHITE.alpha(0.1))
         } else {
             (Color::WHITE, rgb(0xe4e4ea), Color::BLACK.alpha(0.1))
         }
     }
-    fn hot(&self, what: Do) -> bool {
+    pub(super) fn hot(&self, what: Do) -> bool {
         self.over == Some(Spot::Do(what))
     }
-    fn draw_top(&self, g: &Painter, a: Rect, title: &str, spots: &mut Vec<(Rect, Spot)>) {
+    pub(super) fn draw_top(&self, g: &Painter, a: Rect, title: &str, spots: &mut Vec<(Rect, Spot)>) {
         let p = self.palette;
         g.text(title, rect(0.0, 0.0, a.w, TOP), style(16.0, 600, p.text).middle());
         g.fill(rect(0.0, TOP - 1.0, a.w, 1.0), 0.0, self.cell_colors().2);
@@ -694,7 +747,7 @@ impl Player {
         let wide = g.measure(label, 14.5, 400);
         g.text(&more, rect(x + wide, r.y, right - x - wide - 8.0, r.h), style(12.5, 400, p.dim));
     }
-    fn bad(&self) -> Color {
+    pub(super) fn bad(&self) -> Color {
         rgb(if self.dark { 0xff6961 } else { 0xd70015 })
     }
     fn switch(&self, g: &Painter, x: f32, cy: f32, name: &'static str, on: bool) {
@@ -937,8 +990,7 @@ impl Player {
             g.fill(b, 10.0, p.card);
             g.stroke(b, 10.0, if i == on { 2.0 } else { 1.0 }, if i == on { p.accent } else { p.line });
             let f = &fields[i];
-            let at: usize = f.text[..f.at].iter().map(|c| c.len_utf16()).sum();
-            g.field(&f.string(), b.inset(11.0, 0.0), style(14.0, 400, p.text), (i == on).then_some(at), (f.all && i == on).then_some(p.accent.alpha(0.35)));
+            f.draw(g, b.inset(11.0, 0.0), style(14.0, 400, p.text), i == on, p.accent);
             spots.push((b, Spot::Do(Do::Field(i))));
             y += 74.0;
         }
@@ -1024,7 +1076,7 @@ impl Player {
             Do::Ask(which) => {
                 let by = self.cards.last().and_then(|c| c.spots.iter().find(|s| s.1 == Spot::Do(what))).map(|s| s.0);
                 if let Some(by) = by {
-                    self.open(What::Pick { which, by: rect(by.right() - 100.0, by.y + 7.0, 86.0, 32.0) });
+                    self.open(What::Pick { which, by: rect(if which == Which::Person { by.x + 116.0 } else { by.right() - 100.0 }, by.y + 7.0, 86.0, 32.0) });
                 }
             }
             Do::Choose(which, i) => {
@@ -1032,6 +1084,11 @@ impl Player {
                 match which {
                     Which::Glass => self.prefs.set("glass", GLASS[i]),
                     Which::Size => self.prefs.set("size", i),
+                    Which::Person => {
+                        if let Some(who) = self.library.people.get(i).map(|p| p.0.clone()) {
+                            self.read_history(who);
+                        }
+                    }
                     Which::Sleep => {
                         self.stay_awake();
                         self.sleep_kind = i;
@@ -1063,6 +1120,8 @@ impl Player {
                 all.swap(n, if what == Do::Up(n) { n - 1 } else { n + 1 });
                 self.prefs.set("tools", all.into_iter().map(|i| TOOLS[i].0).collect::<Vec<_>>());
             }
+            Do::Get(what) => self.gets(what),
+            Do::Field(n) if self.cards.last().is_some_and(Card::is_chrome) => self.library.on = Some(n),
             Do::Field(n) => {
                 if let Some(Card { what: What::Rename { on, fields, .. }, .. }) = self.cards.last_mut() {
                     fields[*on].all = false;
@@ -1259,7 +1318,16 @@ impl Player {
     // The pointer and the keys.
     pub(super) fn card_spot(&self) -> Option<(Rect, Spot)> {
         let (c, (x, y)) = (self.cards.last()?, self.pointer);
-        c.spots.iter().rev().find(|(r, _)| r.contains(x, y) && c.area.contains(x, y)).copied()
+        // What is turned away lies under the head and the foot, and cannot be touched there.
+        let body = !c.has_top() || (c.area.y + TOP..c.area.bottom() - self.foot(c)).contains(&y);
+        c.spots.iter().rev().find(|(r, s)| r.contains(x, y) && c.area.contains(x, y) && (body || stays(*s))).copied()
+    }
+    fn foot(&self, c: &Card) -> f32 {
+        if matches!(c.what, What::Finder | What::Chrome) {
+            self.library.foot(c.is_chrome())
+        } else {
+            0.0
+        }
     }
     /// Pressed beside the last card. Nobody knows where, if the pointer came back to the very same place.
     pub(super) fn beside(&self) -> bool {
@@ -1304,8 +1372,21 @@ impl Player {
     }
     /// A key while a card is open.
     pub(super) fn card_key(&mut self, key: &Key) {
+        let foot = self.cards.last().map_or(0.0, |c| self.foot(c));
         let Some(c) = self.cards.last_mut() else { return };
         self.fresh = true;
+        if c.is_chrome() {
+            match key {
+                Key::Escape if self.library.empties() => return,
+                Key::Enter if self.library.link().is_some() => return self.follow_written(),
+                Key::Tab | Key::ArrowDown | Key::ArrowUp => self.library.on = None,
+                _ => {
+                    if let Some(f) = self.library.field().filter(|_| *key != Key::Escape && *key != Key::Enter) {
+                        return f.key(key);
+                    }
+                }
+            }
+        }
         if let What::Rename { fields, on, .. } = &mut c.what {
             match key {
                 Key::Escape => self.close(),
@@ -1337,16 +1418,22 @@ impl Player {
         };
         let (r, s) = c.spots[to % n];
         // It has to be seen.
-        let top = c.area.y + if matches!(c.what, What::Settings | What::Buttons) { TOP } else { 4.0 };
-        if s != Spot::Do(Do::Done) {
-            c.scroll += (r.y - top - 8.0).min(0.0) + (r.bottom() + 8.0 - c.area.bottom()).max(0.0);
+        let top = c.area.y + if c.has_top() { TOP } else { 4.0 };
+        if !stays(s) {
+            c.scroll += (r.y - top - 8.0).min(0.0) + (r.bottom() + 8.0 + foot - c.area.bottom()).max(0.0);
         }
         self.over = Some(s);
     }
     pub(super) fn card_char(&mut self, c: char) {
         let own = self.window.hwnd();
         let over = self.over;
-        let Some(Card { what: What::Rename { fields, on, .. }, .. }) = self.cards.last_mut() else {
+        let field = match self.cards.last_mut().map(|c| &mut c.what) {
+            Some(What::Rename { fields, on, .. }) => Some(&mut fields[*on]),
+            // The space bar presses what the arrows lead to, unless somebody is writing.
+            Some(What::Chrome) if c != ' ' || self.library.on.is_some() => self.library.write(),
+            _ => None,
+        };
+        let Some(f) = field else {
             if c == ' ' {
                 if let Some(s @ Spot::Do(_)) = over {
                     self.act(s);
@@ -1354,7 +1441,6 @@ impl Player {
             }
             return;
         };
-        let f = &mut fields[*on];
         match c {
             '\u{1}' => f.all = true,
             '\u{3}' | '\u{18}' => {
@@ -1425,6 +1511,10 @@ impl Player {
         let _ = self.tip.visual.SetOffset(at(x, y, scale)).and_then(|()| self.tip.visual.SetIsVisible(true));
     }
 }
+/// These are not turned with the rest of a card.
+fn stays(s: Spot) -> bool {
+    matches!(s, Spot::Do(Do::Done | Do::Ask(Which::Person))) || matches!(s, Spot::Do(Do::Get(g)) if g.stays())
+}
 fn menu_high(all: &[Option<Item>]) -> f32 {
     all.iter().map(|i| if i.is_some() { 29.0 } else { 11.0 }).sum()
 }
@@ -1458,8 +1548,10 @@ mod tests {
     #[test]
     fn everything_has_its_icon() {
         let none = icon("no such icon");
-        for name in ["blend", "loud", "moon", "sun", "brush", "drop", "words", "letters", "record", "layers", "hand", "star", "pin", "stays", "bell", "update", "grid", "keys", "back", "go", "choose"]
-        {
+        for name in [
+            "blend", "loud", "moon", "sun", "brush", "drop", "words", "letters", "record", "layers", "hand", "star", "pin", "stays", "bell", "update", "screen", "lock", "grid", "keys", "back", "go",
+            "choose",
+        ] {
             assert_ne!(icon(&format!("tile-{name}")), none, "{name}");
         }
         assert!(TOOLS.iter().filter(|t| !t.3.is_empty()).all(|t| icon(t.3) != none));

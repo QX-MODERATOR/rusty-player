@@ -1,6 +1,7 @@
 //! The player without a page: its window is drawn by `draw`, its songs are played by `sound`.
 mod cards;
 mod disc;
+mod library;
 mod news;
 
 use crate::{
@@ -9,7 +10,7 @@ use crate::{
     cover::Art,
     draw::{decode, rect, Align, Bitmap, Gfx, Layer, Painter, Rect, TextStyle, MONO},
     glass::Glass,
-    kind, lyrics, online, pin, remote, scan_folder,
+    history, kind, lyrics, online, pin, remote, scan_folder,
     session::Session,
     song,
     sound::{self, Heard, Sound},
@@ -17,6 +18,7 @@ use crate::{
 };
 use cards::{Card, Do, What, TOOLS};
 use disc::{Disc, Listened};
+use library::{Get, Library};
 use news::News;
 use serde_json::{json, Value};
 use std::{
@@ -329,6 +331,9 @@ struct Player {
     /// For which song and queue it was thought about what could come next.
     thought: Option<(Option<PathBuf>, usize)>,
     news: News,
+    library: Library,
+    /// Whether there is a Chrome with a history.
+    chrome: bool,
     /// The icon beside the clock, while the window is away.
     tray: Option<crate::tray::Tray>,
     /// This was all.
@@ -365,7 +370,7 @@ impl Player {
         // A small window shows one of them.
         let narrow = w < 800.0;
         let side = if narrow { main.w } else { (main.w * 0.34).clamp(300.0, 400.0) };
-        let list = self.queue_open.then(|| rect(main.right() - side, main.y, side, main.h));
+        let list = (self.queue_open && !(narrow && self.files.is_empty())).then(|| rect(main.right() - side, main.y, side, main.h));
         let song = if self.queue_open && !narrow { rect(main.x, main.y, main.w - side - GAP, main.h) } else { main };
         let inner = song.inset(16.0, 16.0);
         let record = rect(inner.x, inner.y, 0.0, 0.0);
@@ -622,7 +627,8 @@ impl Player {
     }
     /// In a small window the queue lies over the song.
     fn covered(&self) -> bool {
-        self.queue_open && self.size().0 < 800.0
+        // An empty queue has less to offer than the ways to fill it.
+        self.queue_open && !self.files.is_empty() && self.size().0 < 800.0
     }
     /// Windows turns the record; it costs this program nothing.
     fn turn_record(&mut self) {
@@ -800,8 +806,12 @@ impl Player {
             g.icon("music", rect(mid.cx() - 24.0, mid.cy() - 96.0, 48.0, 48.0), p.accent, false);
             g.text("Open your music", rect(mid.x, mid.cy() - 36.0, mid.w, 40.0), style(28.0, 600, p.text).middle());
             g.text("Drop audio here", rect(mid.x, mid.cy() + 4.0, mid.w, 24.0), style(14.0, 400, p.dim).middle());
-            for (i, (name, spot)) in [("Open files", Spot::Add), ("Select folder", Spot::Folder)].into_iter().enumerate() {
-                let b = rect(mid.cx() - 136.0 + i as f32 * 140.0, mid.cy() + 44.0, 132.0, 44.0);
+            let mut all = vec![("Find my songs", Spot::Do(Do::Get(Get::Search))), ("Open files", Spot::Add), ("Select folder", Spot::Folder)];
+            all.extend(self.chrome.then_some(("From Chrome", Spot::Do(Do::Get(Get::Chrome)))));
+            // In one row, or in two.
+            let row = if mid.w > all.len() as f32 * 140.0 + 24.0 { all.len() } else { 2 };
+            for (i, (name, spot)) in all.into_iter().enumerate() {
+                let b = rect(mid.cx() - row as f32 * 70.0 + 4.0 + (i % row) as f32 * 140.0, mid.cy() + 44.0 + (i / row) as f32 * 52.0, 132.0, 44.0);
                 g.fill(
                     b,
                     12.0,
@@ -1446,6 +1456,12 @@ impl Player {
         if !self.cards.is_empty() {
             return self.card_char(c);
         }
+        if !self.typing && c == '\u{16}' {
+            // A link that is pasted anywhere is played.
+            let text = song::paste_text(self.window.hwnd()).unwrap_or_default();
+            self.follow(&text);
+            return;
+        }
         if self.typing && c == '\u{16}' {
             self.find.extend(song::paste_text(self.window.hwnd()).unwrap_or_default().chars().filter(|c| !c.is_control()));
             (self.scroll, self.dirty) = (0.0, true);
@@ -1815,6 +1831,8 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>) -> Result<(), Box<dyn std::err
         listened: Listened::default(),
         thought: None,
         news: News::new(),
+        library: Library::new(),
+        chrome: history::chrome().is_some(),
         tray: None,
         quit: false,
         dir,
@@ -1822,6 +1840,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>) -> Result<(), Box<dyn std::err
     p.sound.volume(volume);
     p.picture(Path::new(""), 64);
     p.theme();
+    let first = given.is_empty() && asked.is_none();
     if given.is_empty() {
         // Where it was left, but silent.
         let place: Option<crate::Place> = fs::read(p.dir.join("place.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
@@ -1847,6 +1866,10 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>) -> Result<(), Box<dyn std::err
         p.window.set_focus();
     }
     p.welcome();
+    history::clear(&p.dir);
+    if first && !away && p.chrome && p.prefs.all["chrome"].is_null() {
+        p.library.offer = Some(Instant::now() + Duration::from_millis(1500));
+    }
     if let Err(e) = remote::listen(&p.dir, p.proxy.clone()) {
         eprintln!("Others cannot open songs here {e}");
     }
@@ -1879,6 +1902,13 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>) -> Result<(), Box<dyn std::err
                     p.news.touch();
                     p.touch_desk(what, by);
                 }
+                Action::Searching(folders, songs) => p.searching(folders, songs),
+                Action::Searched(which, songs, time) => p.searched(&which, songs, time),
+                Action::Recalled(people, who, what) => p.recalled(people, who, what),
+                Action::Checked(i, music) => p.checked(i, music),
+                Action::CheckedAll => p.checked_all(),
+                Action::Linked(Some(song)) => p.open_files(vec![song]),
+                Action::Linked(None) => p.say("Nothing was found"),
                 Action::News(what) => p.news_came(what),
                 Action::Fetched(done) => p.news_fetched(done),
                 Action::Pin(tries) => p.try_pin(tries),
@@ -2006,6 +2036,9 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>) -> Result<(), Box<dyn std::err
             Event::MainEventsCleared => {
                 p.chars(&typed);
                 p.run_news();
+                if p.library.offer.is_some_and(|t| t <= Instant::now()) {
+                    p.offer_chrome();
+                }
                 if p.message.is_some_and(|m| m <= Instant::now()) {
                     p.message = None;
                     let _ = p.toast.visual.SetIsVisible(false);
@@ -2036,7 +2069,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>) -> Result<(), Box<dyn std::err
                 } else {
                     let soon = p.moving.get().then(|| Instant::now() + Duration::from_millis(16));
                     let look = p.looks().map(|_| p.look_at);
-                    let next = [p.playing.then_some(frame), p.message, p.tip_at, soon, look, p.news_due(), p.desk.as_ref().and_then(|d| d.view.due())]
+                    let next = [p.playing.then_some(frame), p.message, p.tip_at, soon, look, p.news_due(), p.library.offer, p.desk.as_ref().and_then(|d| d.view.due())]
                         .into_iter()
                         .flatten()
                         .chain(p.leaving.iter().map(|l| l.1))

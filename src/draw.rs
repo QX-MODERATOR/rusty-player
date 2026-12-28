@@ -121,6 +121,8 @@ pub fn icon(name: &str) -> &'static str {
         "tile-layers" => "M12 3l9 5-9 5-9-5ZM3 13l9 5 9-5",
         "tile-hand" => "M5 3l14 7-6 2-2 6Z",
         "tile-star" => "M12 3l2.500 6.500L21 12l-6.500 2.500L12 21l-2.500-6.500L3 12l6.500-2.500Z",
+        "tile-screen" => "M3 5h18v11H3ZM9 20h6M12 16v4",
+        "tile-lock" => "M6 11h12v9H6ZM8.500 11V8a3.500 3.500 0 0 1 7 0v3",
         "tile-pin" => "M9 3h6l-1 6 3 4H7l3-4ZM12 13v8",
         "tile-stays" => "M4 5h16v11H4ZM9 20h6M10.500 8v5l4-2.500Z",
         "tile-bell" => "M6 16v-5a6 6 0 0 1 12 0v5l2 2H4ZM10 21h4",
