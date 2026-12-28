@@ -2065,7 +2065,7 @@ body.light[data-glass="solid"] #picker {
 }
 
 /* A question, like those of a phone. */
-#alert {
+:is(#alert, #news) {
   width: 286px;
   padding: 0;
   overflow: hidden;
@@ -2078,58 +2078,58 @@ body.light[data-glass="solid"] #picker {
   backdrop-filter: blur(36px) saturate(170%);
   outline: none;
 }
-body.light #alert {
+body.light :is(#alert, #news) {
   background: #fbfbfde6;
   border-color: #0000001a;
 }
-body[data-glass="solid"] #alert {
+body[data-glass="solid"] :is(#alert, #news) {
   background: #2c2c30;
 }
-body.light[data-glass="solid"] #alert {
+body.light[data-glass="solid"] :is(#alert, #news) {
   background: #fbfbfd;
 }
-#alert::backdrop {
+:is(#alert, #news)::backdrop {
   background: #0006;
   border-radius: 28px;
 }
-.maximized #alert::backdrop {
+.maximized :is(#alert, #news)::backdrop {
   border-radius: 0;
 }
-#alert h2 {
+:is(#alert, #news) h2 {
   padding: 20px 20px 0;
   font-size: 17px;
 }
-#alert p {
+:is(#alert, #news) p {
   margin: 5px 20px 19px;
   color: var(--dim);
   font-size: 13.5px;
   line-height: 1.4;
 }
-#alert form {
+:is(#alert form, #news .two) {
   display: grid;
   grid-template-columns: 1fr 1fr;
   border-top: 1px solid var(--line);
 }
-#alert button {
+:is(#alert, #news) button {
   height: 46px;
   color: var(--accent);
   border-radius: 0;
   font-size: 16px;
 }
-#alert button + button {
+:is(#alert, #news) button + button {
   color: #ff453a;
   border-left: 1px solid var(--line);
   font-weight: 600;
 }
-body.light #alert button + button {
+body.light :is(#alert, #news) button + button {
   color: #d70015;
 }
-#alert button:is(:hover, :focus-visible) {
+:is(#alert, #news) button:is(:hover, :focus-visible) {
   background: color-mix(in srgb, var(--text) 9%, transparent);
   outline: none;
 }
-#alert,
-#alert::backdrop {
+:is(#alert, #news),
+:is(#alert, #news)::backdrop {
   opacity: 0;
   transition:
     opacity 0.2s,
@@ -2137,17 +2137,71 @@ body.light #alert button + button {
     display 0.3s allow-discrete,
     overlay 0.3s allow-discrete;
 }
-#alert[open],
-#alert[open]::backdrop {
+:is(#alert, #news)[open],
+:is(#alert, #news)[open]::backdrop {
   opacity: 1;
 }
 @starting-style {
-  #alert[open] {
+  :is(#alert, #news)[open] {
     opacity: 0;
     scale: 1.14;
   }
-  #alert[open]::backdrop {
+  :is(#alert, #news)[open]::backdrop {
     opacity: 0;
+  }
+}
+
+#updateState {
+  margin-inline-start: auto;
+  color: var(--dim);
+}
+#news {
+  width: 340px;
+}
+#news .two button + button {
+  color: var(--accent);
+}
+#news p {
+  margin-bottom: 14px;
+}
+#newsList {
+  max-height: 190px;
+  margin: 0 16px 18px;
+  padding: 12px 14px 12px 30px;
+  overflow-y: auto;
+  text-align: start;
+  font-size: 13.5px;
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+  border-radius: 14px;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--text) 30%, transparent) transparent;
+}
+#newsList li + li {
+  margin-top: 6px;
+}
+#newsList li::marker {
+  color: var(--accent);
+}
+#news .wait {
+  display: none;
+  height: 4px;
+  margin: 2px 20px 22px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent) 0 / 40% 100% no-repeat color-mix(in srgb, var(--text) 12%, transparent);
+  animation: fetching 1.3s ease-in-out infinite;
+}
+#news[data-busy] .wait {
+  display: block;
+}
+#news[data-busy] :is(.two, ul) {
+  display: none;
+}
+@keyframes fetching {
+  from {
+    background-position: -70% 0;
+  }
+  to {
+    background-position: 170% 0;
   }
 }
 

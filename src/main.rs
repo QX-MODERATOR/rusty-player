@@ -8,11 +8,13 @@ mod listen;
 mod lyrics;
 mod name;
 mod online;
+mod pin;
 mod remote;
 mod search;
 mod session;
 mod song;
 mod suggest;
+mod update;
 mod web;
 use color::{rgb, Color, Palette};
 use serde_json::{json, Value};
@@ -109,7 +111,9 @@ fn page(smoke: bool) -> String {
                 "\n",
                 include_str!("toolbar.js"),
                 "\n",
-                include_str!("desktop.js")
+                include_str!("desktop.js"),
+                "\n",
+                include_str!("news.js")
             ),
         )
         .replace("/*test*/", if smoke { "window.rustySmoke=true;" } else { "" })
@@ -127,6 +131,8 @@ fn cover_at(route: &str, files: &Mutex<Vec<PathBuf>>, covers: &Covers) -> Option
 }
 /// How often to see whether the window is covered.
 const LOOK: Duration = Duration::from_secs(1);
+/// The same while the record is above the windows, whose buttons it has to keep clear of.
+const QUICK: Duration = Duration::from_millis(150);
 type Reply = Response<Cow<'static, [u8]>>;
 fn fail(status: u16) -> Reply {
     Response::builder().status(status).body(Cow::Owned(vec![])).unwrap()
@@ -224,6 +230,12 @@ enum Action {
     Words(PathBuf, Option<String>),
     /// Somebody wants this song.
     Play(String),
+    /// The newest version, if it is newer than this one, or that nobody could say.
+    News(Result<Option<update::Release>, String>),
+    /// It is in place, or why it is not.
+    Fetched(Result<(), String>),
+    /// Whether the taskbar has a button for the player now.
+    Pinned(bool),
     /// Another window came to the front.
     Look,
     /// What the pointer does to the record on the desktop, and how far the wheel was turned.
@@ -232,7 +244,18 @@ enum Action {
     Reach(Vec<[f64; 5]>),
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    let mut args: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    if args.first() == Some(&PathBuf::from("--version")) {
+        println!("{}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if args.first() == Some(&PathBuf::from("--updated")) {
+        if let Some(pid) = args.get(1).and_then(|p| p.to_str()?.parse().ok()) {
+            update::follow(pid);
+        }
+        args.clear();
+    }
+    update::clean();
     let check_window = cfg!(debug_assertions) && args.first() == Some(&PathBuf::from("--smoke-window"));
     let smoke = check_window || cfg!(debug_assertions) && args.first() == Some(&PathBuf::from("--smoke"));
     let dir = if smoke {
@@ -356,8 +379,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build(&window)?;
     // A window that is covered or minimized has nothing to draw.
     let (mut look_at, mut seen, mut small) = (Instant::now() + LOOK, true, false);
+    // The new version that was announced.
+    let mut news: Option<update::Release> = None;
+    let teller = events.create_proxy();
     // The record on the desktop: whether it is wanted, and whether somebody else has one there.
     let (mut wants_desk, mut taken) = (false, false);
+    // Whether it is above the other windows, and takes clicks there.
+    let (mut over, mut hands) = (false, true);
     let mut record: Option<desk::Desk> = None;
     if !smoke {
         desk::watch(events.create_proxy());
@@ -366,7 +394,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     events.run(move |event, target, flow| {
         let look_now = look_at <= Instant::now();
         if look_now {
-            look_at = Instant::now() + LOOK;
+            look_at = Instant::now() + if over && wants_desk { QUICK } else { LOOK };
             let now = remote::in_sight(window.hwnd());
             if now != seen {
                 seen = now;
@@ -376,12 +404,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if wants_desk && look_now {
             if taken != desk::taken() {
                 taken = !taken;
-                let _ = view.evaluate_script(&format!("deskTaken({taken})"));
+                let _ = view.evaluate_script(&format!("deskTaken({})", taken && !over));
             }
-            if taken {
+            if taken && !over {
                 record = None;
             } else if record.is_none() {
-                let made = desk::Desk::new(target, |window| {
+                let made = desk::Desk::new(target, over, hands, |window| {
                     let (reacher, queue, pictures) = (reacher.clone(), queue.clone(), pictures.clone());
                     let builder = WebViewBuilder::new_with_web_context(&mut context);
                     let builder = if native { builder.with_additional_browser_args(arguments) } else { builder };
@@ -410,7 +438,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             if let Some(d) = &mut record {
-                if let Some(seen) = d.look() {
+                if let Some(seen) = d.look(taken) {
                     let _ = d.view.evaluate_script(&format!("setSeen({seen})"));
                 }
             }
@@ -442,6 +470,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             Event::UserEvent(Action::Transport(cmd)) => {
                 let _ = view.evaluate_script(&format!("transport({})", json!(cmd)));
+                return;
+            }
+            Event::UserEvent(Action::News(what)) => {
+                let _ = match what {
+                    Ok(new) => {
+                        news = new;
+                        view.evaluate_script(&format!("newsCame({})", json!(news.as_ref().map(|r| json!({"version":r.version,"notes":r.notes})))))
+                    }
+                    Err(e) => view.evaluate_script(&format!("newsCame(null,{})", json!(e))),
+                };
+                return;
+            }
+            Event::UserEvent(Action::Fetched(done)) => {
+                let _ = match done {
+                    Ok(()) => view.evaluate_script("newsReady()"),
+                    Err(e) => view.evaluate_script(&format!("newsFailed({})", json!(e))),
+                };
+                return;
+            }
+            Event::UserEvent(Action::Pinned(is)) => {
+                let _ = view.evaluate_script(&format!("pinned({is})"));
                 return;
             }
             Event::UserEvent(Action::Look) => {
@@ -821,8 +870,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     return;
                 }
-                "desk:on" | "desk:off" => {
-                    wants_desk = s == "desk:on" && !smoke;
+                "update:look" => {
+                    let tell = teller.clone();
+                    std::thread::spawn(move || tell.send_event(Action::News(update::look().map_err(|e| e.to_string()))));
+                    return;
+                }
+                "update:fetch" => {
+                    let (tell, Some(new)) = (teller.clone(), news.clone()) else { return };
+                    std::thread::spawn(move || tell.send_event(Action::Fetched(update::fetch(&new).map_err(|e| e.to_string()))));
+                    return;
+                }
+                "update:restart" => {
+                    match update::restart() {
+                        Ok(()) => *flow = ControlFlow::Exit,
+                        Err(e) => drop(view.evaluate_script(&format!("newsFailed({})", json!(e.to_string())))),
+                    }
+                    return;
+                }
+                "pin" => {
+                    if let Err(e) = pin::ask(teller.clone()) {
+                        eprintln!("Not pinned {e}");
+                        let _ = view.evaluate_script("pinned(null)");
+                    }
+                    return;
+                }
+                _ if s.starts_with("desk:") => {
+                    wants_desk = s != "desk:off" && !smoke;
+                    (over, hands) = (s.contains(":over"), s.ends_with(":hands"));
                     // It is told again, if so.
                     taken = false;
                     record = None;
@@ -833,6 +907,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "ready" => {
                     // A new page knows nothing yet.
                     seen = true;
+                    let _ = view.evaluate_script(&format!("youAre({:?})", env!("CARGO_PKG_VERSION")));
                     added = pending.take().unwrap_or_default();
                     if covers.0.parent().and_then(listen::key).is_some() {
                         let _ = view.evaluate_script("canListen=true");

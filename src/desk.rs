@@ -18,8 +18,8 @@ use windows::{
     Win32::{
         Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::{
-            Dwm::{DwmSetWindowAttribute, DWMWA_EXCLUDED_FROM_PEEK},
-            Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, ScreenToClient, SetWindowRgn, RGN_OR},
+            Dwm::{DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_CLOAKED, DWMWA_EXCLUDED_FROM_PEEK, DWMWA_EXTENDED_FRAME_BOUNDS},
+            Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, GetMonitorInfoW, MonitorFromWindow, ScreenToClient, SetWindowRgn, MONITORINFO, MONITOR_DEFAULTTOPRIMARY, RGN_OR},
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
@@ -36,6 +36,8 @@ use wry::WebView;
 const SIZE: (f64, f64) = (460., 270.);
 /// Points on the record and on the buttons, to see whether other windows cover them.
 const SPOTS: [(f64, f64); 7] = [(374., 86.), (330., 86.), (418., 86.), (374., 42.), (374., 130.), (206., 113.), (278., 113.)];
+/// The buttons of a window are in this much of its corner, if Windows does not know better.
+const BUTTONS: (f64, f64) = (160., 44.);
 const CLASS: PCWSTR = w!("RustyMusicRecord");
 
 static PLAYER: Mutex<Option<EventLoopProxy<Action>>> = Mutex::new(None);
@@ -51,6 +53,11 @@ pub struct Desk {
     scale: f64,
     boxes: Vec<[f64; 5]>,
     seen: bool,
+    /// Above the other windows, and not behind them.
+    over: bool,
+    /// Whether it takes clicks there.
+    hands: bool,
+    out: bool,
 }
 
 fn tell(what: Action) {
@@ -148,6 +155,76 @@ pub fn taken() -> bool {
     false
 }
 
+/// What is visible of a window. Those that are only laid over others, like a taskbar or this record, are none.
+fn frame(h: HWND) -> Option<RECT> {
+    unsafe {
+        let style = WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32);
+        let laid = [WS_EX_TRANSPARENT, WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE].into_iter().any(|s| style.contains(s));
+        if laid || !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
+            return None;
+        }
+        // On another desktop, or an app of Windows that is asleep.
+        let mut cloaked = 0u32;
+        if DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut _ as _, 4).is_ok() && cloaked != 0 {
+            return None;
+        }
+        let mut r = RECT::default();
+        DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as _, size_of::<RECT>() as u32).ok()?;
+        (r.right > r.left && r.bottom > r.top).then_some(r)
+    }
+}
+/// The windows above the wallpaper, from the front to the back.
+fn windows() -> Vec<(HWND, RECT)> {
+    let (end, mut all) = (wallpaper(), vec![]);
+    let mut next = unsafe { GetTopWindow(None) }.ok();
+    // Their order may change meanwhile, and lead in circles.
+    for _ in 0..2000 {
+        let Some(h) = next.filter(|h| Some(*h) != end) else { break };
+        all.extend(frame(h).map(|r| (h, r)));
+        next = unsafe { GetWindow(h, GW_HWNDNEXT) }.ok();
+    }
+    all
+}
+fn holds(a: &RECT, b: &RECT) -> bool {
+    a.left <= b.left && a.top <= b.top && a.right >= b.right && a.bottom >= b.bottom
+}
+fn meets(a: &RECT, b: &RECT) -> bool {
+    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+}
+/// Where the buttons to close, maximize and minimize are, of every window whose buttons can be seen.
+fn buttons(all: &[(HWND, RECT)], scale: f64) -> Vec<RECT> {
+    let corner = |(i, (h, r)): (usize, &(HWND, RECT))| {
+        // Many programs draw their own, so it is at least the usual size.
+        let mut b = RECT { left: r.right - (BUTTONS.0 * scale) as i32, bottom: r.top + (BUTTONS.1 * scale) as i32, ..*r };
+        let (mut told, mut whole) = (RECT::default(), RECT::default());
+        unsafe {
+            if DwmGetWindowAttribute(*h, DWMWA_CAPTION_BUTTON_BOUNDS, &mut told as *mut _ as _, size_of::<RECT>() as u32).is_ok() && told.right > told.left && GetWindowRect(*h, &mut whole).is_ok() {
+                b.left = b.left.min(whole.left + told.left);
+                b.bottom = b.bottom.max(whole.top + told.bottom);
+            }
+        }
+        (!all[..i].iter().any(|(_, f)| holds(f, &b))).then_some(b)
+    };
+    all.iter().enumerate().filter_map(corner).collect()
+}
+/// The highest place in the area for something this large that touches none of these.
+fn free(area: &RECT, w: i32, h: i32, gap: i32, taken: &[RECT]) -> Option<RECT> {
+    let mut at = RECT { left: area.right - w, top: area.top, right: area.right, bottom: area.top + h };
+    while let Some(b) = taken.iter().find(|b| meets(b, &at)) {
+        at.top = b.bottom + gap;
+        at.bottom = at.top + h;
+    }
+    (at.bottom <= area.bottom).then_some(at)
+}
+/// Whether the window in front fills the whole screen, as games and films do.
+fn film() -> bool {
+    unsafe {
+        let h = GetForegroundWindow();
+        let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        !IsZoomed(h).as_bool() && Some(h) != wallpaper() && GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTOPRIMARY), &mut i).as_bool() && frame(h).is_some_and(|r| holds(&r, &i.rcMonitor))
+    }
+}
+
 /// Ask to look again whenever another window comes to the front. Once for the whole program.
 pub fn watch(player: EventLoopProxy<Action>) {
     *PLAYER.lock().unwrap() = Some(player);
@@ -161,7 +238,7 @@ pub fn watch(player: EventLoopProxy<Action>) {
 }
 
 impl Desk {
-    pub fn new(target: &EventLoopWindowTarget<Action>, page: impl FnOnce(&Window) -> wry::Result<WebView>) -> Result<Desk, Box<dyn std::error::Error>> {
+    pub fn new(target: &EventLoopWindowTarget<Action>, over: bool, hands: bool, page: impl FnOnce(&Window) -> wry::Result<WebView>) -> Result<Desk, Box<dyn std::error::Error>> {
         let window = WindowBuilder::new()
             .with_title("Rusty Music")
             .with_decorations(false)
@@ -200,13 +277,8 @@ impl Desk {
                 let _ = DwmSetWindowAttribute(h, DWMWA_EXCLUDED_FROM_PEEK, &on as *const _ as _, 4);
             }
         }
-        let mut desk = Desk { view, window, input, scale: 0., boxes: vec![], seen: true };
-        desk.look();
-        unsafe {
-            let _ = ShowWindow(show, SW_SHOWNOACTIVATE);
-            let _ = ShowWindow(input, SW_SHOWNOACTIVATE);
-        }
-        desk.look();
+        let mut desk = Desk { view, window, input, scale: 0., boxes: vec![], seen: true, over, hands: hands || !over, out: false };
+        desk.look(false);
         Ok(desk)
     }
     pub fn scale(&self) -> f64 {
@@ -217,7 +289,7 @@ impl Desk {
         self.boxes = boxes;
         unsafe {
             let all = CreateRectRgn(0, 0, 0, 0);
-            for b in &self.boxes {
+            for b in self.boxes.iter().filter(|_| self.hands) {
                 let [l, t, w, h, q] = b.map(|v| (v * self.scale) as i32);
                 let one = CreateRoundRectRgn(l, t, l + w + 1, t + h + 1, q * 2, q * 2);
                 CombineRgn(Some(all), Some(all), Some(one), RGN_OR);
@@ -228,15 +300,34 @@ impl Desk {
         }
     }
     /// Keep it in its corner and right above the wallpaper, wherever that is: at the bottom of everything, or in front
-    /// of the windows while Windows shows the desktop. Says whether it can be seen, if that has changed.
-    pub fn look(&mut self) -> Option<bool> {
+    /// of the windows while Windows shows the desktop. Or above the windows, but never on their buttons.
+    /// `waits`: somebody else has a record on the desktop. Says whether it can be seen, if that has changed.
+    pub fn look(&mut self, waits: bool) -> Option<bool> {
         let show = HWND(self.window.hwnd() as _);
         let scale = self.window.primary_monitor().map_or(1., |m| m.scale_factor());
         unsafe {
             let mut area = RECT::default();
             let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut area as *mut _ as _), Default::default());
             let (w, h) = ((SIZE.0 * scale).round() as i32, (SIZE.1 * scale).round() as i32);
-            let wanted = RECT { left: area.right - w, top: area.top, right: area.right, bottom: area.top + h };
+            let corner = RECT { left: area.right - w, top: area.top, right: area.right, bottom: area.top + h };
+            let place = if self.over {
+                let all = windows();
+                let (x, y) = (corner.left + (SPOTS[0].0 * scale) as i32, corner.top + (SPOTS[0].1 * scale) as i32);
+                let middle = RECT { left: x, top: y, right: x + 1, bottom: y + 1 };
+                let theirs = waits && !all.iter().any(|(_, r)| holds(r, &middle));
+                free(&area, w, h, (4. * scale) as i32, &buttons(&all, scale)).filter(|_| !theirs && !film())
+            } else {
+                Some(corner)
+            };
+            if place.is_some() != self.out {
+                self.out = place.is_some();
+                // Where it is to be, before it is shown.
+                if !self.out {
+                    let _ = ShowWindow(show, SW_HIDE);
+                    let _ = ShowWindow(self.input, SW_HIDE);
+                }
+            }
+            let Some(wanted) = place else { return std::mem::replace(&mut self.seen, false).then_some(false) };
             let flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
             for o in [show, self.input] {
                 let mut r = RECT::default();
@@ -249,7 +340,17 @@ impl Desk {
                 let boxes = std::mem::take(&mut self.boxes);
                 self.reach(boxes);
             }
-            if let Some(desk) = wallpaper() {
+            if !IsWindowVisible(show).as_bool() {
+                let _ = ShowWindow(show, SW_SHOWNOACTIVATE);
+                let _ = ShowWindow(self.input, SW_SHOWNOACTIVATE);
+            }
+            if self.over {
+                for o in [show, self.input] {
+                    if !WINDOW_EX_STYLE(GetWindowLongW(o, GWL_EXSTYLE) as u32).contains(WS_EX_TOPMOST) {
+                        let _ = SetWindowPos(o, Some(HWND_TOPMOST), 0, 0, 0, 0, flags | SWP_NOMOVE | SWP_NOSIZE);
+                    }
+                }
+            } else if let Some(desk) = wallpaper() {
                 let above = |h: HWND| GetWindow(h, GW_HWNDPREV).unwrap_or_default();
                 if above(desk) != show || above(show) != self.input {
                     let mut under = above(desk);
@@ -263,7 +364,7 @@ impl Desk {
             }
             let there = |(x, y): (f64, f64)| WindowFromPoint(POINT { x: wanted.left + (x * scale) as i32, y: wanted.top + (y * scale) as i32 }) == self.input;
             // Before it takes clicks nobody can tell.
-            let seen = self.boxes.is_empty() || SPOTS.into_iter().any(there);
+            let seen = self.over || self.boxes.is_empty() || SPOTS.into_iter().any(there);
             (std::mem::replace(&mut self.seen, seen) != seen).then_some(seen)
         }
     }
@@ -283,5 +384,16 @@ mod tests {
     fn a_place_left_of_the_window_is_not_far_to_the_right() {
         assert_eq!(point(0x0010_0020), (32, 16));
         assert_eq!(point(((-5i16 as u16 as isize) << 16) | -3i16 as u16 as isize), (-3, -5));
+    }
+    #[test]
+    fn it_is_never_on_the_buttons_of_a_window() {
+        let r = |left, top, right, bottom| RECT { left, top, right, bottom };
+        let area = r(0, 0, 1000, 800);
+        assert_eq!(free(&area, 400, 200, 4, &[]), Some(r(600, 0, 1000, 200)));
+        // A window that fills the screen, and a smaller one whose buttons are right below that.
+        let both = [r(700, 150, 860, 260), r(840, 0, 1000, 44)];
+        assert_eq!(free(&area, 400, 200, 4, &both), Some(r(600, 264, 1000, 464)));
+        assert_eq!(free(&area, 400, 200, 4, &[r(100, 0, 260, 44)]), Some(r(600, 0, 1000, 200)), "far away");
+        assert_eq!(free(&area, 400, 600, 4, &both), None, "no room left");
     }
 }

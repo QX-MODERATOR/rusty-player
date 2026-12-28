@@ -1,18 +1,15 @@
-# Rusty Music 0.1.6 (beta)
+# Rusty Music 0.1.7 (beta)
 
-Private version, not for passing on.
+New: **updates and a record over your windows.**
 
-New: **a record on your desktop.** It lies on the wallpaper in the top right corner, behind your windows, with the cover, the song and the line that is sung, and it glows with the music.
-
-- Lead the needle to any part of the song, or turn the record with a finger
-- Take the needle off to pause; put it back and the music goes on where it stopped
-- Double-click to keep a moment, right-click its dot on the ring to forget it
-- Scroll to flick through what you played last, and point at the record for three songs that could come next
-
-It is on from the start. *Settings → Show on desktop* turns it off.
+- Rusty Music tells you when there is a new version, and installs it when you say so
+- *Show over windows* lays the record over other programs, with or without controls, and always clear of their close, maximize and minimize buttons
+- The needle only plays and pauses; turn the record to reach another part of the song
+- *Pin to taskbar* in the settings
 
 ### Highlights
 
+- **A record on your desktop:** cover, needle, sung line and a glow that follows the music
 - **Finds your music:** looks through your disks for songs and skips voice messages, games and recordings
 - **Album covers:** from the file, its folder, Deezer or YouTube
 - **Recognises songs by their sound:** *Listen and identify* asks AcoustID what a recording is
@@ -24,7 +21,7 @@ It is on from the start. *Settings → Show on desktop* turns it off.
 
 ### Privacy
 
-No account and no tracking. Finding covers sends song names to Deezer and YouTube and, for songs they do not know, a code made of their sound to AcoustID. The sound itself never leaves your computer. Finding lyrics sends artist and title to LRCLIB. Both can be turned off in the settings.
+No account and no tracking. Finding covers sends song names to Deezer and YouTube and, for songs they do not know, a code made of their sound to AcoustID. The sound itself never leaves your computer. Finding lyrics sends artist and title to LRCLIB. Both can be turned off in the settings, and so can asking GitHub for new versions.
 
 Your Chrome history is read only if you allow it, and only on your computer. Songs from the web are played by YouTube, which sees which ones you play.
 
@@ -37,5 +34,4 @@ The file is not signed yet, so Windows may show a warning.
 
 - Most lyrics only say when a line begins, so the time of each word is an estimate
 - Tested on very few computers so far
-- No automatic updates yet
 - Some formats depend on the codecs installed in Windows

@@ -15,7 +15,7 @@ use windows::{
     Foundation::Uri,
     Storage::Streams::{DataReader, IBuffer, UnicodeEncoding},
     Web::Http::{
-        Filters::{HttpBaseProtocolFilter, HttpCookieUsageBehavior},
+        Filters::{HttpBaseProtocolFilter, HttpCacheReadBehavior, HttpCacheWriteBehavior, HttpCookieUsageBehavior},
         HttpClient, HttpStringContent,
     },
     Win32::Globalization::{NormalizationKD, NormalizeString},
@@ -148,6 +148,17 @@ fn client() -> Result<HttpClient> {
     let client = HttpClient::Create(&filter)?;
     client.DefaultRequestHeaders()?.TryAppendWithoutValidation(h!("User-Agent"), h!("Mozilla/5.0"))?;
     Ok(client)
+}
+/// The same as it is there now, and not as Windows remembers it.
+pub fn fresh(url: &str) -> Result<Vec<u8>> {
+    let filter = HttpBaseProtocolFilter::new()?;
+    filter.SetAllowUI(false)?;
+    filter.SetCookieUsageBehavior(HttpCookieUsageBehavior::NoCookies)?;
+    filter.CacheControl()?.SetReadBehavior(HttpCacheReadBehavior::NoCache)?;
+    filter.CacheControl()?.SetWriteBehavior(HttpCacheWriteBehavior::NoCache)?;
+    let client = HttpClient::Create(&filter)?;
+    client.DefaultRequestHeaders()?.TryAppendWithoutValidation(h!("User-Agent"), h!("Mozilla/5.0"))?;
+    read(&client.GetBufferAsync(&Uri::CreateUri(&HSTRING::from(url))?)?.join()?)
 }
 pub fn get(url: &str) -> Result<Vec<u8>> {
     read(&client()?.GetBufferAsync(&Uri::CreateUri(&HSTRING::from(url))?)?.join()?)

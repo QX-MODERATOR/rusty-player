@@ -44,13 +44,13 @@ const icons = {
 const icon = (k) => '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="' + icons[k] + '"/></svg>';
 for (const k in icons) if ($(k)) $(k).innerHTML = icon(k);
 let timer;
-function notice(message) {
+function notice(message, time = 2600) {
   const out = document.querySelector("output");
   out.hidden = false;
   animateIn(out, { opacity: 0, translate: "0 -10px" });
   out.textContent = message;
   clearTimeout(timer);
-  timer = setTimeout(() => (out.hidden = true), 2600);
+  timer = setTimeout(() => (out.hidden = true), time);
 }
 const prefs = localStorage;
 const system = matchMedia("(prefers-color-scheme: light)");

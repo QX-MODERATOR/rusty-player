@@ -652,8 +652,10 @@ function move(x, y) {
     hand.angle = clamp(lead(x - MID.x, y - MID.y) + hand.grip, REST, angleAt(1));
     steer(hand.angle);
     const part = partAt(hand.angle);
-    // From its rest it only starts the music again, where it stopped.
-    say(part === null ? "Pause" : hand.resting ? "Play from " + clock(place()) : clock(part * state.duration) + " / " + clock(state.duration));
+    // It only starts the music and stops it. Turning the record is what leads to another place.
+    const does = (part !== null) === !hand.resting ? "" : hand.resting ? "Play" : "Pause";
+    if (does) say(does);
+    else if (saying) unsay();
   } else if (hand.turns) {
     const a = angleOf(x, y);
     if (a !== null && hand.angle !== null) hand.turned += ((((a - hand.angle + 180) % 360) + 360) % 360) - 180;
@@ -683,8 +685,7 @@ function up(x, y, lost = false) {
     const part = partAt(h.angle);
     if (part === null) {
       if (state.playing) play(false);
-    } else if (h.resting) play(true);
-    else goTo(part * state.duration);
+    } else if (!state.playing) play(true);
   } else if (same && past) {
     if (h.what === "key0") flick(1);
     else if (h.what === "key2") flick(-1);

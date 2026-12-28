@@ -94,14 +94,21 @@ const deskDoes = {
 deskLine.onmessage = ({ data }) => data.to === "player" && (current || data.what === "hello") && deskDoes[data.what]?.(data.value);
 media.addEventListener("durationchange", deskState);
 new MutationObserver(() => setTimeout(deskLook)).observe(body, { attributeFilter: ["data-hue", "data-mode", "class"] });
-$("desk").checked = prefs.desk !== "false";
-$("desk").onchange = () => {
-  prefs.desk = $("desk").checked;
-  askDesk();
-};
+for (const [id, of] of [["desk", () => prefs.desk !== "false"], ["deskOver", () => prefs.deskOver === "true"], ["deskHands", () => prefs.deskHands !== "false"]]) {
+  $(id).checked = of();
+  $(id).onchange = () => {
+    prefs[id] = $(id).checked;
+    askDesk();
+  };
+}
 function askDesk() {
-  if (!mayDesk()) deskOpen = false;
-  if (!smoke) send("desk:" + (mayDesk() ? "on" : "off"));
+  const over = $("deskOver").checked;
+  // What only matters for what is switched on.
+  $("deskOver").closest("label").hidden = !$("desk").checked;
+  $("deskHands").closest("label").hidden = !$("desk").checked || !over;
+  // Another page comes, and says so.
+  deskOpen = false;
+  if (!smoke) send("desk:" + (!mayDesk() ? "off" : !over ? "on" : $("deskHands").checked ? "on:over:hands" : "on:over"));
 }
 // The program says when somebody else has a record there.
 window.deskTaken = (taken) => {
