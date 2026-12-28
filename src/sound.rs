@@ -497,9 +497,11 @@ impl Sound {
     pub fn volume(&self, v: f32) {
         self.with(|m| m.volume = v.clamp(0.0, 1.0));
     }
+    #[expect(dead_code, reason = "the settings that need it are not there yet")]
     pub fn sleep(&self, part: f32) {
         self.with(|m| m.sleep = part.clamp(0.0, 1.0));
     }
+    #[expect(dead_code, reason = "the settings that need it are not there yet")]
     pub fn loud(&self, by: f32) {
         self.with(|m| m.voices.last_mut().map(|v| v.loud = by));
     }
@@ -714,6 +716,26 @@ mod tests {
         m.fill(&mut out);
         assert!(m.now == 0.0 && out[9000][0] == 0.0);
         std::fs::remove_file(to).unwrap();
+    }
+    /// Whether a video at YouTube begins, several times and each time from nothing.
+    #[test]
+    #[ignore = "needs the network"]
+    fn it_begins() {
+        let (dir, id) = (std::env::var("RUSTY_DIR").unwrap(), std::env::var("RUSTY_SONG").unwrap());
+        let mut bad = 0;
+        thread::spawn(move || {
+            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            for _ in 0..6 {
+                let begun = Instant::now();
+                crate::tube::forget();
+                let r = crate::tube::song(dir.clone().into(), id.clone())().and_then(Song::open).map(|s| s.length).map_err(|e| e.to_string());
+                println!("{r:?} after {:.1} s", begun.elapsed().as_secs_f32());
+                bad += r.is_err() as u32;
+            }
+            assert_eq!(bad, 0);
+        })
+        .join()
+        .unwrap();
     }
     /// `RUSTY_SONG` is a file or the number of a video at YouTube, `RUSTY_DIR` where the tools go. It is silent.
     #[test]

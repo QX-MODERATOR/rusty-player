@@ -13,6 +13,8 @@ use windows_numerics::Vector2;
 const ROUND: f32 = 28.0;
 
 pub struct Glass {
+    /// What lies on the glass, for a window without a page.
+    pub above: ContainerVisual,
     shape: CompositionRoundedRectangleGeometry,
     // They go when they are let go.
     _target: DesktopWindowTarget,
@@ -36,8 +38,13 @@ impl Glass {
         behind.SetBrush(&c.CreateHostBackdropBrush()?)?;
         let shape = c.CreateRoundedRectangleGeometry()?;
         behind.SetClip(&c.CreateGeometricClipWithGeometry(&shape)?)?;
-        target.SetRoot(&behind)?;
-        Ok(Glass { shape, _target: target, _queue: queue })
+        let above = c.CreateContainerVisual()?;
+        let all = c.CreateContainerVisual()?;
+        all.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
+        all.Children()?.InsertAtTop(&behind)?;
+        all.Children()?.InsertAtTop(&above)?;
+        target.SetRoot(&all)?;
+        Ok(Glass { above, shape, _target: target, _queue: queue })
     }
     pub fn fit(&self, size: PhysicalSize<u32>, scale: f64, maximized: bool) -> Result<()> {
         // A little smaller than the page, or it would show around its corners.

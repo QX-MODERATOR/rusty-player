@@ -127,6 +127,10 @@ const GOOD: Duration = Duration::from_secs(4 * 60 * 60);
 fn known<T>(f: impl FnOnce(&mut Known) -> T) -> T {
     f(KNOWN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default())
 }
+#[cfg(test)]
+pub fn forget() {
+    known(|k| k.clear());
+}
 fn find(dir: &Path, id: &str) -> Tried<Place> {
     if let Some(p) = known(|k| k.get(id).filter(|p| p.1.elapsed() < GOOD).map(|p| p.0.clone())) {
         return Ok(p);
@@ -155,16 +159,26 @@ pub fn expect(dir: PathBuf, id: String) {
         }
     });
 }
+/// The first piece. The server refuses one now and then, and gives it a moment later.
+fn begin(url: &str) -> Tried<(Vec<u8>, Option<u64>)> {
+    for wait in [400, 900, 1800] {
+        if let Ok(b) = online::part(url, 0, PIECE) {
+            return Ok(b);
+        }
+        thread::sleep(Duration::from_millis(wait));
+    }
+    online::part(url, 0, PIECE)
+}
 pub fn song(dir: PathBuf, id: String) -> sound::Open {
     Box::new(move || {
         let mut p = find(&dir, &id)?;
-        let first = match online::part(&p.url, 0, PIECE) {
+        let first = match begin(&p.url) {
             Ok(b) => b,
             // The address became old, or belongs to another network.
             Err(_) => {
                 known(|k| k.remove(&id));
                 p = find(&dir, &id)?;
-                online::part(&p.url, 0, PIECE)?
+                begin(&p.url)?
             }
         };
         let size = first.1.unwrap_or(p.size);

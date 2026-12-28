@@ -2,11 +2,13 @@
 mod color;
 mod cover;
 mod desk;
+mod draw;
 mod glass;
 mod history;
 mod listen;
 mod lyrics;
 mod name;
+mod native;
 mod online;
 mod pin;
 mod remote;
@@ -240,6 +242,10 @@ enum Action {
     Written(PathBuf, String),
     /// It is laid down, and can be used.
     Writes,
+    /// What the sound of the native player does.
+    Sound(sound::Heard),
+    /// A cover as pixels, so many on each side.
+    Picture(PathBuf, u32, Vec<u8>),
     /// Somebody wants this song.
     Play(String),
     /// The newest version, if it is newer than this one, or that nobody could say.
@@ -268,6 +274,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if what.as_os_str() == "--pack" {
             return scribe::pack(&std::env::current_exe()?, folder, out);
         }
+    }
+    // The player without a page, while it is being made. It has a folder of its own.
+    let named = std::env::current_exe().is_ok_and(|e| e.file_stem().is_some_and(|n| n.to_string_lossy().contains("Native")));
+    let asked = args.first() == Some(&PathBuf::from("--native"));
+    if named || asked {
+        let own = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("Missing LOCALAPPDATA")?).join("Rusty Player Native");
+        return native::run(own, args.split_off(asked as usize));
     }
     // One that was out of the way stays there after an update.
     let (mut small, mut behind, mut away) = (false, false, false);
