@@ -545,6 +545,13 @@ impl Player {
         if let Err(e) = done {
             eprintln!("Cannot keep the queue {e}");
         }
+        self.find_covers();
+    }
+    /// The other songs get their covers one after the other, those that come next before the rest.
+    fn find_covers(&self) {
+        let (now, may) = (self.now.unwrap_or(0).min(self.files.len()), self.may_find.load(Relaxed));
+        let all = self.files[now..].iter().chain(&self.files[..now]).filter(|_| may).map(|t| t.path.clone()).collect();
+        let _ = self.finder.send(online::Ask::All(all));
     }
     fn keep_place(&self) {
         if let Some(t) = self.track() {
@@ -572,6 +579,7 @@ impl Player {
         if let Some(at) = self.shown().iter().position(|n| *n == i) {
             self.reveal(at);
         }
+        self.find_covers();
         self.draw_record();
         self.dirty = true;
     }
@@ -2508,6 +2516,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
         quit: false,
         dir,
     };
+    p.find_covers();
     p.sound.volume(volume);
     p.picture(Path::new(""), 64);
     p.theme();

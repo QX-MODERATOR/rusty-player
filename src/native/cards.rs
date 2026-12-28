@@ -1109,6 +1109,7 @@ impl Player {
                         if let Some(t) = self.track() {
                             let _ = self.painter.send((t.path.clone(), 0));
                         }
+                        self.find_covers();
                     }
                     "vinyl" => self.no_vinyl = false,
                     "desk" | "deskDeep" | "deskOver" | "deskHands" => self.desk_changed(),

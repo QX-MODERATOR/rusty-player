@@ -7,7 +7,7 @@
 - **Keep songs offline:** a right click on a song from the web keeps it on this PC, and *Settings → Keep played songs offline* keeps all you play. It is off until you switch it on. YouTube's terms do not allow downloading without permission, so whether you use it is up to you
 - **Lyrics by AI** now work in this player too, in *Rusty Music AI*
 - **Gentle on the battery:** without the charger the 3D records are drawn half as often
-- A cover found while the song is playing now shows everywhere
+- Covers are found for all songs of the queue in this player too, a few at a time, and one that is found while its song plays shows everywhere
 
 Since 0.1.15: **the record on the desktop is a real thing in space.** The graphics card draws its rim, its label and its needle of metal, with light that slides over the grooves and shadows that fall where they should. It leans towards the pointer, the bass pushes the light outwards, and high notes glitter on the rim. A new record falls from above and the old one is taken off. It rests while the music is paused; *Settings → Desktop → Record in 3D* switches back to the flat one.
 
