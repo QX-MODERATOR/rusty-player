@@ -56,10 +56,13 @@ fn execute(verb: PCWSTR, what: &HSTRING) -> Result<()> {
 pub fn open_with(p: &Path) -> Result<()> {
     execute(w!("openas"), &HSTRING::from(p.as_os_str()))
 }
+pub fn browse(url: &str) -> Result<()> {
+    execute(w!("open"), &HSTRING::from(url))
+}
 /// Its name, looked for in the browser.
 pub fn find_online(p: &Path) -> Result<()> {
     let (title, artist) = crate::remote::names(p);
-    execute(w!("open"), &HSTRING::from(format!("https://www.youtube.com/results?search_query={}", escape(format!("{artist} {title}").trim()))))
+    browse(&format!("https://www.youtube.com/results?search_query={}", escape(format!("{artist} {title}").trim())))
 }
 pub fn escape(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect()

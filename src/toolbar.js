@@ -161,6 +161,7 @@ const tiles = {
   words: "M4 5h16v11h-8l-4 4v-4H4ZM8 9h8M8 12h5",
   star: "M12 3l2.500 6.500L21 12l-6.500 2.500L12 21l-2.500-6.500L3 12l6.500-2.500Z",
   search: icons.searchIcon,
+  globe: icons.web,
   letters: "M3 19 8 6l5 13M5 15h6M15 19l3-8 3 8M16 17h4",
   note: icons.music,
   grid: "M4 4h6v6H4ZM14 4h6v6h-6ZM4 14h6v6H4ZM14 14h6v6h-6Z",

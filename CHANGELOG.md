@@ -1,6 +1,6 @@
-# Rusty Music 0.1.2 (beta)
+# Rusty Music 0.1.3 (beta)
 
-The first public version of a small music player for Windows 11.
+New: **songs from your Chrome history.** If you allow it, Rusty Music finds the music you played on YouTube and Spotify and leaves out other videos and reels. Songs in your queue play here, the others open in your browser.
 
 ### Highlights
 
@@ -16,6 +16,8 @@ The first public version of a small music player for Windows 11.
 ### Privacy
 
 No account and no tracking. Finding covers sends song names to Deezer and, for songs it does not know, a code made of their sound to AcoustID. The sound itself never leaves your computer. Finding lyrics sends artist and title to LRCLIB. Both can be turned off in the settings.
+
+Your Chrome history is read only if you allow it, only on your computer, and never sent anywhere.
 
 ### Install
 

@@ -2,6 +2,7 @@
 mod color;
 mod cover;
 mod glass;
+mod history;
 mod listen;
 mod lyrics;
 mod name;
@@ -11,6 +12,7 @@ mod search;
 mod session;
 mod song;
 mod suggest;
+mod web;
 use color::{rgb, Color, Palette};
 use serde_json::{json, Value};
 use std::{
@@ -91,6 +93,8 @@ fn page(smoke: bool) -> String {
                 include_str!("menu.js"),
                 "\n",
                 include_str!("finder.js"),
+                "\n",
+                include_str!("recall.js"),
                 "\n",
                 include_str!("lyrics.js"),
                 "\n",
@@ -187,6 +191,8 @@ enum Action {
     Searched(Arc<search::Search>, Vec<PathBuf>, Duration),
     /// The words of a song, if they were found.
     Words(PathBuf, Option<String>),
+    /// The songs in the history of one of these people, or why it cannot be read.
+    Recalled(Vec<(String, String)>, String, Result<history::Findings, String>),
     /// Somebody wants this song.
     Play(String),
 }
@@ -215,6 +221,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The search for songs that is under way, and what the last one found.
     let mut hunt: Option<Arc<search::Search>> = None;
     let mut treasure: Vec<(PathBuf, Vec<PathBuf>)> = vec![];
+    // Songs from the history of Chrome that are shown. A copy of it never outlives the program.
+    let mut memories: Vec<history::Found> = vec![];
+    history::clear(&dir);
     // What was heard, for suggestions.
     let counted = dir.join("plays.json");
     let mut plays = suggest::Plays::load(&counted);
@@ -400,6 +409,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .collect();
                 let known = all - treasure.iter().map(|g| g.1.len()).sum::<usize>();
                 let _ = view.evaluate_script(&format!("searchDone({},{known},{})", json!(groups), time.as_secs_f32()));
+                return;
+            }
+            Event::UserEvent(Action::Recalled(people, who, what)) => {
+                let _ = match what {
+                    Ok(f) => {
+                        let mine: std::collections::HashSet<_> = paths.iter().map(|p| remote::id(p)).collect();
+                        memories = f.songs;
+                        let songs: Vec<_> = memories
+                            .iter()
+                            .map(|s| {
+                                let (title, artist) = remote::names(&s.path);
+                                let have = mine.contains(&remote::id(&s.path));
+                                json!({"title":title,"artist":artist,"from":web::of(&s.path).map(|w| w.0),"plays":s.plays,"sure":s.verdict==history::Verdict::Song,"have":have})
+                            })
+                            .collect();
+                        view.evaluate_script(&format!("recalled({})", json!({"people":people,"who":who,"songs":songs,"videos":f.videos,"reels":f.reels})))
+                    }
+                    Err(e) => view.evaluate_script(&format!("recallFailed({})", json!(e))),
+                };
                 return;
             }
             Event::UserEvent(Action::Scanned(p)) => {
@@ -659,6 +687,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if covers.0.parent().and_then(listen::key).is_some() {
                         let _ = view.evaluate_script("canListen=true");
                     }
+                    // Whether there is a Chrome, and nothing more, until the user agrees.
+                    if !smoke && history::chrome().is_some() {
+                        let _ = view.evaluate_script("offerRecall()");
+                    }
                     let last = fs::read(&place).ok().and_then(|b| serde_json::from_slice::<Place>(&b).ok());
                     if let Some((id, at)) = last.and_then(|p| Some((files.lock().unwrap().iter().position(|f| *f == p.path)?, p.at))) {
                         let _ = view.evaluate_script(&format!("lastPlace={{id:{id},at:{at}}}"));
@@ -683,6 +715,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let _ = tell.send_event(Action::Searched(new, songs, at.elapsed()));
                         });
                     }
+                    return;
+                }
+                "recall:forget" => {
+                    memories.clear();
+                    return;
+                }
+                _ if s.starts_with("recall:play:") => {
+                    let Some(song) = s[12..].parse::<usize>().ok().and_then(|i| memories.get(i)) else { return };
+                    // The file, if it is in the queue; else its page, in the browser.
+                    let id = remote::id(&song.path);
+                    let mine = paths.iter().find(|p| remote::id(p) == id).and_then(|p| files.lock().unwrap().iter().position(|f| f == p));
+                    let _ = match (mine, web::link(&song.path)) {
+                        (Some(n), _) => view.evaluate_script(&format!("playTrack({n})")),
+                        (None, Some(link)) if song::browse(&link).is_err() => view.evaluate_script("notice('Windows could not open the browser')"),
+                        _ => Ok(()),
+                    };
+                    return;
+                }
+                _ if s.starts_with("recall:read:") => {
+                    let (who, dir, tell) = (s[12..].to_owned(), dir.clone(), scanner.clone());
+                    std::thread::spawn(move || {
+                        let Some(chrome) = history::chrome() else { return };
+                        let people = history::profiles(&chrome);
+                        // Nobody else than those who are in the list.
+                        let who = people.iter().find(|p| p.0 == who).or(people.first()).map(|p| p.0.clone());
+                        let what = match &who {
+                            Some(who) => history::read(&chrome, who, &dir).map_err(|e| {
+                                eprintln!("Cannot read the history {e}");
+                                "Chrome is using its history. Close Chrome and try again.".to_owned()
+                            }),
+                            None => Err("Chrome has no history on this PC.".to_owned()),
+                        };
+                        let _ = tell.send_event(Action::Recalled(people, who.unwrap_or_default(), what));
+                    });
                     return;
                 }
                 _ if s.starts_with("take:") => {

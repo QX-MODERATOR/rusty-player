@@ -64,6 +64,7 @@
    <h3>Music</h3>
    <div class="cells">
    <button class="cell go" id="searchPc"><i class="tile" data-tile="search" style="--c:#007aff"></i><span>Songs on this PC</span></button>
+    <button class="cell go" id="recallOpen" hidden><i class="tile" data-tile="globe" style="--c:#30d158"></i><span>Songs from Chrome history</span></button>
    </div>
   </div>
   <div class="group">
@@ -113,6 +114,21 @@
  <p>Voice messages, WhatsApp audio, ringtones and sounds of games are left out.</p>
  <button id="take" class="primary">Add</button>
 </div>
+<div id="recall" popover class="sheet" data-state="ask" aria-label="Songs from Chrome history">
+ <div class="line"><h2>Songs from Chrome</h2><select id="recallWho" aria-label="Chrome profile" hidden></select><button popovertarget="recall" title="Close">×</button></div>
+ <div class="question">
+  <p class="lead">May Rusty Music look in your Chrome history for the songs you played on YouTube and Spotify?</p>
+  <ul>
+   <li>It is read on this PC, and only when you open this window.</li>
+   <li>Only pages of YouTube and Spotify are looked at.</li>
+   <li>The history is not kept, and never sent anywhere.</li>
+  </ul>
+  <div class="line"><button id="recallNo">Not now</button><button id="recallYes" class="primary">Allow</button></div>
+ </div>
+ <div class="tally" role="status"><div class="radar" aria-hidden="true"><i></i></div><div><b id="recallCount">0</b><small id="recallWhere"></small></div></div>
+ <div id="recallList"></div>
+ <div class="line after"><p>Songs in your queue play here. The others open in your browser.</p><button id="recallForget">Stop reading</button></div>
+</div>
 <main>
  <section>
   <div class="metadata">
@@ -134,7 +150,7 @@
    <div class="line scale"><span>−48</span><span>−36</span><span>−24</span><span>−12</span><span>0 dB</span></div>
   </div>
   <div class="player">
-   <div id="library"><button class="primary" id="findSongs">Find my songs</button><button id="start">Open files</button><button id="openFolder">Select folder</button></div>
+   <div id="library"><button class="primary" id="findSongs">Find my songs</button><button id="start">Open files</button><button id="openFolder">Select folder</button><button id="recallStart" hidden>From Chrome</button></div>
    <div id="transport" hidden>
     <div class="line progress"><span id="elapsed">0:00</span><input aria-label="Seek" type="range" id="seek" max="1000" value="0"><span id="duration">0:00</span></div>
     <div class="strip"><nav>

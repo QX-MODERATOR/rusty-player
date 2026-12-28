@@ -9,6 +9,7 @@
 ## What it does
 
 - **Finds your music.** *Find my songs* looks through all disks, usually in a few seconds. Voice messages, sounds of games and recordings are left out, and so are copies.
+- **Remembers what you played in Chrome,** if you want. *Songs from Chrome* finds the music among the YouTube and Spotify pages in your history and leaves out other videos and reels. Songs in your queue play here, the others open in your browser.
 - **Shows covers.** From the file, from a picture beside it, or from Deezer. A song without one gets a drawing that is always the same.
 - **Sounds good.** Songs blend into each other and are equally loud, and a sleep timer ends the evening quietly. The files are not changed.
 - **Shows lyrics** that light up word by word, if [LRCLIB](https://lrclib.net) has them. Click a line to play from there.
@@ -52,6 +53,8 @@ There is no account and no telemetry. These are asked over the internet, and nob
 | [Deezer](https://www.deezer.com) | the names of songs without a cover | *Settings → Find covers* |
 | [LRCLIB](https://lrclib.net) | artist and title of songs you play | *Settings → Find lyrics* |
 | [AcoustID](https://acoustid.org) | a code made of the sound and the length of songs Deezer does not know, never the sound itself | *Settings → Find covers* |
+
+**Your Chrome history** is read only after you click *Allow*, and only while you have its window open. A copy of the history file is made in the folder below, only the YouTube and Spotify pages are read from it, and it is deleted right after. Nothing of it is kept or sent. *Stop reading* takes the permission back.
 
 What you played is counted on your computer only, for the suggestions. *Settings → Suggest songs* turns that off and forgets it. Everything is kept in `%LOCALAPPDATA%\Rusty Player`; delete that folder to remove it all.
 
