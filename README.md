@@ -1,0 +1,74 @@
+<p align="center"><img src="assets/rusty-music.gif" width="720" alt="The logo of Rusty Music, a record of copper that glows with the sound"></p>
+<h1 align="center">Rusty Music</h1>
+<p align="center">A small, beautiful music player for Windows 11, written in Rust.<br>Your own files, no account, no tracking.</p>
+
+![The player with a song, its spectrum and the queue](docs/player.png)
+
+> **State: 0.1, beta.** It has been tried on very few computers so far. Please [say so](https://github.com/QX-MODERATOR/rusty-player/issues) if something does not work.
+
+## What it does
+
+- **Finds your music.** *Find my songs* looks through all disks, usually in a few seconds. Voice messages, sounds of games and recordings are left out, and so are copies.
+- **Shows covers.** From the file, from a picture beside it, or from Deezer. A song without one gets a drawing that is always the same.
+- **Sounds good.** Songs blend into each other and are equally loud, and a sleep timer ends the evening quietly. The files are not changed.
+- **Shows lyrics** line by line, if [LRCLIB](https://lrclib.net) has them. Click a line to play from there.
+- **Suggests what could come next** from your queue: what fits, what you forgot and what you never played.
+- **Remembers your place**, to the second.
+- **Looks the way you like.** Light and dark, three accents, glass, and a toolbar you can arrange.
+
+It plays MP3, WAV, FLAC, M4A, AAC, OGG, Opus, MP4 and WebM, as far as Windows has the codecs. It works with the media keys and the media controls of Windows.
+
+## Getting it
+
+Download `rusty-music.exe` from the [releases](https://github.com/QX-MODERATOR/rusty-player/releases) and open it. It is one file. It needs Windows 11 and the Microsoft Edge WebView2 Runtime, which is part of Windows 11. The file is not signed, so Windows may warn about it the first time.
+
+## Keys
+
+| Key | |
+| --- | --- |
+| Space | Play or pause |
+| N / P | Next or previous |
+| Left / Right | Five seconds back or forward |
+| Up / Down | Volume |
+| M | Mute |
+| L | Lyrics |
+| S / R | Shuffle, repeat |
+| Q | Queue |
+| F | Full-screen video |
+| Ctrl+O | Add files |
+| Ctrl+Shift+O | Add a folder |
+| Ctrl+F | Search the queue |
+| Ctrl+, | Settings |
+| ? | All keys |
+
+A right click on a song opens its menu.
+
+## Privacy
+
+There is no account and no telemetry. These are asked over the internet, and nobody else:
+
+| | gets | turn it off |
+| --- | --- | --- |
+| [Deezer](https://www.deezer.com) | the names of songs without a cover | *Settings → Find covers* |
+| [LRCLIB](https://lrclib.net) | artist and title of songs you play | *Settings → Find lyrics* |
+| [AcoustID](https://acoustid.org) | a code made of the sound, and the length | off until you add a key |
+
+What you played is counted on your computer only, for the suggestions. *Settings → Suggest songs* turns that off and forgets it. Everything is kept in `%LOCALAPPDATA%\Rusty Player`; delete that folder to remove it all.
+
+With a free [AcoustID key for applications](https://acoustid.org/new-application) as the only line of `%LOCALAPPDATA%\Rusty Player\acoustid.key`, *Listen and identify* in the menu of a song tells what a recording is from its sound.
+
+## Building it
+
+Get [Rust](https://rustup.rs) and the Visual Studio C++ build tools, then:
+
+```
+cargo run --release
+```
+
+The program is then `target\release\rusty-music.exe`. `cargo test` and `cargo clippy --all-targets` check it. `cargo run -- --smoke one.wav two.wav` plays two files silently in a profile of its own and says whether that worked.
+
+Rust owns the window, the files and what goes over the internet; the page in `src` is drawn by WebView2, which also plays the sound. The logo is rendered by the small path tracer in [`assets/logo`](assets/logo).
+
+## Licence
+
+Free software under the [GNU GPL, version 3](LICENSE). Parts of `src/color.rs` come from [Smooth](https://github.com/fursonek/smooth) under the [MIT licence](LICENSE-MIT). Not affiliated with Microsoft, Deezer, LRCLIB or AcoustID.

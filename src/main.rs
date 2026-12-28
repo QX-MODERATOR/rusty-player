@@ -1,0 +1,803 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod color;
+mod cover;
+mod glass;
+mod listen;
+mod lyrics;
+mod name;
+mod online;
+mod remote;
+mod search;
+mod session;
+mod song;
+mod suggest;
+use color::{rgb, Color, Palette};
+use serde_json::{json, Value};
+use std::{
+    borrow::Cow,
+    fs::{self, File},
+    io::{self, Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tao::platform::windows::{IconExtWindows, WindowBuilderExtWindows, WindowExtWindows};
+use tao::{
+    dpi::LogicalSize,
+    event::{Event, WindowEvent},
+    event_loop::{ControlFlow, EventLoopBuilder},
+    window::WindowBuilder,
+};
+use wry::{
+    http::{Request, Response},
+    DragDropEvent, WebContext, WebViewBuilder,
+};
+
+const TYPES: &[(&str, &str)] = &[
+    ("mp3", "audio/mpeg"),
+    ("wav", "audio/wav"),
+    ("m4a", "audio/mp4"),
+    ("flac", "audio/flac"),
+    ("ogg", "audio/ogg"),
+    ("opus", "audio/ogg"),
+    ("aac", "audio/aac"),
+    ("mp4", "video/mp4"),
+    ("webm", "video/webm"),
+];
+fn kind(path: &Path) -> Option<(&'static str, &'static str)> {
+    let ext = path.extension()?.to_str()?;
+    TYPES.iter().copied().find(|(e, _)| ext.eq_ignore_ascii_case(e))
+}
+/// The accents to choose from.
+const HUES: [u32; 3] = [0xffab69, 0x77dfc7, 0xbdaaff];
+fn theme(dark: bool, hex: u32) -> String {
+    let p = Palette::new(dark, rgb(hex), 0.62);
+    let vars: [(&str, Color); 11] = [
+        ("text", p.text),
+        ("dim", p.dim),
+        ("card", p.card),
+        ("track", p.track),
+        ("line", p.line),
+        ("rim", p.rim),
+        ("accent", p.accent),
+        ("ink", p.on_accent),
+        ("top", p.tint.0),
+        ("bottom", p.tint.1),
+        ("base", p.solid),
+    ];
+    vars.iter().map(|(name, c)| format!("--{name}:{}{:02x};", c.hex(), (255. * c.a).round() as u8)).collect()
+}
+fn page(smoke: bool) -> String {
+    let mut styles = String::new();
+    for (i, color) in HUES.into_iter().enumerate() {
+        let light = theme(false, color);
+        styles.push_str(&format!(
+            "body{{--hue{i}:#{color:06x}}}body[data-hue='{i}']{{{}}}body[data-hue='{i}'][data-mode=light]{{{light}}}@media(prefers-color-scheme:light){{body[data-hue='{i}'][data-mode=auto]{{{light}}}}}",
+            theme(true, color)
+        ));
+    }
+    include_str!("index.html")
+        .replace("/*palette*/", &styles)
+        .replace("/*styles*/", include_str!("style.css"))
+        .replace(
+            "/*script*/",
+            concat!(
+                include_str!("scope.js"),
+                "\n",
+                include_str!("player.js"),
+                "\n",
+                include_str!("sound.js"),
+                "\n",
+                include_str!("menu.js"),
+                "\n",
+                include_str!("finder.js"),
+                "\n",
+                include_str!("lyrics.js"),
+                "\n",
+                include_str!("toolbar.js")
+            ),
+        )
+        .replace("/*test*/", if smoke { "window.rustySmoke=true;" } else { "" })
+}
+/// How often to see whether the window is covered.
+const LOOK: Duration = Duration::from_secs(1);
+type Reply = Response<Cow<'static, [u8]>>;
+fn fail(status: u16) -> Reply {
+    Response::builder().status(status).body(Cow::Owned(vec![])).unwrap()
+}
+fn bounds(raw: &str, size: u64) -> Option<(u64, u64)> {
+    let (a, b) = raw.strip_prefix("bytes=")?.split_once('-')?;
+    let last = size.checked_sub(1)?;
+    let start = if a.is_empty() { size.saturating_sub(b.parse().ok()?) } else { a.parse().ok()? };
+    let end = if a.is_empty() || b.is_empty() { last } else { last.min(b.parse().ok()?) };
+    (start <= end).then_some((start, end.min(start.saturating_add(2 * 1024 * 1024 - 1))))
+}
+fn stream(path: &Path, req: &Request<Vec<u8>>) -> io::Result<Reply> {
+    let mut file = File::open(path)?;
+    let size = file.metadata()?.len();
+    let mut res = Response::builder().header("Accept-Ranges", "bytes").header("Content-Type", kind(path).unwrap().1).header("Cache-Control", "no-store");
+    let count = if let Some(raw) = req.headers().get("Range") {
+        let Some((start, end)) = bounds(raw.to_str().unwrap_or(""), size) else { return Ok(res.status(416).header("Content-Range", format!("bytes */{size}")).body(Cow::Owned(vec![])).unwrap()) };
+        file.seek(SeekFrom::Start(start))?;
+        res = res.status(206).header("Content-Range", format!("bytes {start}-{end}/{size}"));
+        end - start + 1
+    } else {
+        size
+    };
+    let mut data = vec![];
+    if req.method() != "HEAD" {
+        if count > 32 * 1024 * 1024 {
+            return Ok(fail(413));
+        }
+        file.take(count).read_to_end(&mut data)?;
+    }
+    Ok(res.header("Content-Length", count).body(Cow::Owned(data)).unwrap())
+}
+fn scan_folder(root: PathBuf) -> Vec<PathBuf> {
+    let mut stack = vec![root];
+    let mut files = vec![];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(dir) else { continue };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else { continue };
+            use std::os::windows::fs::MetadataExt;
+            // Avoid following junctions or symbolic links into other trees.
+            if meta.file_attributes() & 0x400 != 0 {
+                continue;
+            }
+            if meta.is_dir() {
+                stack.push(entry.path())
+            } else if meta.is_file() && kind(&entry.path()).is_some() {
+                files.push(entry.path())
+            }
+        }
+    }
+    files.sort();
+    files
+}
+/// The song that is on, and how far it is.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Place {
+    path: PathBuf,
+    at: f64,
+}
+/// The covers asked for last: the window and Windows want the same one.
+type Covers = Arc<(PathBuf, Mutex<Option<(PathBuf, cover::Art)>>)>;
+fn art(covers: &Covers, path: PathBuf) -> cover::Art {
+    let mut last = covers.1.lock().unwrap();
+    match &*last {
+        Some((p, a)) if *p == path => a.clone(),
+        _ => {
+            let art = cover::own(&path).or_else(|| online::kept(&covers.0, &path)).unwrap_or_else(|| cover::drawn_for(&path));
+            last.insert((path, art)).1.clone()
+        }
+    }
+}
+enum Action {
+    Scanned(Vec<PathBuf>),
+    Transport(String),
+    Message(String),
+    Add(Vec<PathBuf>),
+    /// What AcoustID says about a song, or why it could not be asked.
+    Heard(PathBuf, Result<Option<(String, String)>, String>),
+    /// This song has another cover now.
+    Cover(PathBuf),
+    /// Folders looked through and songs found until now.
+    Searching(usize, usize),
+    Searched(Arc<search::Search>, Vec<PathBuf>, Duration),
+    /// The words of a song, if they were found.
+    Words(PathBuf, Option<String>),
+    /// Somebody wants this song.
+    Play(String),
+}
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    let check_window = cfg!(debug_assertions) && args.first() == Some(&PathBuf::from("--smoke-window"));
+    let smoke = check_window || cfg!(debug_assertions) && args.first() == Some(&PathBuf::from("--smoke"));
+    let dir = if smoke {
+        std::env::temp_dir().join(format!("rusty-test-{}", std::process::id()))
+    } else {
+        PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("Missing LOCALAPPDATA")?).join("Rusty Player")
+    };
+    let wanted = (args.first() == Some(&PathBuf::from("--play"))).then(|| args.get(1).map_or(String::new(), |id| id.to_string_lossy().into_owned()));
+    if wanted.as_ref().is_some_and(|id| remote::ask(&dir, id)) {
+        return Ok(());
+    }
+    fs::create_dir_all(&dir)?;
+    let saved = dir.join("queue.json");
+    let mut paths: Vec<PathBuf> = fs::read(&saved).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
+    paths.retain(|p| kind(p).is_some());
+    let mut pending: Option<Vec<PathBuf>> = Some(match &wanted {
+        Some(id) => paths.iter().find(|p| remote::is(p, id)).cloned().into_iter().collect(),
+        None => args.into_iter().skip(smoke as usize).collect(),
+    });
+    let place = dir.join("place.json");
+    // The search for songs that is under way, and what the last one found.
+    let mut hunt: Option<Arc<search::Search>> = None;
+    let mut treasure: Vec<(PathBuf, Vec<PathBuf>)> = vec![];
+    // What was heard, for suggestions.
+    let counted = dir.join("plays.json");
+    let mut plays = suggest::Plays::load(&counted);
+    let files = Arc::new(Mutex::new(paths.clone()));
+    let registry = files.clone();
+    let covers: Covers = Arc::new((dir.join("covers"), Mutex::default()));
+    let shown = covers.clone();
+    let events = EventLoopBuilder::<Action>::with_user_event().build();
+    let scanner = events.create_proxy();
+    let found = events.create_proxy();
+    let finder = online::worker(covers.0.clone(), move |song| drop(found.send_event(Action::Cover(song))));
+    let (sheets, singer) = (dir.join("lyrics"), events.create_proxy());
+    let ipc = events.create_proxy();
+    let dropper = events.create_proxy();
+    if let Err(e) = remote::listen(&dir, events.create_proxy()) {
+        eprintln!("Nobody can ask for songs {e}");
+    }
+    let logo = tao::window::Icon::from_resource(1, None).ok();
+    if smoke {
+        assert!(logo.is_some(), "Missing application icon");
+    }
+    let window = WindowBuilder::new()
+        .with_decorations(false)
+        .with_transparent(true)
+        .with_undecorated_shadow(false)
+        .with_no_redirection_bitmap(true)
+        .with_taskbar_icon(logo.clone())
+        .with_window_icon(logo)
+        .with_title("Rusty Music")
+        .with_inner_size(if smoke { LogicalSize::new(440., 540.) } else { LogicalSize::new(960., 560.) })
+        .with_min_inner_size(LogicalSize::new(440., 460.))
+        .with_visible(check_window || !smoke)
+        .build(&events)?;
+    // Glass behind the transparent page. Without it the page is solid, but has the same shape.
+    let glass = glass::Glass::new(window.hwnd()).inspect_err(|e| eprintln!("No glass {e}")).ok();
+    let fit = move |window: &tao::window::Window| {
+        if let Some(g) = &glass {
+            let _ = g.fit(window.inner_size(), window.scale_factor(), window.is_maximized());
+        }
+        glass.is_some()
+    };
+    let acrylic = fit(&window);
+    if smoke {
+        println!("Glass available {acrylic}");
+    }
+    let mut session = session::Session::attach(window.hwnd(), events.create_proxy()).map_err(|e| eprintln!("Windows media controls unavailable {e}")).ok();
+    let mut context = WebContext::new(Some(dir.join("WebView")));
+    let builder = WebViewBuilder::new_with_web_context(&mut context);
+    // Keep one hardware-key owner. If native transport is unavailable, leave
+    // Chromium's media controls enabled and use the page's Media Session API.
+    let builder = if session.is_some() {
+        use wry::WebViewBuilderExtWindows;
+        builder.with_additional_browser_args("--disable-features=HardwareMediaKeyHandling,msWebOOUI,msPdfOOUI --autoplay-policy=no-user-gesture-required")
+    } else {
+        builder
+    };
+    let view = builder
+        .with_transparent(true)
+        .with_initialization_script(format!("window.nativeGlass={acrylic};"))
+        .with_custom_protocol("rusty".into(), move |_, req| {
+            let route = req.uri().path();
+            if route == "/toolbar.png" {
+                return Response::builder().header("Content-Type", "image/png").body(Cow::Borrowed(&include_bytes!("../assets/toolbar.png")[..])).unwrap();
+            }
+            if route == "/" {
+                return Response::builder().header("Content-Type", "text/html; charset=utf-8").body(Cow::Owned(page(smoke).into_bytes())).unwrap();
+            }
+            if let Some(index) = route.strip_prefix("/cover/").and_then(|n| n.parse::<usize>().ok()) {
+                let path = registry.lock().unwrap().get(index).cloned();
+                return path.map_or_else(
+                    || fail(404),
+                    |p| {
+                        let a = art(&shown, p);
+                        Response::builder().header("Content-Type", a.mime).header("Cache-Control", "no-store").body(Cow::Owned(a.bytes.to_vec())).unwrap()
+                    },
+                );
+            }
+            let Some(index) = route.strip_prefix("/track/").and_then(|n| n.parse::<usize>().ok()) else { return fail(404) };
+            let path = registry.lock().unwrap().get(index).cloned();
+            path.and_then(|p| stream(&p, &req).ok()).unwrap_or_else(|| fail(404))
+        })
+        .with_drag_drop_handler(move |event| {
+            if let DragDropEvent::Drop { paths, .. } = event {
+                let _ = dropper.send_event(Action::Add(paths));
+            }
+            true
+        })
+        .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
+        .with_ipc_handler(move |req| {
+            // Only this page has a say, not what it shows of others.
+            if req.uri().host() != Some("rusty.localhost") {
+                return;
+            }
+            let _ = ipc.send_event(Action::Message(req.into_body()));
+        })
+        .with_url("rusty://localhost/")
+        .build(&window)?;
+    // A window that is covered or minimized has nothing to draw.
+    let (mut look_at, mut seen, mut small) = (Instant::now() + LOOK, true, false);
+    events.run(move |event, _, flow| {
+        if look_at <= Instant::now() {
+            look_at = Instant::now() + LOOK;
+            let now = remote::in_sight(window.hwnd());
+            if now != seen {
+                seen = now;
+                let _ = view.evaluate_script(&format!("window.setSeen?.({now})"));
+            }
+        }
+        *flow = if small { ControlFlow::Wait } else { ControlFlow::WaitUntil(look_at) };
+        let mut scanned = false;
+        let mut added = vec![];
+        let mut changed = false;
+        match event {
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+                *flow = ControlFlow::Exit;
+                return;
+            }
+            Event::WindowEvent { event: WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }, .. } => {
+                fit(&window);
+                if window.is_minimized() != small {
+                    small = !small;
+                    use wry::{MemoryUsageLevel::*, WebViewExtWindows};
+                    let _ = view.set_memory_usage_level(if small { Low } else { Normal });
+                    // Look again at once.
+                    look_at = Instant::now();
+                    *flow = ControlFlow::WaitUntil(look_at);
+                }
+                let _ = view.evaluate_script(&format!("window.setMaximized?.({})", window.is_maximized()));
+                return;
+            }
+            Event::UserEvent(Action::Transport(cmd)) => {
+                let _ = view.evaluate_script(&format!("transport({})", json!(cmd)));
+                return;
+            }
+            Event::UserEvent(Action::Play(id)) => {
+                let path = paths.iter().find(|p| remote::is(p, &id));
+                let n = path.and_then(|p| files.lock().unwrap().iter().position(|f| f == p));
+                let _ = view.evaluate_script(&format!("playTrack({})", json!(n)));
+                return;
+            }
+            Event::UserEvent(Action::Words(path, words)) => {
+                let id = files.lock().unwrap().iter().position(|f| *f == path);
+                let _ = view.evaluate_script(&format!("lyricsCame({},{})", json!(id), json!(words)));
+                return;
+            }
+            Event::UserEvent(Action::Heard(path, what)) => {
+                let id = files.lock().unwrap().iter().position(|f| *f == path);
+                let (Some(id), true) = (id, paths.contains(&path)) else { return };
+                let _ = match what {
+                    Ok(Some((title, artist))) => view.evaluate_script(&format!("heard({id},{},{})", json!(title), json!(artist))),
+                    Ok(None) => view.evaluate_script("notice('Nobody knows this recording')"),
+                    Err(e) => view.evaluate_script(&format!("notice({})", json!(e))),
+                };
+                return;
+            }
+            Event::UserEvent(Action::Cover(path)) => {
+                covers.1.lock().unwrap().take();
+                let id = files.lock().unwrap().iter().position(|f| *f == path);
+                if let Some(id) = id {
+                    let found = online::has(&covers.0, &path);
+                    if let Some(Err(e)) = session.as_mut().map(|s| s.recover(id, art(&covers, path))) {
+                        eprintln!("Cover unavailable {e}");
+                    }
+                    let _ = view.evaluate_script(&format!("newCover({id},{found})"));
+                }
+                return;
+            }
+            Event::UserEvent(Action::Searching(folders, songs)) => {
+                let _ = view.evaluate_script(&format!("searchAt({folders},{songs})"));
+                return;
+            }
+            Event::UserEvent(Action::Searched(which, songs, time)) => {
+                // An older search has nothing to say any more.
+                if !hunt.as_ref().is_some_and(|h| Arc::ptr_eq(h, &which)) {
+                    return;
+                }
+                hunt = None;
+                let all = songs.len();
+                treasure = search::by_folder(songs, &paths);
+                let groups: Vec<_> = treasure
+                    .iter()
+                    .map(|(dir, songs)| json!({"path":dir.to_string_lossy(),"count":songs.len(),"some":songs.iter().take(4).map(|s| remote::names(s).0).collect::<Vec<_>>()}))
+                    .collect();
+                let known = all - treasure.iter().map(|g| g.1.len()).sum::<usize>();
+                let _ = view.evaluate_script(&format!("searchDone({},{known},{})", json!(groups), time.as_secs_f32()));
+                return;
+            }
+            Event::UserEvent(Action::Scanned(p)) => {
+                scanned = true;
+                let _ = view.evaluate_script(&format!("scanDone({})", p.len()));
+                if p.is_empty() {
+                    return;
+                }
+                added = p;
+            }
+            Event::UserEvent(Action::Add(p)) => added = p,
+            Event::UserEvent(Action::Message(s)) => match s.as_str() {
+                "ready" if check_window => {
+                    assert!(!window.is_decorated());
+                    view.evaluate_script(
+                        r#"
+ const clickControl=id=>{
+   const b=document.getElementById(id);
+   const rect=b.getBoundingClientRect();
+   if(!rect.width||rect.right>innerWidth||!b.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2)))throw Error(id+" inaccessible");
+   b.click();
+ };
+ setTimeout(()=>clickControl("maximize"),250);
+ setTimeout(()=>{if(!$("maximize").title.includes("Restore"))throw Error("Restore icon missing");clickControl("maximize")},700);
+ setTimeout(()=>clickControl("minimize"),1100);
+ setTimeout(()=>clickControl("closeWindow"),1600);
+ "#,
+                    )
+                    .unwrap();
+                    return;
+                }
+                _ if s.starts_with("caption:") => {
+                    let caption = &s[8..];
+                    let title = if caption.is_empty() { "Rusty Music".to_owned() } else { format!("{caption} | Rusty Music") };
+                    window.set_title(&title);
+                    if smoke {
+                        println!("Window caption: {title}");
+                    }
+                    return;
+                }
+                "window:close" => {
+                    if check_window {
+                        println!("test:close received");
+                    }
+                    *flow = ControlFlow::Exit;
+                    return;
+                }
+                "window:minimize" => {
+                    window.set_minimized(true);
+                    if check_window {
+                        assert!(window.is_minimized());
+                        println!("test:minimized");
+                        window.set_minimized(false);
+                    }
+                    return;
+                }
+                "window:maximize" => {
+                    let maximize = !window.is_maximized();
+                    window.set_maximized(maximize);
+                    if check_window {
+                        assert_eq!(window.is_maximized(), maximize);
+                        println!("test:maximized {maximize}");
+                    }
+                    return;
+                }
+                "window:drag" => {
+                    let _ = window.drag_window();
+                    return;
+                }
+                _ if s.starts_with("resize:") => {
+                    use tao::window::ResizeDirection::*;
+                    let direction = match &s[7..] {
+                        "n" => North,
+                        "ne" => NorthEast,
+                        "nw" => NorthWest,
+                        "s" => South,
+                        "se" => SouthEast,
+                        "sw" => SouthWest,
+                        "e" => East,
+                        "w" => West,
+                        _ => return,
+                    };
+                    if !window.is_maximized() {
+                        let _ = window.drag_resize_window(direction);
+                    }
+                    return;
+                }
+                _ if s.starts_with("rename:") => {
+                    let Some((id, name)) = s[7..].split_once(':').and_then(|(i, n)| Some((i.parse::<usize>().ok()?, n))) else { return };
+                    let Some(old) = files.lock().unwrap().get(id).cloned() else { return };
+                    let renamed = song::rename(&old, name);
+                    match renamed {
+                        Ok(new) => {
+                            online::follow(&covers.0, &old, &new);
+                            // The number of a song stays, so it can go on playing.
+                            files.lock().unwrap()[id] = new.clone();
+                            paths.iter_mut().filter(|p| **p == old).for_each(|p| *p = new.clone());
+                            changed = true;
+                        }
+                        Err(e) => {
+                            let why = match e.kind() {
+                                io::ErrorKind::AlreadyExists => "A file with that name is already there",
+                                io::ErrorKind::NotFound => "The file is missing",
+                                _ => "Windows could not rename the file",
+                            };
+                            let _ = view.evaluate_script(&format!("renamed=null;notice({})", json!(why)));
+                            return;
+                        }
+                    }
+                }
+                _ if s.starts_with("song:") => {
+                    let Some((what, id)) = s[5..].split_once(':').and_then(|(w, i)| Some((w, i.parse::<usize>().ok()?))) else { return };
+                    let Some(path) = files.lock().unwrap().get(id).cloned() else { return };
+                    let at = paths.iter().position(|p| *p == path);
+                    let own = window.hwnd();
+                    let (title, artist) = remote::names(&path);
+                    let name = if artist.is_empty() { title } else { format!("{artist} - {title}") };
+                    let done = |r: windows::core::Result<()>, good: &'static str, bad: &'static str| if r.is_ok() { good } else { bad };
+                    let say = match what {
+                        "first" | "last" => {
+                            let Some(at) = at else { return };
+                            let p = paths.remove(at);
+                            paths.insert(if what == "first" { 0 } else { paths.len() }, p);
+                            changed = true;
+                            ""
+                        }
+                        "recycle" if song::recycle(own, &path) => {
+                            at.map(|at| paths.remove(at));
+                            changed = true;
+                            ""
+                        }
+                        "recycle" => "The file was not removed",
+                        "reveal" => done(song::reveal(&path), "", "The file is missing"),
+                        "open" => done(song::open_with(&path), "", "Windows could not open the file"),
+                        "web" => done(song::find_online(&path), "", "There is no browser to open"),
+                        "copyfile" => done(song::copy_file(own, &path), "File copied", "The clipboard is busy"),
+                        "copypath" => done(song::copy_text(own, &path.to_string_lossy()), "Path copied", "The clipboard is busy"),
+                        "copyname" => done(song::copy_text(own, &name), "Name copied", "The clipboard is busy"),
+                        "wrong" => {
+                            let gone = online::reject(&covers.0, &path);
+                            let _ = scanner.send_event(Action::Cover(path));
+                            if gone.is_ok() {
+                                "Cover removed"
+                            } else {
+                                "Could not remove the cover"
+                            }
+                        }
+                        "details" => {
+                            let _ = view.evaluate_script(&format!("showDetails({id},{})", song::details(&path)));
+                            ""
+                        }
+                        "cover" => {
+                            let art = art(&covers, path.clone());
+                            let ending = &art.mime[6..].replace("jpeg", "jpg");
+                            match rfd::FileDialog::new().set_parent(&window).add_filter("Picture", &[ending]).set_file_name(format!("{name}.{ending}")).save_file() {
+                                Some(to) if fs::write(&to, &*art.bytes).is_ok() => "Cover saved",
+                                Some(_) => "Could not save the cover",
+                                None => "",
+                            }
+                        }
+                        _ => return,
+                    };
+                    if !say.is_empty() {
+                        let _ = view.evaluate_script(&format!("notice({})", json!(say)));
+                    }
+                    if !changed {
+                        return;
+                    }
+                }
+                _ if s.starts_with("listen:") || s.starts_with("again:") => {
+                    let (what, id) = s.split_once(':').unwrap();
+                    let path = id.parse::<usize>().ok().and_then(|id| files.lock().unwrap().get(id).cloned());
+                    let Some(path) = path.filter(|_| !smoke) else { return };
+                    if what == "again" {
+                        let _ = finder.send(online::Ask::Again(path));
+                    } else if let Some(key) = covers.0.parent().and_then(listen::key) {
+                        let tell = scanner.clone();
+                        std::thread::spawn(move || {
+                            let what = listen::who(&key, &path).map_err(|e| {
+                                let e = e.to_string();
+                                if e.starts_with("AcoustID") { e } else { "AcoustID could not be reached".into() }
+                            });
+                            let _ = tell.send_event(Action::Heard(path, what));
+                        });
+                    }
+                    return;
+                }
+                _ if s.starts_with("find:") => {
+                    // One song at once, or a list of them for later.
+                    let map = files.lock().unwrap();
+                    let ask = match serde_json::from_str(&s[5..]) {
+                        Ok(Value::Number(n)) => n.as_u64().and_then(|n| map.get(n as usize).cloned()).map(online::Ask::Now),
+                        Ok(Value::Array(l)) => Some(online::Ask::All(l.iter().filter_map(|n| map.get(n.as_u64()? as usize).cloned()).collect())),
+                        _ => None,
+                    };
+                    if let Some(ask) = ask.filter(|_| !smoke) {
+                        let _ = finder.send(ask);
+                    }
+                    return;
+                }
+                _ if s.starts_with("heard:") => {
+                    if let Some(path) = s[6..].parse::<usize>().ok().and_then(|id| files.lock().unwrap().get(id).cloned()).filter(|_| !smoke) {
+                        plays.heard(&remote::id(&path), suggest::now());
+                        let _ = plays.save(&counted);
+                    }
+                    return;
+                }
+                _ if s.starts_with("lyrics:") => {
+                    let mut parts = s[7..].splitn(2, ':');
+                    let song = parts.next().and_then(|n| n.parse::<usize>().ok()).and_then(|id| files.lock().unwrap().get(id).cloned());
+                    let long = parts.next().and_then(|d| d.parse::<f64>().ok());
+                    if let (false, Some(song), Some(long)) = (smoke, song, long) {
+                        let (sheets, singer) = (sheets.clone(), singer.clone());
+                        std::thread::spawn(move || match lyrics::bring(&sheets, &song, long) {
+                            Ok(words) => drop(singer.send_event(Action::Words(song, words))),
+                            Err(e) => eprintln!("Cannot look for the lyrics {e}"),
+                        });
+                    }
+                    return;
+                }
+                "suggest:off" => {
+                    plays = suggest::Plays::default();
+                    let _ = fs::remove_file(&counted);
+                    return;
+                }
+                _ if s.starts_with("suggest:") => {
+                    let map = files.lock().unwrap();
+                    let Some(path) = s[8..].parse::<usize>().ok().and_then(|id| map.get(id)) else { return };
+                    let Some(on) = paths.iter().position(|p| p == path) else { return };
+                    let queue: Vec<_> = paths.iter().map(|p| (remote::id(p), remote::names(p).1)).collect();
+                    let songs: Vec<_> = plays.choose(&queue, on, suggest::now()).into_iter().filter_map(|(i, why)| Some((map.iter().position(|f| *f == paths[i])?, why))).collect();
+                    let _ = view.evaluate_script(&format!("suggested({},{})", &s[8..], json!(songs)));
+                    return;
+                }
+                _ if s.starts_with("place:") => {
+                    if let Some((id, at)) = s[6..].split_once(':').and_then(|(i, t)| Some((i.parse::<usize>().ok()?, t.parse::<f64>().ok()?))) {
+                        if let Some(path) = files.lock().unwrap().get(id).cloned() {
+                            let _ = fs::write(&place, serde_json::to_vec(&Place { path, at }).unwrap());
+                        }
+                    }
+                    return;
+                }
+                _ if s.starts_with("session:") => {
+                    if let (Some(session), Ok(state)) = (&mut session, serde_json::from_str(&s[8..])) {
+                        if let Err(e) = session.update(state, |id| files.lock().unwrap().get(id).cloned().map(|p| art(&covers, p))) {
+                            eprintln!("Session error {e}");
+                        } else if smoke {
+                            session.verify().unwrap();
+                        }
+                    }
+                    return;
+                }
+                "ready" => {
+                    // A new page knows nothing yet.
+                    seen = true;
+                    added = pending.take().unwrap_or_default();
+                    if covers.0.parent().and_then(listen::key).is_some() {
+                        let _ = view.evaluate_script("canListen=true");
+                    }
+                    let last = fs::read(&place).ok().and_then(|b| serde_json::from_slice::<Place>(&b).ok());
+                    if let Some((id, at)) = last.and_then(|p| Some((files.lock().unwrap().iter().position(|f| *f == p.path)?, p.at))) {
+                        let _ = view.evaluate_script(&format!("lastPlace={{id:{id},at:{at}}}"));
+                    }
+                }
+                "search" | "search:stop" => {
+                    if let Some(old) = hunt.take() {
+                        old.stop();
+                    }
+                    if s == "search" && !smoke {
+                        let (new, tell) = (Arc::new(search::Search::default()), scanner.clone());
+                        hunt = Some(new.clone());
+                        std::thread::spawn(move || {
+                            let (at, watched, news) = (Instant::now(), new.clone(), tell.clone());
+                            // It says how far it is until it has ended.
+                            std::thread::spawn(move || {
+                                while let Some((folders, songs)) = watched.wait(Duration::from_millis(80)) {
+                                    let _ = news.send_event(Action::Searching(folders, songs));
+                                }
+                            });
+                            let songs = new.run(search::drives());
+                            let _ = tell.send_event(Action::Searched(new, songs, at.elapsed()));
+                        });
+                    }
+                    return;
+                }
+                _ if s.starts_with("take:") => {
+                    let which: Vec<usize> = serde_json::from_str(&s[5..]).unwrap_or_default();
+                    added = std::mem::take(&mut treasure).into_iter().enumerate().filter(|(i, _)| which.contains(i)).flat_map(|(_, g)| g.1).collect();
+                    scanned = true;
+                    if added.is_empty() {
+                        return;
+                    }
+                }
+                "folder" => {
+                    if let Some(dir) = rfd::FileDialog::new().set_parent(&window).pick_folder() {
+                        let sender = scanner.clone();
+                        let _ = view.evaluate_script("scanStart()");
+                        std::thread::spawn(move || {
+                            let _ = sender.send_event(Action::Scanned(scan_folder(dir)));
+                        });
+                    }
+                    return;
+                }
+                "open" => {
+                    let ext: Vec<_> = TYPES.iter().map(|v| v.0).collect();
+                    let Some(p) = rfd::FileDialog::new().set_parent(&window).add_filter("Media", &ext).pick_files() else { return };
+                    added = p
+                }
+                "clear" => {
+                    paths.clear();
+                    changed = true
+                }
+                _ if smoke && s.starts_with("test:") => {
+                    println!("{s}");
+                    *flow = ControlFlow::Exit;
+                    return;
+                }
+                _ => {
+                    let Some(i) = s.strip_prefix("remove:").and_then(|n| n.parse::<usize>().ok()).filter(|i| *i < paths.len()) else { return };
+                    paths.remove(i);
+                    changed = true
+                }
+            },
+            _ => return,
+        }
+        let importing = !added.is_empty();
+        let mut selected = None;
+        let mut map = files.lock().unwrap();
+        use std::collections::{HashMap, HashSet};
+        let mut active: HashSet<_> = paths.iter().cloned().collect();
+        let mut ids: HashMap<_, _> = map.iter().cloned().enumerate().map(|(i, p)| (p, i)).collect();
+        for p in added {
+            let Ok(p) = std::path::absolute(p) else { continue };
+            if kind(&p).is_none() || (!scanned && !p.is_file()) {
+                continue;
+            }
+            if active.insert(p.clone()) {
+                paths.push(p.clone());
+                changed = true;
+            }
+            let id = *ids.entry(p.clone()).or_insert_with(|| {
+                map.push(p);
+                map.len() - 1
+            });
+            selected.get_or_insert(id);
+        }
+        let items: Vec<_> = paths
+            .iter()
+            .map(|p| {
+                let (ext, mime) = kind(p).unwrap();
+                let (title, artist) = remote::names(p);
+                json!({"id":ids[p],"title":title,"artist":artist,"name":p.file_stem().unwrap_or_default().to_string_lossy(),"ext":ext,"video":mime.starts_with("video"),"found":online::has(&covers.0, p)})
+            })
+            .collect();
+        drop(map);
+        let error = if importing && selected.is_none() {
+            "No supported files found"
+        } else if changed && fs::write(&saved, serde_json::to_vec(&paths).unwrap()).is_err() {
+            "Could not save queue"
+        } else {
+            ""
+        };
+        let _ = view.evaluate_script(&format!("receive({},{},{:?})", json!(items), json!(selected), error));
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn byte_ranges() {
+        assert_eq!(bounds("bytes=2-5", 10), Some((2, 5)));
+        assert_eq!(bounds("bytes=-3", 10), Some((7, 9)));
+        assert_eq!(bounds("bytes=7-", 10), Some((7, 9)));
+        assert_eq!(bounds("bytes=10-", 10), None);
+        assert_eq!(bounds("bytes=0-", 1 << 30), Some((0, 2097151)));
+    }
+    #[test]
+    fn folder_import() {
+        let root = std::env::temp_dir().join(format!("rusty-scan-{}", std::process::id()));
+        let album = root.join("album");
+        std::fs::create_dir_all(&album).unwrap();
+        let first = root.join("01.wav");
+        let second = album.join("02.MP3");
+        let skip = album.join("readme.txt");
+        for path in [&first, &second, &skip] {
+            std::fs::write(path, []).unwrap();
+        }
+        assert_eq!(scan_folder(root.clone()), vec![first.clone(), second.clone()]);
+        for path in [first, second, skip] {
+            std::fs::remove_file(path).unwrap();
+        }
+        std::fs::remove_dir(album).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+    #[test]
+    fn extensions() {
+        assert!(kind(Path::new("a.Mp3")).is_some());
+        assert!(kind(Path::new("a.mp3.exe")).is_none());
+    }
+}
