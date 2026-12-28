@@ -1899,3 +1899,90 @@ body.light[data-glass="solid"] #picker {
     display: none;
   }
 }
+
+/* A question, like those of a phone. */
+#alert {
+  width: 286px;
+  padding: 0;
+  overflow: hidden;
+  color: var(--text);
+  text-align: center;
+  background: #2c2c30e0;
+  border: 1px solid #ffffff21;
+  border-radius: 22px;
+  box-shadow: 0 18px 60px #0008;
+  backdrop-filter: blur(36px) saturate(170%);
+  outline: none;
+}
+body.light #alert {
+  background: #fbfbfde6;
+  border-color: #0000001a;
+}
+body[data-glass="solid"] #alert {
+  background: #2c2c30;
+}
+body.light[data-glass="solid"] #alert {
+  background: #fbfbfd;
+}
+#alert::backdrop {
+  background: #0006;
+  border-radius: 28px;
+}
+.maximized #alert::backdrop {
+  border-radius: 0;
+}
+#alert h2 {
+  padding: 20px 20px 0;
+  font-size: 17px;
+}
+#alert p {
+  margin: 5px 20px 19px;
+  color: var(--dim);
+  font-size: 13.5px;
+  line-height: 1.4;
+}
+#alert form {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border-top: 1px solid var(--line);
+}
+#alert button {
+  height: 46px;
+  color: var(--accent);
+  border-radius: 0;
+  font-size: 16px;
+}
+#alert button + button {
+  color: #ff453a;
+  border-left: 1px solid var(--line);
+  font-weight: 600;
+}
+body.light #alert button + button {
+  color: #d70015;
+}
+#alert button:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--text) 9%, transparent);
+  outline: none;
+}
+#alert,
+#alert::backdrop {
+  opacity: 0;
+  transition:
+    opacity 0.2s,
+    scale 0.3s var(--ease),
+    display 0.3s allow-discrete,
+    overlay 0.3s allow-discrete;
+}
+#alert[open],
+#alert[open]::backdrop {
+  opacity: 1;
+}
+@starting-style {
+  #alert[open] {
+    opacity: 0;
+    scale: 1.14;
+  }
+  #alert[open]::backdrop {
+    opacity: 0;
+  }
+}

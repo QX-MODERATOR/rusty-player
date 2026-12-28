@@ -431,9 +431,21 @@ function step(direction, ended = false) {
   select(tracks[(i + tracks.length) % tracks.length], true);
 }
 $("start").onclick = $("add").onclick = () => send("open");
-$("clear").onclick = () => {
-  if (confirm("Remove all tracks from the queue? Your files will stay on disk.")) send("clear");
-};
+// A question that has to be answered first, for what cannot be undone.
+function sure(title, text, yes, then) {
+  const box = $("alert");
+  if (box.open) return;
+  $("alertTitle").textContent = title;
+  $("alertText").textContent = text;
+  $("alertYes").textContent = yes;
+  box.returnValue = "";
+  box.onclose = () => box.returnValue === "yes" && then();
+  box.showModal();
+  // Enter alone must not remove anything.
+  $("alertNo").focus({ focusVisible: false });
+}
+$("clear").onclick = () =>
+  sure("Clear the queue?", tracks.length === 1 ? "The song leaves the queue. Its file stays on this PC." : "All " + tracks.length + " songs leave the queue. Your files stay on this PC.", "Clear", () => send("clear"));
 $("search").oninput = render;
 $("play").onclick = () => (!current ? send("open") : media.paused ? start() : media.pause());
 media.onclick = () => {

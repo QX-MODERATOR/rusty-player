@@ -446,6 +446,7 @@ media.addEventListener("timeupdate", () => {
 });
 
 window.onkeydown = (e) => {
+  if ($("alert").open) return;
   if (e.altKey || e.metaKey || document.querySelector(":popover-open")) return;
   const key = e.key.toLowerCase();
   if (e.ctrlKey) {
