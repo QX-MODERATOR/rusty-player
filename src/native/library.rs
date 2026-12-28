@@ -304,14 +304,12 @@ impl Player {
             self.fresh = true;
         }
     }
-    pub(super) fn searched(&mut self, which: &Arc<Search>, mut songs: Vec<PathBuf>, time: Duration) {
+    pub(super) fn searched(&mut self, which: &Arc<Search>, songs: Vec<PathBuf>, time: Duration) {
         // An older search has nothing to say any more.
         if !self.library.hunt.as_ref().is_some_and(|h| Arc::ptr_eq(h, which)) {
             return;
         }
         self.library.hunt = None;
-        // It cannot play these yet.
-        songs.retain(|s| s.extension().is_none_or(|e| !e.eq_ignore_ascii_case("opus")));
         let (all, known): (usize, Vec<PathBuf>) = (songs.len(), self.files.iter().map(|t| t.path.clone()).collect());
         let place = |(dir, songs): (PathBuf, Vec<PathBuf>)| Found {
             name: dir.file_name().map_or(dir.to_string_lossy(), |n| n.to_string_lossy()).into_owned(),

@@ -50,7 +50,7 @@ fn code(song: &Path) -> Tried<(String, u64)> {
     let mut file = symphonia::default::get_probe().format(&Hint::new(), source, &FormatOptions::default(), &MetadataOptions::default())?.format;
     // The one with sound, if there is a picture as well.
     let track = file.tracks().iter().find(|t| t.codec_params.sample_rate.is_some()).ok_or("no sound")?.clone();
-    let mut decoder = symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default())?;
+    let mut decoder = crate::opus::CODECS.make(&track.codec_params, &DecoderOptions::default())?;
     let config = Configuration::preset_test2();
     let mut print = Fingerprinter::new(&config);
     let (mut heard, mut rate) = (0u64, 0u64);
@@ -86,8 +86,8 @@ fn code(song: &Path) -> Tried<(String, u64)> {
     if print.fingerprint().is_empty() {
         return Err("too short".into());
     }
-    let whole = total.filter(|_| track.codec_params.sample_rate == Some(rate as u32)).unwrap_or(heard).max(heard);
-    Ok((URL_SAFE_NO_PAD.encode(FingerprintCompressor::from(&config).compress(print.fingerprint())), whole / rate))
+    let whole = total.zip(track.codec_params.time_base).map_or(0, |(n, t)| t.calc_time(n).seconds);
+    Ok((URL_SAFE_NO_PAD.encode(FingerprintCompressor::from(&config).compress(print.fingerprint())), whole.max(heard / rate)))
 }
 
 #[cfg(test)]

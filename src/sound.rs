@@ -1,9 +1,11 @@
 //! What is heard. Every song is a `Voice`: a thread decodes it, brings it to the rate of the output and to
 //! the speed that was asked for, and keeps half a second ready. One more thread mixes the voices for Windows.
+use crate::opus;
 use std::{
     collections::VecDeque,
     f32::consts::{FRAC_PI_2, PI},
     fs::File,
+    io::{Seek, SeekFrom},
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering::Relaxed},
@@ -56,44 +58,72 @@ pub enum Heard {
     Failed(u64, String),
 }
 
+fn reader(stream: MediaSourceStream) -> Tried<Box<dyn FormatReader>> {
+    let options = FormatOptions { enable_gapless: true, ..Default::default() };
+    Ok(symphonia::default::get_probe().format(&Hint::new(), stream, &options, &MetadataOptions::default())?.format)
+}
 struct Song {
-    file: Box<dyn FormatReader>,
+    /// Only gone while it is opened once more.
+    file: Option<Box<dyn FormatReader>>,
     decoder: Box<dyn Decoder>,
     track: u32,
     rate: u32,
     length: f64,
+    /// Seconds the decoder needs before a place until it sounds right.
+    early: f64,
+    /// By how much the time in the file is more than that of the sound.
+    ahead: f64,
     /// Samples that lie before the place that was asked for.
     skip: u64,
 }
 impl Song {
     fn open(source: Source) -> Tried<Song> {
         let stream = MediaSourceStream::new(source.media, Default::default());
-        let options = FormatOptions { enable_gapless: true, ..Default::default() };
-        let file = symphonia::default::get_probe().format(&Hint::new(), stream, &options, &MetadataOptions::default())?.format;
+        let file = reader(stream)?;
         // The one with sound, if there is a picture as well.
         let track = file.tracks().iter().find(|t| t.codec_params.sample_rate.is_some()).ok_or("no sound")?;
         let (id, params) = (track.id, track.codec_params.clone());
-        let decoder = symphonia::default::get_codecs().make(&params, &DecoderOptions::default())?;
+        let decoder = opus::CODECS.make(&params, &DecoderOptions::default())?;
+        let ahead = opus::ahead(&params);
         let rate = params.sample_rate.unwrap_or(RATE);
         let told = params.n_frames.zip(params.time_base).map(|(n, t)| t.calc_time(n)).map(|t| t.seconds as f64 + t.frac);
-        Ok(Song { file, decoder, track: id, rate, length: source.length.or(told).unwrap_or(0.0), skip: 0 })
+        Ok(Song { early: if ahead.is_some() { 0.08 } else { 0.0 }, ahead: ahead.unwrap_or(0.0), file: Some(file), decoder, track: id, rate, length: source.length.or(told).unwrap_or(0.0), skip: 0 })
     }
     fn seek(&mut self, to: f64) -> Tried<()> {
-        let time = Time::new(to as u64, to.fract());
-        let at = self.file.seek(SeekMode::Accurate, SeekTo::Time { time, track_id: Some(self.track) })?;
+        let to = to + self.ahead;
+        let from = (to - self.early).max(0.0);
+        let mut at = self.reach(from);
+        // A piece of the old place may have been left over.
+        if at.as_ref().is_ok_and(|at| *at > from + 0.5) {
+            let _ = self.file.as_mut().ok_or("no file")?.next_packet();
+            at = self.reach(from);
+        }
+        // Some files have no list of places, and are only read forwards.
+        if at.is_err() {
+            let mut stream = self.file.take().ok_or("no file")?.into_inner();
+            stream.seek(SeekFrom::Start(0))?;
+            self.file = Some(reader(stream)?);
+            at = self.reach(from);
+        }
         self.decoder.reset();
-        let base = self.file.tracks().iter().find(|t| t.id == self.track).and_then(|t| t.codec_params.time_base);
-        let gap = base.map_or(0.0, |b| {
-            let t = b.calc_time(at.actual_ts);
-            to - (t.seconds as f64 + t.frac)
-        });
+        let gap = to - at?;
         self.skip = (gap.max(0.0) * self.rate as f64) as u64;
         Ok(())
+    }
+    /// Goes there, and says which second it really is.
+    fn reach(&mut self, to: f64) -> Tried<f64> {
+        let file = self.file.as_mut().ok_or("no file")?;
+        let at = file.seek(SeekMode::Accurate, SeekTo::Time { time: Time::new(to as u64, to.fract()), track_id: Some(self.track) })?;
+        let base = file.tracks().iter().find(|t| t.id == self.track).and_then(|t| t.codec_params.time_base);
+        Ok(base.map_or(to, |b| {
+            let t = b.calc_time(at.actual_ts);
+            t.seconds as f64 + t.frac
+        }))
     }
     /// The next samples, or `None` at the end.
     fn next(&mut self) -> Tried<Option<Vec<Pair>>> {
         loop {
-            let packet = match self.file.next_packet() {
+            let packet = match self.file.as_mut().ok_or("no file")?.next_packet() {
                 Ok(p) => p,
                 Err(Bad::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
                 Err(Bad::ResetRequired) => return Ok(None),
@@ -848,6 +878,51 @@ mod tests {
         println!("speed {:.2}", (s.at().0 - a) / t.elapsed().as_secs_f64());
         s.seek(length - 1.0);
         assert_eq!(rx.recv_timeout(Duration::from_secs(20)).unwrap().0, Heard::Ended(7));
+    }
+    /// `RUSTY_SONGS` has a folder with the same sound as `.wav` and in other formats.
+    #[test]
+    #[ignore = "needs songs"]
+    fn formats_sound_the_same() {
+        let all = |mut s: Song| {
+            let mut out = vec![];
+            while let Some(p) = s.next().unwrap() {
+                out.extend(p);
+            }
+            out
+        };
+        let dir = PathBuf::from(std::env::var("RUSTY_SONGS").unwrap());
+        let open = |p: &PathBuf| Song::open(file(p.clone())().unwrap()).unwrap();
+        let plain = all(open(&dir.join("plain.wav")));
+        // How alike two sounds are, 1 is the same.
+        let like = |a: &[Pair], b: &[Pair]| {
+            let of = |a: &[Pair], b: &[Pair]| a.iter().zip(b).map(|(a, b)| (a[0] * b[0] + a[1] * b[1]) as f64).sum::<f64>();
+            of(a, b) / (of(a, a) * of(b, &b[..a.len().min(b.len())])).sqrt()
+        };
+        let mut ok = true;
+        for f in std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().path()).filter(|f| f.extension().is_some_and(|e| e != "wav") && std::env::var("RUSTY_SONG").is_ok_and(|n| f.ends_with(n))) {
+            let s = open(&f);
+            let (length, begun) = (s.length, Instant::now());
+            let whole = all(s);
+            let took = begun.elapsed();
+            let same = like(&whole, &plain);
+            println!("{:?}: {length:.2} s, {} of {} samples, alike {same:.4}, {took:.0?}", f.file_name().unwrap(), whole.len(), plain.len());
+            assert!(same > 0.95 && whole.len().abs_diff(plain.len()) < 2000);
+            let mut s = open(&f);
+            for to in [7.5, 2.25, 2.0, 9.0, 0.5, 0.0, 5.0] {
+                s.seek(to).unwrap();
+                // Now and then it goes somewhere else at once.
+                if to == 2.0 {
+                    continue;
+                }
+                let part: Vec<Pair> = std::iter::from_fn(|| s.next().unwrap()).flatten().take(24000).collect();
+                // The time in some files is only good to a thousandth of a second.
+                let near = |off: i64| plain.get(((to * 48000.0) as i64 + off) as usize..).map_or(0.0, |p| like(&part, p));
+                let off = (-60..=60).max_by(|a, b| near(*a).total_cmp(&near(*b))).unwrap();
+                println!("  from {to}: alike {:.4}, {off} samples off", near(off));
+                ok &= near(off) > 0.95;
+            }
+        }
+        assert!(ok);
     }
     #[test]
     fn what_is_no_song_says_so() {

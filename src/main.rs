@@ -10,6 +10,7 @@ mod lyrics;
 mod name;
 mod native;
 mod online;
+mod opus;
 mod pin;
 mod remote;
 mod scribe;

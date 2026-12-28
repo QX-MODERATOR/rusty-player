@@ -60,6 +60,9 @@ const HISTORY: usize = 240;
 const BANDS: usize = 64;
 const BLEND: f64 = 5.0;
 const ROW: f32 = 48.0;
+/// How high the songs that could come next are.
+const IDEAS: f32 = 132.0;
+const APPEAR: Duration = Duration::from_millis(260);
 const SPEEDS: [f64; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 
 struct Track {
@@ -102,6 +105,8 @@ enum Spot {
     Maximize,
     Close,
     Row(usize),
+    /// One of the songs that could come next.
+    Idea(usize),
     Remove(usize),
     List,
     Search,
@@ -330,6 +335,9 @@ struct Player {
     listened: Listened,
     /// For which song and queue it was thought about what could come next.
     thought: Option<(Option<PathBuf>, usize)>,
+    /// What it came to, with the reasons, and since when they are shown.
+    ideas: Vec<(PathBuf, String)>,
+    ideas_at: Instant,
     news: News,
     library: Library,
     /// Whether there is a Chrome with a history.
@@ -440,9 +448,18 @@ impl Player {
         self.draw_record();
         self.dirty = true;
     }
+    /// Where the songs are in the queue.
+    fn list_in(&self, a: Rect) -> Rect {
+        let ideas = if self.has_ideas() { IDEAS } else { 0.0 };
+        rect(a.x + 10.0, a.y + 94.0, a.w - 20.0, (a.h - 94.0 - 42.0 - ideas).max(0.0))
+    }
+    /// A low window keeps its room for the queue.
+    fn has_ideas(&self) -> bool {
+        !self.ideas.is_empty() && self.size().1 >= 510.0
+    }
     fn reveal(&mut self, at: usize) {
         let Some(l) = self.places().list else { return };
-        let (high, top) = (list_in(l).h, at as f32 * ROW);
+        let (high, top) = (self.list_in(l).h, at as f32 * ROW);
         self.scroll = self.scroll.clamp((top + ROW - high).max(0.0), top);
     }
     fn play(&mut self, on: bool) {
@@ -660,7 +677,7 @@ impl Player {
         // The pictures of the rows that can be seen.
         let mut thumbs = HashMap::new();
         if let Some(a) = l.list {
-            let box_ = list_in(a);
+            let box_ = self.list_in(a);
             self.scroll = self.scroll.min((shown.len() as f32 * ROW - box_.h).max(0.0)).max(0.0);
             let first = (self.scroll / ROW) as usize;
             for i in shown.iter().skip(first).take((box_.h / ROW) as usize + 2) {
@@ -670,6 +687,8 @@ impl Player {
                 }
             }
         }
+        let ideas: Vec<_> = if l.list.is_some() && self.has_ideas() { self.ideas.iter().map(|i| i.0.clone()).collect() } else { vec![] };
+        let ideas: Vec<_> = ideas.iter().map(|p| self.picture(p, 72)).collect();
         let web = self.track().is_some_and(|t| web::of(&t.path).is_some());
         let stage = self.track().filter(|_| web).map(|t| t.path.clone()).and_then(|t| self.picture(&t, 480));
         let (time, length) = self.sound.at();
@@ -777,6 +796,7 @@ impl Player {
             if let Some(a) = l.list {
                 pane(g, a);
                 me.draw_list(g, a, &shown, &thumbs, &mut spots);
+                me.draw_ideas(g, a, &ideas, &mut spots);
             }
         });
         if let Err(e) = done {
@@ -786,6 +806,8 @@ impl Player {
             }
             self.dirty = true;
         }
+        // They are still coming.
+        self.dirty |= !ideas.is_empty() && self.ideas_at.elapsed() < APPEAR;
         self.spots = spots;
         let there = self.now.is_some() && !covered;
         let _ = self.wave.visual.SetIsVisible(there && !web && !self.lyrics_on());
@@ -859,7 +881,7 @@ impl Player {
             end = b.x - 12.0;
         }
         g.text(&t.format(), rect(end - 90.0, line.y, 90.0, line.h), style(12.0, MONO, p.dim).right());
-        let size = (l.song.w * 0.048).clamp(21.0, 32.0);
+        let size = if l.record.h < 70.0 { 18.0 } else { (l.song.w * 0.048).clamp(21.0, 32.0) };
         g.text(&t.title, rect(info.x, line.bottom() + 3.0, info.w, size * 1.35), style(size, 600, p.text));
         g.text(&t.artist, rect(info.x, line.bottom() + 5.0 + size * 1.35, info.w, 20.0), style(14.0, 400, p.dim));
         // The waveform, the cover or the words; the moving parts have layers of their own.
@@ -1046,7 +1068,7 @@ impl Player {
             g.text(&format!("{}{}", self.find, if self.typing { "▏" } else { "" }), words, style(14.0, 400, p.text));
         }
         spots.push((s, Spot::Search));
-        let list = list_in(a);
+        let list = self.list_in(a);
         spots.push((list, Spot::List));
         if shown.is_empty() {
             let text = if self.files.is_empty() { "Songs you add come here" } else { "No songs match" };
@@ -1107,6 +1129,37 @@ impl Player {
             }
             g.text("Clear queue", c, style(13.0, 400, p.dim).middle());
             spots.push((c, Spot::Clear));
+        }
+    }
+    /// Three songs that could come next, beneath the queue.
+    fn draw_ideas(&self, g: &mut Painter, a: Rect, pictures: &[Option<Rc<Bitmap>>], spots: &mut Vec<(Rect, Spot)>) {
+        if pictures.is_empty() {
+            return;
+        }
+        let p = self.palette;
+        let part = if self.prefs.on("calm", false) { 1.0 } else { (self.ideas_at.elapsed().as_secs_f32() / APPEAR.as_secs_f32()).min(1.0) };
+        let come = 1.0 - (1.0 - part).powi(3);
+        let faint = |c: Color| c.alpha(c.a * come);
+        let all = rect(a.x + 10.0, a.bottom() - 42.0 - IDEAS, a.w - 20.0, IDEAS);
+        g.fill(rect(all.x, all.y, all.w, 1.0), 0.0, p.line);
+        let y = all.y + 8.0 * (1.0 - come);
+        g.text("Could come next", rect(all.x + 4.0, y + 8.0, all.w - 8.0, 18.0), style(12.0, 600, faint(p.dim)));
+        let wide = (all.w - 8.0) / 3.0;
+        for (i, ((path, why), picture)) in self.ideas.iter().zip(pictures).enumerate() {
+            let b = rect(all.x + i as f32 * (wide + 4.0), y + 30.0, wide, 99.0);
+            if self.over == Some(Spot::Idea(i)) {
+                g.fill(b, 12.0, p.track);
+            }
+            let pic = rect(b.cx() - 24.0, b.y + 7.0, 48.0, 48.0);
+            g.fill(pic, 10.0, faint(p.track));
+            if let Some(b) = picture {
+                g.image(b, pic, 10.0, come);
+            }
+            let words = b.inset(4.0, 0.0);
+            let title = self.files.iter().find(|t| t.path == *path).map_or("", |t| &t.title);
+            g.text(title, rect(words.x, pic.bottom() + 5.0, words.w, 17.0), style(12.0, 600, faint(p.text)).middle());
+            g.text(why, rect(words.x, pic.bottom() + 22.0, words.w, 15.0), style(11.0, 400, faint(p.dim)).middle());
+            spots.push((b, Spot::Idea(i)));
         }
     }
 
@@ -1346,6 +1399,11 @@ impl Player {
             Spot::Row(i) if self.now == Some(i) => self.play(!self.playing),
             Spot::Row(i) => self.select(i, true, None),
             Spot::Remove(i) => self.remove(i),
+            Spot::Idea(i) => {
+                if let Some(i) = self.ideas.get(i).and_then(|s| self.files.iter().position(|t| t.path == s.0)) {
+                    self.select(i, true, None);
+                }
+            }
             Spot::Clear => self.open(What::Clear),
             Spot::Lyrics => {
                 self.singing = !self.singing;
@@ -1636,9 +1694,6 @@ fn alone(path: &Path) -> bool {
     words.iter().any(|w| matches!(*w, "quran" | "koran" | "surah" | "surat" | "sura" | "recitation"))
         || ["qur'an", "qur’an", "قرآن", "القران", "سورة", "تلاوة", "أذان", "اذان", "دعاء", "رقية"].iter().any(|w| name.contains(w))
 }
-fn list_in(a: Rect) -> Rect {
-    rect(a.x + 10.0, a.y + 94.0, a.w - 20.0, (a.h - 94.0 - 42.0).max(0.0))
-}
 fn at(x: f32, y: f32, scale: f32) -> Vector3 {
     Vector3 { X: (x * scale).round(), Y: (y * scale).round(), Z: 0.0 }
 }
@@ -1830,6 +1885,8 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>) -> Result<(), Box<dyn std::err
         plays: suggest::Plays::load(&dir.join("plays.json")),
         listened: Listened::default(),
         thought: None,
+        ideas: vec![],
+        ideas_at: Instant::now(),
         news: News::new(),
         library: Library::new(),
         chrome: history::chrome().is_some(),
@@ -2067,7 +2124,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>) -> Result<(), Box<dyn std::err
                 if p.quit {
                     *flow = ControlFlow::Exit;
                 } else {
-                    let soon = p.moving.get().then(|| Instant::now() + Duration::from_millis(16));
+                    let soon = (p.moving.get() || p.dirty).then(|| Instant::now() + Duration::from_millis(16));
                     let look = p.looks().map(|_| p.look_at);
                     let next = [p.playing.then_some(frame), p.message, p.tip_at, soon, look, p.news_due(), p.library.offer, p.desk.as_ref().and_then(|d| d.view.due())]
                         .into_iter()

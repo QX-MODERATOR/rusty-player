@@ -1539,8 +1539,8 @@ impl Player {
     pub(super) fn feed_desk(&mut self) {
         // What it says may change what is on.
         for _ in 0..2 {
+            self.think();
             let Some(mut d) = self.desk.take() else { return };
-            self.think(&mut d.view);
             let (at, length) = self.sound.at();
             let lyrics = match &self.sheet {
                 Sheet::Timed(v) => Some(v.clone()),
@@ -1583,7 +1583,7 @@ impl Player {
         }
     }
     /// What could come next, once for every song and queue.
-    fn think(&mut self, d: &mut Disc) {
+    fn think(&mut self) {
         let now = (self.track().map(|t| t.path.clone()), self.files.len());
         if self.thought.as_ref() == Some(&now) {
             return;
@@ -1600,11 +1600,25 @@ impl Player {
                     suggest::Why::New => "Never played".into(),
                     suggest::Why::Queue => "In your queue".into(),
                 };
-                ideas.push((Song::of(&self.files[i]), why));
+                ideas.push((i, why));
             }
         }
-        d.offer(ideas);
-        d.crate_ = self.records();
+        let records = self.records();
+        if let Some(d) = &mut self.desk {
+            d.view.offer(ideas.iter().map(|(i, why): &(usize, String)| (Song::of(&self.files[*i]), why.clone())).collect());
+            d.view.crate_ = records;
+        }
+        let ideas: Vec<_> = ideas.into_iter().map(|(i, why)| (self.files[i].path.clone(), why)).collect();
+        if ideas != self.ideas {
+            let first = self.ideas.is_empty();
+            self.ideas = ideas;
+            self.ideas_at = Instant::now();
+            self.dirty = true;
+            // They took some room from the list.
+            if let Some(at) = self.now.filter(|_| first).and_then(|i| self.shown().iter().position(|n| *n == i)) {
+                self.reveal(at);
+            }
+        }
     }
     fn records(&self) -> Vec<Song> {
         let all = self.prefs.all["crate"].as_array();

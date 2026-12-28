@@ -1357,6 +1357,7 @@ impl Player {
         let info = rect(l.song.x, l.song.y, l.song.w, l.record.bottom() - l.song.y);
         let song = match self.spot().map(|s| s.1) {
             Some(Spot::Row(i) | Spot::Remove(i)) => Some(i),
+            Some(Spot::Idea(i)) => self.ideas.get(i).and_then(|s| self.files.iter().position(|t| t.path == s.0)),
             Some(Spot::Play) if inside(l.head) => self.now,
             _ if !self.covered() && inside(info) => self.now,
             _ => None,

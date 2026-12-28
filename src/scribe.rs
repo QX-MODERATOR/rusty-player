@@ -240,7 +240,7 @@ fn listen(song: &Path, to: &Path) -> Tried<()> {
     let source = MediaSourceStream::new(Box::new(File::open(song)?), Default::default());
     let mut file = symphonia::default::get_probe().format(&Hint::new(), source, &FormatOptions::default(), &MetadataOptions::default())?.format;
     let track = file.tracks().iter().find(|t| t.codec_params.sample_rate.is_some()).ok_or("no sound")?.clone();
-    let mut decoder = symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default())?;
+    let mut decoder = crate::opus::CODECS.make(&track.codec_params, &DecoderOptions::default())?;
     let mut thin: Option<Thin> = None;
     let mut out: Vec<i16> = vec![];
     while let Ok(packet) = file.next_packet() {
