@@ -244,6 +244,10 @@ enum Action {
     Writes,
     /// What the sound of the native player does.
     Sound(sound::Heard),
+    /// A few words for the user.
+    Say(String),
+    /// What a whole file looks like, and how much louder it has to be.
+    Studied(PathBuf, Vec<f32>, f32),
     /// A cover as pixels, so many on each side.
     Picture(PathBuf, u32, Vec<u8>),
     /// Somebody wants this song.

@@ -12,10 +12,10 @@ use std::{
 use windows::{
     core::{w, Error, Result, HSTRING, PCWSTR},
     Win32::{
-        Foundation::{GlobalFree, E_FAIL, HANDLE, HWND},
+        Foundation::{GlobalFree, E_FAIL, HANDLE, HGLOBAL, HWND},
         System::{
-            DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
-            Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE},
+            DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData},
+            Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE},
         },
         UI::{
             Shell::{
@@ -98,6 +98,27 @@ fn bytes(words: impl IntoIterator<Item = u16>) -> Vec<u8> {
 }
 pub fn copy_text(h: isize, s: &str) -> Result<()> {
     to_clipboard(h, TEXT, &bytes(s.encode_utf16().chain([0])))
+}
+/// The words in the clipboard.
+pub fn paste_text(h: isize) -> Option<String> {
+    unsafe {
+        OpenClipboard(Some(HWND(h as _))).ok()?;
+        let read = || {
+            let m = HGLOBAL(GetClipboardData(TEXT).ok()?.0);
+            let from = GlobalLock(m) as *const u16;
+            if from.is_null() {
+                return None;
+            }
+            let most = GlobalSize(m) / 2;
+            let words = std::slice::from_raw_parts(from, most);
+            let text = String::from_utf16_lossy(&words[..words.iter().position(|c| *c == 0).unwrap_or(most)]);
+            let _ = GlobalUnlock(m);
+            Some(text)
+        };
+        let text = read();
+        let _ = CloseClipboard();
+        text
+    }
 }
 /// The file itself, to paste it in a folder or a message.
 pub fn copy_file(h: isize, p: &Path) -> Result<()> {

@@ -281,6 +281,8 @@ struct Voice {
     fade: f32,
     step: f32,
     loud: f32,
+    /// How loud it shall be; it gets there within a moment.
+    goal: f32,
 }
 impl Drop for Voice {
     fn drop(&mut self) {
@@ -387,6 +389,7 @@ impl Mix {
             for (o, s) in out.iter_mut().zip(f.ready.drain(..take)) {
                 let by = (v.fade.clamp(0.0, 1.0) * FRAC_PI_2).sin() * v.loud;
                 v.fade = (v.fade + v.step).clamp(0.0, 1.0);
+                v.loud += (v.goal - v.loud) * 5e-5;
                 o[0] += s[0] * by;
                 o[1] += s[1] * by;
                 if n == last {
@@ -481,7 +484,7 @@ impl Sound {
                 None => m.voices.clear(),
             }
             // Twice as fast in as out, or there would be a hole.
-            m.voices.push(Voice { id, flow, fade: if blend.is_some() { 0.0 } else { 1.0 }, step: blend.map_or(0.0, |s| per(s / 2.0)), loud });
+            m.voices.push(Voice { id, flow, fade: if blend.is_some() { 0.0 } else { 1.0 }, step: blend.map_or(0.0, |s| per(s / 2.0)), loud, goal: loud });
             m.seen.clear();
         });
     }
@@ -497,13 +500,11 @@ impl Sound {
     pub fn volume(&self, v: f32) {
         self.with(|m| m.volume = v.clamp(0.0, 1.0));
     }
-    #[expect(dead_code, reason = "the settings that need it are not there yet")]
     pub fn sleep(&self, part: f32) {
         self.with(|m| m.sleep = part.clamp(0.0, 1.0));
     }
-    #[expect(dead_code, reason = "the settings that need it are not there yet")]
     pub fn loud(&self, by: f32) {
-        self.with(|m| m.voices.last_mut().map(|v| v.loud = by));
+        self.with(|m| m.voices.last_mut().map(|v| v.goal = by));
     }
     pub fn seek(&self, to: f64) {
         self.flow(|f| f.seek = Some(to.max(0.0)));
@@ -532,6 +533,42 @@ impl Drop for Sound {
         self.quit.store(true, Relaxed);
         self.stop();
     }
+}
+
+/// All of a song at once: its peaks in 240 parts, and by how much it has to be louder or quieter to be like others.
+pub fn study(open: Open) -> Tried<(Vec<f32>, f32)> {
+    let mut song = Song::open(open()?)?;
+    // The power and the peak of every moment.
+    let mut all: Vec<(f32, f32)> = vec![];
+    let mut held: Vec<Pair> = vec![];
+    while let Some(new) = song.next()? {
+        held.extend(new);
+        let whole = held.len() / MOMENT * MOMENT;
+        for m in held.drain(..whole).collect::<Vec<_>>().chunks(MOMENT) {
+            let power = m.iter().map(|s| s[0] * s[0] + s[1] * s[1]).sum::<f32>() / (2 * MOMENT) as f32;
+            all.push((power, m.iter().fold(0f32, |p, s| p.max(s[0].abs()).max(s[1].abs()))));
+        }
+    }
+    let powers: Vec<f32> = all.iter().map(|a| a.0).collect();
+    let peak = all.iter().fold(0f32, |p, a| p.max(a.1));
+    let part = |i: usize| i * all.len() / PARTS;
+    let look = (0..PARTS).map(|i| all[part(i)..part(i + 1).max(part(i) + 1).min(all.len())].iter().fold(0f32, |p, a| p.max(a.1))).collect();
+    Ok((look, level(&powers, peak)))
+}
+const PARTS: usize = 240;
+const MOMENT: usize = 1024;
+/// Parts of a song that are nearly silent do not make it a quiet song.
+fn level(powers: &[f32], peak: f32) -> f32 {
+    let mean = |all: &[f32]| all.iter().sum::<f32>() / all.len().max(1) as f32;
+    let heard: Vec<f32> = powers.iter().copied().filter(|p| *p > 1e-5).collect();
+    let most = mean(&heard);
+    let loud: Vec<f32> = heard.into_iter().filter(|p| *p > most / 10.0).collect();
+    if loud.is_empty() {
+        return 1.0;
+    }
+    let by = (0.02 / mean(&loud)).sqrt();
+    // Louder only as far as nothing is cut off.
+    (if by > 1.0 { by.min(4.0).min((0.85 / peak).max(1.0)) } else { by }).max(0.25)
 }
 
 struct Signal(HANDLE);
@@ -662,7 +699,7 @@ mod tests {
         let flow = Arc::new((Mutex::new(flow), Condvar::new()));
         let f = flow.clone();
         thread::spawn(move || decode(open, 1, &f, &tell).map_err(|e| e.to_string()));
-        Voice { id: 1, flow, fade: 1.0, step: 0.0, loud: 1.0 }
+        Voice { id: 1, flow, fade: 1.0, step: 0.0, loud: 1.0, goal: 1.0 }
     }
     fn ready(v: &Voice) {
         for _ in 0..400 {
@@ -700,6 +737,24 @@ mod tests {
         }
         assert_eq!(ended, [1]);
         std::fs::remove_file(to).unwrap();
+    }
+    #[test]
+    fn songs_are_equally_loud() {
+        let of = |by: f32| {
+            let mut s: Vec<Pair> = wave(44100, 300.0, 88200).iter().map(|p| p.map(|x| x * by)).collect();
+            s.extend(vec![[0.0; 2]; 88200]);
+            let to = wav(&format!("level{by}"), &s, 44100);
+            let r = study(file(to.clone())).unwrap();
+            std::fs::remove_file(to).unwrap();
+            r
+        };
+        let (look, quiet) = of(0.2);
+        let (_, loud) = of(1.4);
+        // Half of it is silent, which does not count.
+        assert!((0.2 * 0.3535 * quiet - 0.1414).abs() < 0.004, "{quiet}");
+        assert!((1.4 * 0.3535 * loud - 0.1414).abs() < 0.004, "{loud}");
+        assert!(look.len() == PARTS && (look[60] - 0.1).abs() < 0.01 && look[200] < 0.001);
+        assert_eq!(level(&[], 0.0), 1.0);
     }
     #[test]
     fn a_song_that_goes_leaves_the_new_one() {

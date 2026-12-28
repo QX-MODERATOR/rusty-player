@@ -107,6 +107,19 @@ pub fn icon(name: &str) -> &'static str {
         "silent" => "M3 9h4l5-4v14l-5-4H3zM16 9l6 6m0-6-6 6",
         "full" => "M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5",
         "music" => "M9 17V5l12-3v14M9 17a3 3 0 1 1-3-3h3M21 16a3 3 0 1 1-3-3h3",
+        "tile-blend" => "M15 12a5.5 5.5 0 1 1-11 0 5.5 5.5 0 1 1 11 0M20 12a5.5 5.5 0 1 1-11 0 5.5 5.5 0 1 1 11 0",
+        "tile-loud" => "M5 10v4M9 6v12M13 9v6M17 4v16M21 10v4",
+        "tile-moon" => "M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5Z",
+        "tile-sun" => "M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.400 1.400m11.200 11.200L19 19M5 19l1.400-1.400M17.600 6.400 19 5",
+        "tile-brush" => "M20 4 10 14m-1 0a4 4 0 0 1 2 2c0 3-3 4-7 4 2-1 1-6 5-6Z",
+        "tile-drop" => "M12 3q7 8 7 12a7 7 0 0 1-14 0q0-4 7-12Z",
+        "tile-words" => "M4 5h16v11h-8l-4 4v-4H4ZM8 9h8M8 12h5",
+        "tile-letters" => "M3 19 8 6l5 13M5 15h6M15 19l3-8 3 8M16 17h4",
+        "tile-grid" => "M4 4h6v6H4ZM14 4h6v6h-6ZM4 14h6v6H4ZM14 14h6v6h-6Z",
+        "tile-keys" => "M3 6h18v12H3ZM7 10h.01M11 10h.01M15 10h.01M8 14h8",
+        "tile-back" => "m15 5-7 7 7 7",
+        "tile-go" => "m9 5 7 7-7 7",
+        "tile-choose" => "m7 9 5-5 5 5M7 15l5 5 5-5",
         "minimize" => "M5 15h14",
         "maximize" => "M7 7h10v10H7Z",
         "restore" => "M9 9V6h9v9h-3M6 9h9v9H6Z",
@@ -642,6 +655,37 @@ impl<'a> Painter<'a> {
                 self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r(a), radiusX: radius, radiusY: radius }, &b);
             }
         }
+    }
+    /// A line that is written: with the place where it goes on, or all of it chosen.
+    pub fn field(&mut self, s: &str, a: Rect, t: TextStyle, caret: Option<usize>, chosen: Option<Color>) {
+        let sh = &self.gfx.shared;
+        let utf: Vec<u16> = s.encode_utf16().collect();
+        let long = sh.measure(s, t.size, t.weight, None).0 + 2.0;
+        let wide = long.max(a.w);
+        let made = sh.format(t.size, t.weight, t.align, false).and_then(|f| unsafe { sh.dwrite.CreateTextLayout(&utf, &f, wide, a.h) });
+        let (Ok(l), Some(b)) = (made, self.brush(t.color)) else { return };
+        let left = leftwards(s);
+        self.clip(a);
+        unsafe {
+            if left {
+                let _ = l.SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
+            }
+            let (mut x, mut y, mut m) = (0.0, 0.0, DWRITE_HIT_TEST_METRICS::default());
+            let _ = l.HitTestTextPosition(caret.unwrap_or(0) as u32, false, &mut x, &mut y, &mut m);
+            let mut from = if left { a.right() - wide } else { a.x };
+            if caret.is_some() {
+                // The place where it goes on has to be seen.
+                from += (a.x - from - x).max(0.0) + (a.right() - 2.0 - from - x).min(0.0);
+            }
+            if let Some(c) = chosen {
+                self.fill(rect(if left { from + wide - long } else { from }, a.cy() - 11.0, long, 22.0), 3.0, c);
+            }
+            self.dc.DrawTextLayout(v2(from, a.y), &l, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+            if caret.is_some() && chosen.is_none() {
+                self.fill(rect(from + x, a.cy() - 9.0, 1.4, 18.0), 0.0, t.color);
+            }
+        }
+        self.unclip();
     }
     /// A line of a song from its own side, each word in its own colour. Says how high it is.
     pub fn verse(&self, words: &[(&str, Color)], a: Rect, size: f32, weight: u16, show: bool) -> f32 {

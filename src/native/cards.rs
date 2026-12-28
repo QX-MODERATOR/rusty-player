@@ -1,0 +1,1374 @@
+//! What lies over the window: the settings, the menu of a song, lists to choose from, and questions. Each is a
+//! card with a layer of its own. The last one has the keys and the pointer, and goes when something else is pressed.
+use super::*;
+use crate::{draw::leftwards, listen, song};
+use std::collections::HashSet;
+
+/// The buttons of the toolbar, in their usual order. The settings are always there.
+pub(super) const TOOLS: [(&str, &str, Spot, &str); 7] = [
+    ("openTop", "Add files", Spot::Add, "openTop"),
+    ("folder", "Select folder", Spot::Folder, "folder"),
+    ("color", "Accent color", Spot::Hue, ""),
+    ("theme", "Theme", Spot::Theme, "theme"),
+    ("motion", "Motion", Spot::Still, "motion"),
+    ("queue", "Queue", Spot::Queue, "queue"),
+    ("help", "Shortcuts", Spot::Help, "help"),
+];
+const MODES: [&str; 3] = ["light", "dark", "auto"];
+const GLASS: [&str; 3] = ["frost", "clear", "solid"];
+const SLEEP: [(&str, u64); 7] = [("Off", 0), ("15 minutes", 15), ("30 minutes", 30), ("45 minutes", 45), ("1 hour", 60), ("1½ hours", 90), ("After this song", 0)];
+/// The last seconds get quieter.
+const DROWSY: f32 = 20.0;
+const KEYS: [(&str, &str); 12] = [
+    ("Play or pause", "Space / K"),
+    ("Previous / next", "P / N"),
+    ("Seek 5 seconds", "← / →"),
+    ("Volume", "↓ / ↑"),
+    ("Mute", "M"),
+    ("Lyrics", "L"),
+    ("Shuffle / repeat", "S / R"),
+    ("Queue / search", "Q / Ctrl+F"),
+    ("Add files / folder", "Ctrl+O / Ctrl+Shift+O"),
+    ("Settings", "Ctrl+,"),
+    ("Song menu", "Right click / Shift+F10"),
+    ("Shortcuts", "?"),
+];
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Which {
+    Sleep,
+    Glass,
+    Size,
+}
+/// What something on a card does.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Do {
+    Toggle(&'static str),
+    Ask(Which),
+    Choose(Which, usize),
+    Mode(usize),
+    Hue(usize),
+    Buttons,
+    Keys,
+    Done,
+    Reset,
+    Show(usize),
+    Up(usize),
+    Down(usize),
+    Song(Act),
+    Field(usize),
+    Save,
+    Clear,
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Act {
+    Play,
+    Next,
+    First,
+    Last,
+    Remove,
+    Reveal,
+    Open,
+    CopyFile,
+    CopyPath,
+    CopyName,
+    More,
+    Listen,
+    Web,
+    Cover,
+    Wrong,
+    Details,
+    Rename,
+    Recycle,
+}
+
+/// A line of text that somebody writes.
+#[derive(Default)]
+pub(super) struct Field {
+    text: Vec<char>,
+    at: usize,
+    /// All of it is chosen, and goes when something is written.
+    all: bool,
+}
+impl Field {
+    fn new(s: &str, all: bool) -> Field {
+        let text: Vec<char> = s.chars().collect();
+        Field { at: text.len(), text, all }
+    }
+    fn string(&self) -> String {
+        self.text.iter().collect()
+    }
+    fn clear(&mut self) {
+        if std::mem::take(&mut self.all) {
+            self.text.clear();
+            self.at = 0;
+        }
+    }
+    fn write(&mut self, s: &str) {
+        self.clear();
+        for c in s.chars().filter(|c| !c.is_control()) {
+            if self.text.len() < 120 {
+                self.text.insert(self.at, c);
+                self.at += 1;
+            }
+        }
+    }
+    fn key(&mut self, key: &Key) {
+        // Left is forwards in Arabic.
+        let back = if leftwards(&self.string()) { Key::ArrowRight } else { Key::ArrowLeft };
+        match key {
+            Key::Backspace | Key::Delete if self.all => self.clear(),
+            Key::Backspace if self.at > 0 => {
+                self.at -= 1;
+                self.text.remove(self.at);
+            }
+            Key::Delete if self.at < self.text.len() => drop(self.text.remove(self.at)),
+            Key::ArrowLeft | Key::ArrowRight => self.at = if *key == back { self.at.saturating_sub(1) } else { (self.at + 1).min(self.text.len()) },
+            Key::Home => self.at = 0,
+            Key::End => self.at = self.text.len(),
+            _ => return,
+        }
+        self.all = false;
+    }
+}
+
+pub(super) enum What {
+    Settings,
+    Buttons,
+    Keys,
+    Song { path: PathBuf, at: (f32, f32), sure: bool },
+    Queue { at: (f32, f32) },
+    Details { path: PathBuf, rows: Vec<(String, String)> },
+    Rename { path: PathBuf, known: bool, fields: [Field; 2], on: usize },
+    Clear,
+    Pick { which: Which, by: Rect },
+}
+pub(super) struct Card {
+    what: What,
+    layer: Layer,
+    area: Rect,
+    /// In the window, also of what is scrolled away.
+    pub(super) spots: Vec<(Rect, Spot)>,
+    scroll: f32,
+    high: f32,
+}
+
+impl Card {
+    pub(super) fn is_settings(&self) -> bool {
+        matches!(self.what, What::Settings)
+    }
+}
+
+enum Kind {
+    Switch(&'static str, bool),
+    Value(String),
+    Modes,
+    Hues,
+    Go,
+    Bad,
+    Place(usize),
+}
+struct Cell {
+    tile: &'static str,
+    color: u32,
+    label: String,
+    kind: Kind,
+    act: Option<Do>,
+}
+struct Group {
+    title: &'static str,
+    cells: Vec<Cell>,
+    note: &'static str,
+}
+const CELL: f32 = 46.0;
+const TOP: f32 = 52.0;
+
+struct Item {
+    icon: &'static str,
+    label: String,
+    act: Spot,
+    bad: bool,
+}
+fn item(icon: &'static str, label: impl Into<String>, act: Act) -> Option<Item> {
+    Some(Item { icon, label: label.into(), act: Spot::Do(Do::Song(act)), bad: false })
+}
+
+impl Player {
+    // The toolbar, as the user wants it.
+    pub(super) fn order(&self) -> Vec<usize> {
+        let told: Vec<usize> = self.prefs.all["tools"].as_array().into_iter().flatten().filter_map(|v| TOOLS.iter().position(|t| Some(t.0) == v.as_str())).collect();
+        let whole = told.iter().collect::<HashSet<_>>().len() == TOOLS.len() && told.len() == TOOLS.len();
+        if whole {
+            told
+        } else {
+            (0..TOOLS.len()).collect()
+        }
+    }
+    pub(super) fn hidden(&self, i: usize) -> bool {
+        match self.prefs.all["hidden"].as_array() {
+            Some(all) => all.iter().any(|v| v.as_str() == Some(TOOLS[i].0)),
+            None => matches!(TOOLS[i].0, "openTop" | "help"),
+        }
+    }
+    /// How large the buttons are: small, usual, large.
+    pub(super) fn unit(&self) -> f32 {
+        [32.0, 36.0, 44.0][(self.prefs.number("size", 1.0) as usize).min(2)]
+    }
+    pub(super) fn glass(&self) -> usize {
+        GLASS.iter().position(|g| Some(*g) == self.prefs.all["glass"].as_str()).unwrap_or(0)
+    }
+    pub(super) fn mode(&self) -> usize {
+        MODES.iter().position(|m| Some(*m) == self.prefs.all["mode"].as_str()).unwrap_or(1)
+    }
+    pub(super) fn set_mode(&mut self, i: usize) {
+        self.prefs.set("mode", MODES[i]);
+        self.theme();
+    }
+    pub(super) fn set_calm(&mut self, calm: bool) {
+        self.prefs.set("calm", calm);
+        self.turn_record();
+    }
+
+    // Falling asleep.
+    pub(super) fn stay_awake(&mut self) {
+        (self.sleep, self.sleep_kind) = (None, 0);
+        self.sound.sleep(1.0);
+        self.fresh = true;
+    }
+    /// The song ended; says whether that was the last for today.
+    pub(super) fn sleeps_now(&mut self) -> bool {
+        let last = self.sleep_kind == SLEEP.len() - 1;
+        if last {
+            self.stay_awake();
+        }
+        last
+    }
+    pub(super) fn sleeps_after(&self) -> bool {
+        self.sleep_kind == SLEEP.len() - 1
+    }
+    pub(super) fn drowse(&mut self) {
+        let Some(until) = self.sleep.filter(|_| self.playing) else { return };
+        let left = until.saturating_duration_since(Instant::now()).as_secs_f32();
+        if left == 0.0 {
+            self.play(false);
+            self.stay_awake();
+        } else {
+            self.sound.sleep(left / DROWSY);
+        }
+    }
+
+    // Cards come and go.
+    pub(super) fn open(&mut self, what: What) {
+        let Ok(layer) = self.gfx.layer() else { return };
+        let put = || -> Win<()> {
+            let all = self.glass.above.Children()?;
+            all.InsertAtTop(&layer.visual)?;
+            for top in [&self.toast, &self.tip] {
+                all.Remove(&top.visual)?;
+                all.InsertAtTop(&top.visual)?;
+            }
+            Ok(())
+        };
+        if let Err(e) = put() {
+            eprintln!("Nothing can be opened {e}");
+            return;
+        }
+        self.typing = false;
+        // Those that come from a point grow out of it.
+        let from = match &what {
+            What::Song { at, .. } | What::Queue { at } => Some(*at),
+            What::Pick { by, .. } => Some((by.right() - 24.0, by.cy())),
+            _ => None,
+        };
+        self.cards.push(Card { what, layer, area: Rect::default(), spots: vec![], scroll: 0.0, high: 0.0 });
+        let n = self.cards.len() - 1;
+        self.draw_card(n);
+        let c = &self.cards[n];
+        let grow = if from.is_some() { 0.6 } else { 0.95 };
+        let from = from.unwrap_or(if matches!(c.what, What::Settings) { (c.area.right(), c.area.y) } else { (c.area.cx(), c.area.cy()) });
+        if !self.prefs.on("calm", false) {
+            let at = ((from.0 - c.area.x).clamp(0.0, c.area.w), (from.1 - c.area.y).clamp(0.0, c.area.h));
+            let _ = self.rise(&c.layer, (at.0 * self.scale(), at.1 * self.scale()), grow, true);
+        }
+        self.over = None;
+        self.dirty = true;
+    }
+    fn rise(&self, l: &Layer, from: (f32, f32), grow: f32, up: bool) -> Win<()> {
+        let c = &self.gfx.compositor;
+        let (a, b, small) = if up { (0.0, 1.0, grow) } else { (1.0, 0.0, 1.0) };
+        let soft = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.22, Y: 1.0 }, Vector2 { X: 0.36, Y: 1.0 })?;
+        let time = |ms: i64| TimeSpan { Duration: ms * 10_000 };
+        let light = c.CreateScalarKeyFrameAnimation()?;
+        light.InsertKeyFrame(0.0, a)?;
+        light.InsertKeyFrame(1.0, b)?;
+        light.SetDuration(time(if up { 160 } else { 120 }))?;
+        let v: CompositionObject = l.visual.cast()?;
+        v.StartAnimation(h!("Opacity"), &light)?;
+        if up {
+            l.visual.SetCenterPoint(Vector3 { X: from.0, Y: from.1, Z: 0.0 })?;
+            let wide = c.CreateVector3KeyFrameAnimation()?;
+            wide.InsertKeyFrame(0.0, Vector3 { X: small, Y: small, Z: 1.0 })?;
+            wide.InsertKeyFrameWithEasingFunction(1.0, Vector3 { X: 1.0, Y: 1.0, Z: 1.0 }, &soft)?;
+            wide.SetDuration(time(260))?;
+            v.StartAnimation(h!("Scale"), &wide)?;
+        }
+        Ok(())
+    }
+    pub(super) fn close(&mut self) {
+        let Some(c) = self.cards.pop() else { return };
+        let _ = self.rise(&c.layer, (0.0, 0.0), 1.0, false);
+        self.leaving.push((c.layer, Instant::now() + Duration::from_millis(130)));
+        self.over = None;
+        (self.dirty, self.fresh) = (true, true);
+    }
+    pub(super) fn close_all(&mut self) {
+        while !self.cards.is_empty() {
+            self.close();
+        }
+    }
+    /// Those that have faded away are let go.
+    pub(super) fn sweep(&mut self) {
+        let (gone, still): (Vec<_>, Vec<_>) = std::mem::take(&mut self.leaving).into_iter().partition(|l| l.1 <= Instant::now());
+        self.leaving = still;
+        for (l, _) in gone {
+            let _ = self.glass.above.Children().and_then(|c| c.Remove(&l.visual));
+        }
+    }
+    pub(super) fn draw_cards(&mut self) {
+        (self.fresh, self.moving) = (false, Default::default());
+        for n in 0..self.cards.len() {
+            self.draw_card(n);
+        }
+    }
+    fn draw_card(&mut self, n: usize) {
+        let mut c = self.cards.remove(n);
+        let thumb = match &c.what {
+            What::Song { path, .. } => self.picture(&path.clone(), 72),
+            What::Details { path, .. } => self.picture(&path.clone(), 256),
+            _ => None,
+        };
+        (c.area, c.high) = self.room(&c.what);
+        c.scroll = c.scroll.clamp(0.0, (c.high - c.area.h).max(0.0));
+        let (scale, p, a, mut spots) = (self.scale(), self.palette, c.area, vec![]);
+        let round = match c.what {
+            What::Settings | What::Buttons | What::Keys => 24.0,
+            What::Song { .. } | What::Queue { .. } => 14.0,
+            _ => 16.0,
+        };
+        let me = &*self;
+        let done = c.layer.paint(a.w, a.h, scale, |g| {
+            let all = rect(0.0, 0.0, a.w, a.h);
+            let back = match (&c.what, me.dark) {
+                (What::Pick { .. }, true) => rgb(0x2c2c30),
+                (What::Pick { .. }, _) => rgb(0xfbfbfd),
+                (_, true) => p.solid.mix(p.text, 0.035),
+                _ => rgb(0xf0f0f5),
+            };
+            g.fill(all, round, back);
+            g.stroke(all, round, 1.0, if me.dark { p.rim } else { Color::BLACK.alpha(0.12) });
+            let y = -c.scroll;
+            match &c.what {
+                What::Settings => me.draw_groups(g, a, y, "Settings", &me.settings(), &mut spots),
+                What::Buttons => me.draw_groups(g, a, y, "Buttons", &me.buttons(), &mut spots),
+                What::Keys => me.draw_keys(g, a, y, &mut spots),
+                What::Song { path, sure, .. } => me.draw_menu(g, a, y, Some(path), thumb.as_deref(), &me.song_menu(path, *sure), &mut spots),
+                What::Queue { .. } => me.draw_menu(g, a, y, None, None, &me.queue_menu(), &mut spots),
+                What::Details { path, rows } => me.draw_details(g, a, y, path, rows, thumb.as_deref(), &mut spots),
+                What::Rename { path, known, fields, on } => me.draw_rename(g, a, web::of(path).is_some(), *known, fields, *on, &mut spots),
+                What::Clear => me.draw_clear(g, a, &mut spots),
+                What::Pick { which, .. } => me.draw_pick(g, a, y, *which, &mut spots),
+            }
+        });
+        if let Err(e) = done {
+            eprintln!("Cannot draw a card {e}");
+        }
+        let _ = c.layer.visual.SetOffset(at(a.x, a.y, scale));
+        c.spots = spots.into_iter().map(|(r, s): (Rect, Spot)| (r.offset(a.x, a.y), s)).collect();
+        self.cards.insert(n, c);
+    }
+    /// Where a card lies, and how high all of it is.
+    fn room(&self, what: &What) -> (Rect, f32) {
+        let (w, h) = self.size();
+        let middle = |wide: f32, high: f32| {
+            let (wide, view) = (wide.min(w - 32.0), high.min(h - 32.0));
+            (rect((w - wide) / 2.0, (h - view) / 2.0, wide, view), high)
+        };
+        // Beside the pointer, within the window.
+        let near = |(x, y): (f32, f32), wide: f32, high: f32| {
+            let view = high.min(h - 16.0);
+            let left = if x + wide + 8.0 > w { (x - wide).min(w - wide - 8.0) } else { x };
+            (rect(left.max(8.0), y.min(h - view - 8.0).max(8.0), wide, view), high)
+        };
+        // A page of the settings is as large as they are, or they would look out from under it.
+        let under = self.cards.first().filter(|c| c.is_settings() && !matches!(what, What::Settings)).map_or(0.0, |c| c.area.h);
+        let panel = |high: f32| {
+            let (wide, view) = (384f32.min(w - 32.0), high.max(under).min(h - self.unit() - 48.0));
+            (rect(w - 16.0 - wide, self.unit() + 24.0, wide, view), high)
+        };
+        let wide = 384f32.min(w - 32.0);
+        match what {
+            What::Settings => panel(self.groups_high(&self.settings(), wide)),
+            What::Buttons => panel(self.groups_high(&self.buttons(), wide)),
+            What::Keys => panel(TOP + KEYS.len() as f32 * 40.0 + 16.0),
+            What::Song { path, at, sure } => near(*at, 236.0, 12.0 + 52.0 + 42.0 + menu_high(&self.song_menu(path, *sure))),
+            What::Queue { at } => near(*at, 236.0, 12.0 + menu_high(&self.queue_menu())),
+            What::Details { rows, .. } => middle(380.0, 16.0 + 38.0 + 100.0 + self.facts_high(rows, 380f32.min(w - 32.0)) + 32.0 + 44.0),
+            What::Rename { known, .. } => middle(380.0, 16.0 + 40.0 + if *known { 30.0 } else { 0.0 } + 2.0 * 74.0 + 36.0 + 18.0),
+            What::Clear => middle(320.0, 158.0),
+            What::Pick { which, by } => {
+                let high = self.choices(*which).0.len() as f32 * 38.0 + 10.0;
+                let below = by.bottom() + 4.0 + high <= h - 12.0;
+                let y = if below { by.bottom() + 4.0 } else { (by.y - 4.0 - high).max(12.0) };
+                let x = (w - 12.0).min(by.right() + 6.0) - 208.0;
+                (rect(x.max(12.0), y, 208.0, high.min(h - 24.0)), high)
+            }
+        }
+    }
+
+    // The settings.
+    fn settings(&self) -> Vec<Group> {
+        let switch = |tile, color, label: &str, name: &'static str, on| Cell { tile, color, label: label.into(), kind: Kind::Switch(name, on), act: Some(Do::Toggle(name)) };
+        let value = |tile, color, label: &str, which| {
+            let (all, on) = self.choices(which);
+            Cell { tile, color, label: label.into(), kind: Kind::Value(all[on].into()), act: Some(Do::Ask(which)) }
+        };
+        let go = |tile, color, label: &str, act| Cell { tile, color, label: label.into(), kind: Kind::Go, act: Some(act) };
+        let on = |name, usual| self.prefs.on(name, usual);
+        let left = self.sleep.map(|t| {
+            let s = t.saturating_duration_since(Instant::now()).as_secs();
+            if s > 60 {
+                format!(" · {} min left", s.div_ceil(60))
+            } else {
+                format!(" · {s} s left")
+            }
+        });
+        let mut sleep = value("tile-moon", 0x5e5ce6, "Sleep timer", Which::Sleep);
+        sleep.label += &left.unwrap_or_default();
+        vec![
+            Group {
+                title: "Playback",
+                cells: vec![switch("tile-blend", 0xff375f, "Blend songs", "blend", on("blend", true)), switch("tile-loud", 0xff9500, "Same loudness", "level", on("level", true)), sleep],
+                note: "Recitations are never blended. Same loudness works for files, not for songs from YouTube.",
+            },
+            Group {
+                title: "Appearance",
+                cells: vec![
+                    Cell { tile: "tile-sun", color: 0x0a84ff, label: "Theme".into(), kind: Kind::Modes, act: None },
+                    Cell { tile: "tile-brush", color: 0xbf5af2, label: "Accent color".into(), kind: Kind::Hues, act: None },
+                    value("tile-drop", 0x32ade6, "Glass", Which::Glass),
+                    switch("motion", 0x30b0c7, "Reduce motion", "calm", on("calm", false)),
+                ],
+                note: "",
+            },
+            Group {
+                title: "Online",
+                cells: vec![switch("image", 0x34c759, "Find covers", "online", on("online", true)), switch("tile-words", 0xffb800, "Find lyrics", "words", on("words", true))],
+                note: "Covers send the names of songs without one to Deezer and YouTube, and for those they do not know a code made of their sound to AcoustID. Lyrics send the artist and title of the songs you play to LRCLIB, and Arabic ones to Deezer for their other spelling.",
+            },
+            Group {
+                title: "Toolbar",
+                cells: vec![value("tile-letters", 0x8e8e93, "Button size", Which::Size), switch("music", 0xfa2d48, "Now playing", "pill", on("pill", true)), go("tile-grid", 0x5856d6, "Buttons", Do::Buttons)],
+                note: "",
+            },
+            Group {
+                title: "",
+                cells: vec![go("tile-keys", 0x636366, "Keyboard shortcuts", Do::Keys), Cell { tile: "", color: 0, label: "Reset toolbar and glass".into(), kind: Kind::Bad, act: Some(Do::Reset) }],
+                note: "",
+            },
+        ]
+    }
+    fn buttons(&self) -> Vec<Group> {
+        let cells = self.order().into_iter().enumerate().map(|(n, i)| Cell { tile: "", color: 0, label: TOOLS[i].1.into(), kind: Kind::Place(n), act: Some(Do::Show(i)) }).collect();
+        vec![Group { title: "", cells, note: "The arrows change the order in the toolbar." }]
+    }
+    /// What there is to choose from, and what is chosen.
+    fn choices(&self, which: Which) -> (Vec<&'static str>, usize) {
+        match which {
+            Which::Sleep => (SLEEP.iter().map(|s| s.0).collect(), self.sleep_kind),
+            Which::Glass => (vec!["Frosted", "Clear", "Solid"], self.glass()),
+            Which::Size => (vec!["Compact", "Regular", "Large"], (self.prefs.number("size", 1.0) as usize).min(2)),
+        }
+    }
+    fn note_high(&self, note: &str, wide: f32) -> f32 {
+        if note.is_empty() {
+            0.0
+        } else {
+            self.gfx.shared.measure(note, 12.0, 400, Some(wide - 56.0)).1 + 7.0
+        }
+    }
+    fn groups_high(&self, all: &[Group], wide: f32) -> f32 {
+        let each = |g: &Group| if g.title.is_empty() { 0.0 } else { 23.0 } + g.cells.len() as f32 * CELL + self.note_high(g.note, wide) + 20.0;
+        TOP + 12.0 + all.iter().map(each).sum::<f32>() - 4.0
+    }
+    fn cell_colors(&self) -> (Color, Color, Color) {
+        if self.dark {
+            (Color::WHITE.alpha(0.078), Color::WHITE.alpha(0.14), Color::WHITE.alpha(0.1))
+        } else {
+            (Color::WHITE, rgb(0xe4e4ea), Color::BLACK.alpha(0.1))
+        }
+    }
+    fn hot(&self, what: Do) -> bool {
+        self.over == Some(Spot::Do(what))
+    }
+    fn draw_top(&self, g: &Painter, a: Rect, title: &str, spots: &mut Vec<(Rect, Spot)>) {
+        let p = self.palette;
+        g.text(title, rect(0.0, 0.0, a.w, TOP), style(16.0, 600, p.text).middle());
+        g.fill(rect(0.0, TOP - 1.0, a.w, 1.0), 0.0, self.cell_colors().2);
+        let done = rect(a.w - 68.0, 10.0, 56.0, 32.0);
+        let faint = |on: bool| p.accent.alpha(if on { 0.7 } else { 1.0 });
+        if title == "Buttons" {
+            let back = rect(8.0, 10.0, 92.0, 32.0);
+            g.icon("tile-back", rect(back.x, back.cy() - 9.0, 18.0, 18.0), faint(self.hot(Do::Done)), false);
+            g.text("Settings", rect(back.x + 20.0, back.y, 72.0, 32.0), style(15.0, 400, faint(self.hot(Do::Done))));
+            spots.push((back, Spot::Do(Do::Done)));
+        } else {
+            g.text("Done", done, style(15.0, 600, faint(self.hot(Do::Done))).middle());
+            spots.push((done, Spot::Do(Do::Done)));
+        }
+    }
+    fn draw_groups(&self, g: &mut Painter, a: Rect, scroll: f32, title: &str, all: &[Group], spots: &mut Vec<(Rect, Spot)>) {
+        let p = self.palette;
+        let (cell, press, split) = self.cell_colors();
+        g.clip(rect(1.0, TOP, a.w - 2.0, a.h - TOP - 1.0));
+        let mut y = scroll + TOP + 12.0;
+        for group in all {
+            if !group.title.is_empty() {
+                g.text(group.title, rect(28.0, y, a.w - 56.0, 17.0), style(12.5, 500, p.dim));
+                y += 23.0;
+            }
+            let box_ = rect(14.0, y, a.w - 28.0, group.cells.len() as f32 * CELL);
+            g.fill(box_, 14.0, cell);
+            for (i, c) in group.cells.iter().enumerate() {
+                let r = rect(box_.x, y + i as f32 * CELL, box_.w, CELL);
+                if matches!(c.kind, Kind::Go | Kind::Bad) && c.act.is_some_and(|d| self.hot(d)) {
+                    // The corners of the group stay round.
+                    g.clip(r);
+                    let (up, down) = (if i == 0 { 0.0 } else { 14.0 }, if i + 1 == group.cells.len() { 0.0 } else { 14.0 });
+                    g.fill(rect(r.x, r.y - up, r.w, r.h + up + down), 14.0, press);
+                    g.unclip();
+                }
+                if i > 0 {
+                    let x = if c.tile.is_empty() { 14.0 } else { 52.0 };
+                    g.fill(rect(r.x + x, r.y, r.w - x, 1.0), 0.0, split);
+                }
+                if let Some(d) = c.act {
+                    spots.push((r, Spot::Do(d)));
+                }
+                self.draw_cell(g, r, c, spots);
+            }
+            y = box_.bottom();
+            if !group.note.is_empty() {
+                let high = self.note_high(group.note, a.w);
+                g.text(group.note, rect(28.0, y + 7.0, a.w - 56.0, high), TextStyle { wrap: true, ..style(12.0, 400, p.dim) });
+                y += high;
+            }
+            y += 20.0;
+        }
+        g.unclip();
+        self.draw_top(g, a, title, spots);
+    }
+    fn draw_cell(&self, g: &Painter, r: Rect, c: &Cell, spots: &mut Vec<(Rect, Spot)>) {
+        let p = self.palette;
+        let mut x = r.x + 14.0;
+        if !c.tile.is_empty() {
+            let t = rect(r.x + 12.0, r.cy() - 14.0, 28.0, 28.0);
+            let col = rgb(c.color);
+            g.fill_gradient(t, 7.0, &[(0.0, col.mix(Color::WHITE, 0.16)), (1.0, col)], false);
+            g.icon(c.tile, t.center(17.0, 17.0), Color::WHITE, false);
+            x = t.right() + 12.0;
+        }
+        let end = r.right() - 14.0;
+        let mut right;
+        match &c.kind {
+            Kind::Switch(name, on) => {
+                right = end - 48.0;
+                self.switch(g, right, r.cy(), name, *on);
+            }
+            Kind::Place(n) => {
+                let Some(Do::Show(i)) = c.act else { return };
+                right = end - 48.0;
+                self.switch(g, right, r.cy(), TOOLS[i].0, !self.hidden(i));
+                for (k, icon, act, may) in [(1.0, "down", Do::Down(*n), n + 1 < TOOLS.len()), (2.0, "up", Do::Up(*n), *n > 0)] {
+                    let b = rect(right - 8.0 - k * 32.0, r.cy() - 15.0, 30.0, 30.0);
+                    if self.hot(act) {
+                        g.fill(b, 15.0, self.cell_colors().1);
+                    }
+                    g.icon(icon, b.center(18.0, 18.0), p.accent.alpha(if may { 1.0 } else { 0.35 }), false);
+                    if may {
+                        spots.push((b, Spot::Do(act)));
+                    }
+                }
+                right -= 76.0;
+            }
+            Kind::Value(v) => {
+                g.icon("tile-choose", rect(end - 12.0, r.cy() - 8.0, 16.0, 16.0), rgb(0x8e8e93), false);
+                let wide = g.measure(v, 14.5, 400) + 2.0;
+                right = end - 17.0 - wide;
+                g.text(v, rect(right, r.y, wide, r.h), style(14.5, 400, p.dim).right());
+            }
+            Kind::Modes => {
+                let names = ["Light", "Dark", "Auto"];
+                let each = 52.0;
+                let all = rect(end - 3.0 * each - 4.0, r.cy() - 15.0, 3.0 * each + 4.0, 30.0);
+                g.fill(all, 9.0, rgb(0x787880).alpha(0.24));
+                for (i, name) in names.into_iter().enumerate() {
+                    let b = rect(all.x + 2.0 + i as f32 * each, all.y + 2.0, each, 26.0);
+                    let on = self.mode() == i;
+                    if on {
+                        g.fill(b.offset(0.0, 1.0), 7.0, Color::BLACK.alpha(0.14));
+                        g.fill(b, 7.0, if self.dark { rgb(0x7a7a82) } else { Color::WHITE });
+                    }
+                    g.text(name, b, style(13.0, if on { 600 } else { 400 }, p.text).middle());
+                    spots.push((b, Spot::Do(Do::Mode(i))));
+                }
+                right = all.x;
+            }
+            Kind::Hues => {
+                for (i, hue) in HUES.into_iter().enumerate() {
+                    let x = end - 12.0 - (HUES.len() - 1 - i) as f32 * 34.0;
+                    let col = Palette::new(self.dark, rgb(hue), 0.62).accent;
+                    if self.prefs.number("hue", 0.0) as usize == i {
+                        g.stroke(rect(x - 16.0, r.cy() - 16.0, 32.0, 32.0), 16.0, 2.0, col);
+                    }
+                    g.circle(x, r.cy(), 12.0, col);
+                    spots.push((rect(x - 17.0, r.cy() - 17.0, 34.0, 34.0), Spot::Do(Do::Hue(i))));
+                }
+                right = end - 100.0;
+            }
+            Kind::Go => {
+                g.icon("tile-go", rect(end - 13.0, r.cy() - 8.0, 16.0, 16.0), p.dim.alpha(p.dim.a * 0.7), false);
+                right = end - 16.0;
+            }
+            Kind::Bad => return g.text(&c.label, r, style(14.5, 400, self.bad()).middle()),
+        }
+        // What is left of a sleep is said in a quieter voice.
+        let (label, more) = c.label.split_once(" · ").map_or((c.label.as_str(), String::new()), |(l, m)| (l, format!(" · {m}")));
+        g.text(label, rect(x, r.y, right - x - 8.0, r.h), style(14.5, 400, p.text));
+        let wide = g.measure(label, 14.5, 400);
+        g.text(&more, rect(x + wide, r.y, right - x - wide - 8.0, r.h), style(12.5, 400, p.dim));
+    }
+    fn bad(&self) -> Color {
+        rgb(if self.dark { 0xff6961 } else { 0xd70015 })
+    }
+    fn switch(&self, g: &Painter, x: f32, cy: f32, name: &'static str, on: bool) {
+        let goal = on as u8 as f32;
+        let mut all = self.knobs.borrow_mut();
+        let k = all.entry(name).or_insert(goal);
+        *k += (goal - *k) * 0.34;
+        if (goal - *k).abs() < 0.01 || self.prefs.on("calm", false) {
+            *k = goal;
+        } else {
+            self.moving.set(true);
+        }
+        let k = *k;
+        let back = rgb(0x787880).alpha(0.32).mix(rgb(0x34c759), k);
+        g.fill(rect(x, cy - 14.5, 48.0, 29.0), 14.5, back);
+        g.circle(x + 14.5 + 19.0 * k, cy + 1.0, 12.8, Color::BLACK.alpha(0.13));
+        g.circle(x + 14.5 + 19.0 * k, cy, 12.5, Color::WHITE);
+    }
+    fn draw_keys(&self, g: &mut Painter, a: Rect, scroll: f32, spots: &mut Vec<(Rect, Spot)>) {
+        let (p, (cell, _, split)) = (self.palette, self.cell_colors());
+        g.clip(rect(1.0, TOP, a.w - 2.0, a.h - TOP - 1.0));
+        let all = rect(14.0, TOP + scroll, a.w - 28.0, KEYS.len() as f32 * 40.0);
+        g.fill(all, 14.0, cell);
+        for (i, (what, key)) in KEYS.into_iter().enumerate() {
+            let r = rect(all.x, all.y + i as f32 * 40.0, all.w, 40.0);
+            if i > 0 {
+                g.fill(rect(r.x + 14.0, r.y, r.w - 14.0, 1.0), 0.0, split);
+            }
+            g.text(what, r.inset(14.0, 0.0), style(14.0, 400, p.text));
+            let wide = g.measure(key, 13.0, 400) + 18.0;
+            let k = rect(r.right() - 12.0 - wide, r.cy() - 13.0, wide, 26.0);
+            g.fill(k, 9.0, p.card);
+            g.stroke(k, 9.0, 1.0, p.line);
+            g.text(key, k, style(13.0, 400, p.text).middle());
+        }
+        g.unclip();
+        self.draw_top(g, a, "Keyboard shortcuts", spots);
+    }
+    fn draw_pick(&self, g: &mut Painter, a: Rect, scroll: f32, which: Which, spots: &mut Vec<(Rect, Spot)>) {
+        let (p, (all, on)) = (self.palette, self.choices(which));
+        g.clip(rect(1.0, 1.0, a.w - 2.0, a.h - 2.0));
+        let lit = |i: usize| self.hot(Do::Choose(which, i));
+        for (i, name) in all.iter().enumerate() {
+            let r = rect(5.0, 5.0 + scroll + i as f32 * 38.0, a.w - 10.0, 38.0);
+            if lit(i) {
+                g.fill(r, 11.0, p.text.alpha(0.13));
+            } else if i > 0 && !lit(i - 1) {
+                g.fill(rect(r.x + 36.0, r.y, r.w - 44.0, 1.0), 0.0, p.text.alpha(0.09));
+            }
+            if i == on {
+                g.icon("tick", rect(r.x + 9.0, r.cy() - 9.0, 18.0, 18.0), p.accent, false);
+            }
+            g.text(name, rect(r.x + 36.0, r.y, r.w - 44.0, r.h), style(14.5, if i == on { 600 } else { 400 }, p.text));
+            spots.push((r, Spot::Do(Do::Choose(which, i))));
+        }
+        g.unclip();
+    }
+
+    // The menu of a song.
+    fn place_of(&self, path: &Path) -> Option<usize> {
+        self.files.iter().position(|t| t.path == path)
+    }
+    fn song_menu(&self, path: &Path, sure: bool) -> Vec<Option<Item>> {
+        let Some(t) = self.place_of(path).map(|i| &self.files[i]) else { return vec![] };
+        let file = web::of(path).is_none();
+        let mut all = vec![];
+        if file {
+            all.extend([
+                item("folder", "Show in folder", Act::Reveal),
+                item("openWith", "Open with…", Act::Open),
+                None,
+                item("copy", "Copy the file", Act::CopyFile),
+                item("path", "Copy the path", Act::CopyPath),
+            ]);
+        } else {
+            all.extend([item("web", format!("Open on {}", t.format()), Act::Web), None, item("path", "Copy the link", Act::CopyPath)]);
+        }
+        all.extend([item("music", "Copy the name", Act::CopyName), None]);
+        if !t.artist.is_empty() {
+            all.push(item("person", format!("More from {}", t.artist), Act::More));
+        }
+        if file {
+            if listen::key(&self.dir).is_some() {
+                all.push(item("ear", "Listen and identify", Act::Listen));
+            }
+            all.push(item("web", "Find on YouTube", Act::Web));
+        }
+        all.push(item("image", "Save the cover…", Act::Cover));
+        if online::has(&self.covers.0, path) {
+            all.push(item("remove", "Wrong cover", Act::Wrong));
+        }
+        if file {
+            all.push(item("info", "Details", Act::Details));
+        }
+        all.extend([None, item("rename", if file { "Rename the file…" } else { "Rename…" }, Act::Rename)]);
+        if file {
+            all.push(item("trash", if sure { "Click again to be sure" } else { "Move to the recycle bin" }, Act::Recycle).map(|i| Item { bad: true, ..i }));
+        }
+        all
+    }
+    fn queue_menu(&self) -> Vec<Option<Item>> {
+        let of = |icon, label: &str, act, bad| Some(Item { icon, label: label.into(), act, bad });
+        let mut all = vec![of("openTop", "Add files…", Spot::Add, false), of("folder", "Add a folder…", Spot::Folder, false)];
+        if !self.files.is_empty() {
+            all.extend([None, of("remove", "Clear the queue…", Spot::Clear, true)]);
+        }
+        all
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn draw_menu(&self, g: &mut Painter, a: Rect, scroll: f32, path: Option<&Path>, thumb: Option<&Bitmap>, all: &[Option<Item>], spots: &mut Vec<(Rect, Spot)>) {
+        let p = self.palette;
+        g.clip(rect(1.0, 1.0, a.w - 2.0, a.h - 2.0));
+        let mut y = 6.0 + scroll;
+        let song = path.and_then(|path| self.place_of(path));
+        if let Some(i) = song {
+            let t = &self.files[i];
+            let pic = rect(12.0, y + 5.0, 38.0, 38.0);
+            g.fill(pic, 8.0, p.track);
+            if let Some(b) = thumb {
+                g.image(b, pic, 8.0, 1.0);
+            }
+            let w = rect(pic.right() + 11.0, pic.y, a.w - pic.right() - 23.0, 19.0);
+            g.text(&t.title, w, style(14.0, 600, p.text));
+            g.text(&if t.artist.is_empty() { t.format() } else { t.artist.clone() }, w.offset(0.0, 19.0), style(12.0, 400, p.dim));
+            y += 52.0;
+            let on = self.now == Some(i);
+            let each = (a.w - 12.0) / 5.0;
+            for (k, (name, act, may)) in [
+                (if on && self.playing { "pause" } else { "play" }, Act::Play, true),
+                ("playNext", Act::Next, !on),
+                ("toTop", Act::First, i > 0),
+                ("toEnd", Act::Last, i + 1 < self.files.len()),
+                ("remove", Act::Remove, true),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let b = rect(6.0 + k as f32 * each, y, each - 2.0, 32.0);
+                if self.hot(Do::Song(act)) && may {
+                    g.fill(b, 8.0, p.track);
+                }
+                g.icon(name, b.center(16.0, 16.0), p.text.alpha(if may { 1.0 } else { 0.35 }), false);
+                if may {
+                    spots.push((b, Spot::Do(Do::Song(act))));
+                }
+            }
+            g.fill(rect(6.0, y + 37.0, a.w - 12.0, 1.0), 0.0, p.line);
+            y += 42.0;
+        }
+        for i in all {
+            let Some(i) = i else {
+                g.fill(rect(14.0, y + 5.0, a.w - 28.0, 1.0), 0.0, p.line);
+                y += 11.0;
+                continue;
+            };
+            let r = rect(6.0, y, a.w - 12.0, 29.0);
+            if self.over == Some(i.act) {
+                g.fill(r, 8.0, p.track);
+            }
+            let col = if i.bad { self.bad() } else { p.text };
+            g.icon(i.icon, rect(r.x + 10.0, r.cy() - 8.0, 16.0, 16.0), col, false);
+            g.text(&i.label, rect(r.x + 37.0, r.y, r.w - 47.0, r.h), style(13.0, 400, col));
+            spots.push((r, i.act));
+            y += 29.0;
+        }
+        g.unclip();
+    }
+
+    // Questions and answers in the middle.
+    fn facts_high(&self, rows: &[(String, String)], wide: f32) -> f32 {
+        rows.iter().map(|r| self.gfx.shared.measure(&r.1, 13.0, 400, Some(wide - 32.0 - 96.0)).1 + 6.0).sum::<f32>() + 26.0
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn draw_details(&self, g: &mut Painter, a: Rect, scroll: f32, path: &Path, rows: &[(String, String)], cover: Option<&Bitmap>, spots: &mut Vec<(Rect, Spot)>) {
+        let p = self.palette;
+        self.headline(g, a, "Details", spots);
+        g.clip(rect(1.0, 50.0, a.w - 2.0, a.h - 50.0 - 60.0));
+        let mut y = 56.0 + scroll;
+        let pic = rect(22.0, y, 84.0, 84.0);
+        g.fill(pic, 12.0, p.track);
+        if let Some(b) = cover {
+            g.image(b, pic, 12.0, 1.0);
+        }
+        let name = self.place_of(path).map_or(String::new(), |i| self.files[i].name());
+        let high = self.gfx.shared.measure(&name, 14.0, 600, Some(a.w - 138.0)).1.min(80.0);
+        g.text(&name, rect(118.0, pic.cy() - high / 2.0, a.w - 138.0, high), TextStyle { wrap: true, ..style(14.0, 600, p.text) });
+        y += 96.0;
+        g.fill(rect(16.0, y, a.w - 32.0, 1.0), 0.0, p.line);
+        y += 12.0;
+        for (name, value) in rows {
+            let high = self.gfx.shared.measure(value, 13.0, 400, Some(a.w - 128.0)).1;
+            let wrap = |c| TextStyle { wrap: true, ..style(13.0, 400, c) };
+            g.text(name, rect(16.0, y, 90.0, high), wrap(p.dim));
+            g.text(value, rect(112.0, y, a.w - 128.0, high), wrap(p.text));
+            y += high + 6.0;
+        }
+        g.unclip();
+        let b = rect(16.0, a.h - 52.0, 116.0, 36.0);
+        self.button(g, b, "Copy path", false, Do::Song(Act::CopyPath), spots);
+        self.button(g, rect(a.w - 156.0, b.y, 140.0, 36.0), "Show in folder", true, Do::Song(Act::Reveal), spots);
+    }
+    fn headline(&self, g: &Painter, a: Rect, title: &str, spots: &mut Vec<(Rect, Spot)>) {
+        let p = self.palette;
+        g.text(title, rect(16.0, 14.0, a.w - 70.0, 32.0), style(19.0, 600, p.text));
+        let x = rect(a.w - 48.0, 14.0, 32.0, 32.0);
+        if self.hot(Do::Done) {
+            g.fill(x, 8.0, p.track);
+        }
+        g.icon("remove", x.center(16.0, 16.0), p.text, false);
+        spots.push((x, Spot::Do(Do::Done)));
+    }
+    fn button(&self, g: &Painter, b: Rect, label: &str, main: bool, act: Do, spots: &mut Vec<(Rect, Spot)>) {
+        let (p, hot) = (self.palette, self.hot(act));
+        g.fill(
+            b,
+            8.0,
+            if main {
+                p.accent.alpha(if hot { 0.88 } else { 1.0 })
+            } else if hot {
+                p.track
+            } else {
+                p.card
+            },
+        );
+        g.text(label, b, style(14.0, if main { 600 } else { 400 }, if main { p.on_accent } else { p.text }).middle());
+        spots.push((b, Spot::Do(act)));
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn draw_rename(&self, g: &mut Painter, a: Rect, web: bool, known: bool, fields: &[Field; 2], on: usize, spots: &mut Vec<(Rect, Spot)>) {
+        let p = self.palette;
+        self.headline(g, a, if web { "Rename" } else { "Rename the file" }, spots);
+        let mut y = 56.0;
+        if known {
+            g.text("This is what AcoustID knows the recording as.", rect(16.0, y - 4.0, a.w - 32.0, 22.0), style(13.0, 400, p.dim));
+            y += 30.0;
+        }
+        for (i, name) in ["Title", "Artist"].into_iter().enumerate() {
+            g.text(name, rect(16.0, y, a.w - 32.0, 20.0), style(13.0, 400, p.dim));
+            let b = rect(16.0, y + 24.0, a.w - 32.0, 36.0);
+            g.fill(b, 10.0, p.card);
+            g.stroke(b, 10.0, if i == on { 2.0 } else { 1.0 }, if i == on { p.accent } else { p.line });
+            let f = &fields[i];
+            let at: usize = f.text[..f.at].iter().map(|c| c.len_utf16()).sum();
+            g.field(&f.string(), b.inset(11.0, 0.0), style(14.0, 400, p.text), (i == on).then_some(at), (f.all && i == on).then_some(p.accent.alpha(0.35)));
+            spots.push((b, Spot::Do(Do::Field(i))));
+            y += 74.0;
+        }
+        self.button(g, rect(16.0, y, 90.0, 36.0), "Cancel", false, Do::Done, spots);
+        self.button(g, rect(a.w - 116.0, y, 100.0, 36.0), "Rename", true, Do::Save, spots);
+    }
+    fn draw_clear(&self, g: &mut Painter, a: Rect, spots: &mut Vec<(Rect, Spot)>) {
+        let (p, n) = (self.palette, self.files.len());
+        g.text("Clear the queue?", rect(16.0, 16.0, a.w - 32.0, 26.0), style(17.0, 600, p.text).middle());
+        let text = if n == 1 { "The song leaves the queue. Its file stays on this PC.".into() } else { format!("All {n} songs leave the queue. Your files stay on this PC.") };
+        g.text(&text, rect(20.0, 48.0, a.w - 40.0, 44.0), TextStyle { wrap: true, ..style(13.0, 400, p.dim).middle() });
+        let half = (a.w - 40.0) / 2.0;
+        self.button(g, rect(16.0, a.h - 52.0, half, 36.0), "Cancel", false, Do::Done, spots);
+        let b = rect(24.0 + half, a.h - 52.0, half, 36.0);
+        g.fill(b, 8.0, rgb(0xe5484d).alpha(if self.hot(Do::Clear) { 0.88 } else { 1.0 }));
+        g.text("Clear", b, style(14.0, 600, Color::WHITE).middle());
+        spots.push((b, Spot::Do(Do::Clear)));
+    }
+
+    // What is done on them.
+    pub(super) fn perform(&mut self, what: Do) {
+        match what {
+            Do::Done => self.close(),
+            Do::Toggle(name) => {
+                let on = !self.prefs.on(name, name != "calm");
+                self.prefs.set(name, on);
+                match name {
+                    "calm" => self.set_calm(on),
+                    "level" => self.sound.loud(self.track().map_or(1.0, |t| self.loud_of(&t.path))),
+                    "online" => {
+                        self.may_find.store(on, Relaxed);
+                        if let Some(t) = self.track() {
+                            let _ = self.painter.send((t.path.clone(), 0));
+                        }
+                    }
+                    "words" if on => self.find_words(),
+                    "words" => self.sheet = Sheet::None,
+                    _ => (),
+                }
+            }
+            Do::Ask(which) => {
+                let by = self.cards.last().and_then(|c| c.spots.iter().find(|s| s.1 == Spot::Do(what))).map(|s| s.0);
+                if let Some(by) = by {
+                    self.open(What::Pick { which, by: rect(by.right() - 100.0, by.y + 7.0, 86.0, 32.0) });
+                }
+            }
+            Do::Choose(which, i) => {
+                self.close();
+                match which {
+                    Which::Glass => self.prefs.set("glass", GLASS[i]),
+                    Which::Size => self.prefs.set("size", i),
+                    Which::Sleep => {
+                        self.stay_awake();
+                        self.sleep_kind = i;
+                        self.sleep = (SLEEP[i].1 > 0).then(|| Instant::now() + Duration::from_secs(SLEEP[i].1 * 60));
+                    }
+                }
+                self.draw_record();
+            }
+            Do::Mode(i) => self.set_mode(i),
+            Do::Hue(i) => {
+                self.prefs.set("hue", i);
+                self.theme();
+            }
+            Do::Buttons => self.open(What::Buttons),
+            Do::Keys => self.open(What::Keys),
+            Do::Reset => {
+                for name in ["tools", "hidden", "size", "pill", "glass"] {
+                    self.prefs.set(name, Value::Null);
+                }
+                self.draw_record();
+                self.say("The toolbar is as it was");
+            }
+            Do::Show(i) => {
+                let hidden: Vec<&str> = (0..TOOLS.len()).filter(|n| self.hidden(*n) != (*n == i)).map(|n| TOOLS[n].0).collect();
+                self.prefs.set("hidden", hidden);
+            }
+            Do::Up(n) | Do::Down(n) => {
+                let mut all = self.order();
+                all.swap(n, if what == Do::Up(n) { n - 1 } else { n + 1 });
+                self.prefs.set("tools", all.into_iter().map(|i| TOOLS[i].0).collect::<Vec<_>>());
+            }
+            Do::Field(n) => {
+                if let Some(Card { what: What::Rename { on, fields, .. }, .. }) = self.cards.last_mut() {
+                    fields[*on].all = false;
+                    *on = n;
+                }
+            }
+            Do::Save => self.rename(),
+            Do::Clear => {
+                self.close_all();
+                self.sound.stop();
+                self.files.clear();
+                self.now = None;
+                self.play(false);
+                self.save();
+            }
+            Do::Song(act) => self.song(act),
+        }
+        (self.dirty, self.fresh) = (true, true);
+    }
+    fn song(&mut self, act: Act) {
+        let Some(Card { what: What::Song { path, sure, .. }, .. }) = self.cards.last_mut() else {
+            // The details have two of these as well.
+            if let Some(Card { what: What::Details { path, .. }, .. }) = self.cards.last() {
+                let path = path.clone();
+                self.with_file(act, &path);
+            }
+            return;
+        };
+        // What cannot be undone is asked once more, in its own place.
+        if act == Act::Recycle && !std::mem::replace(sure, true) {
+            return;
+        }
+        let path = path.clone();
+        self.close();
+        let Some(i) = self.place_of(&path) else { return };
+        match act {
+            Act::Play if self.now == Some(i) => self.play(!self.playing),
+            Act::Play => self.select(i, true, None),
+            Act::Next => {
+                self.up_next.retain(|p| *p != path);
+                self.up_next.insert(0, path);
+                let title = self.files[i].title.clone();
+                self.say(&format!("Plays next · {title}"));
+            }
+            Act::First | Act::Last => self.move_to(i, if act == Act::First { 0 } else { self.files.len() - 1 }),
+            Act::Remove => self.remove(i),
+            Act::More => {
+                self.queue_open = true;
+                (self.find, self.scroll) = (self.files[i].artist.clone(), 0.0);
+                self.draw_record();
+            }
+            Act::Details => {
+                let all = song::details(&path);
+                let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+                let rows = all.as_array().into_iter().flatten().map(|r| (text(&r[0]), text(&r[1]))).collect();
+                self.open(What::Details { path, rows });
+            }
+            Act::Rename => {
+                let t = &self.files[i];
+                let fields = [Field::new(&t.title, true), Field::new(&t.artist, false)];
+                self.open(What::Rename { path, known: false, fields, on: 0 });
+            }
+            Act::Recycle => {
+                if song::recycle(self.window.hwnd(), &path) {
+                    self.remove(i);
+                } else {
+                    self.say("The file was not removed");
+                }
+            }
+            _ => self.with_file(act, &path),
+        }
+    }
+    /// What leaves the queue as it is.
+    fn with_file(&mut self, act: Act, path: &Path) {
+        let Some(name) = self.place_of(path).map(|i| self.files[i].name()) else { return };
+        let own = self.window.hwnd();
+        let busy = "The clipboard is busy";
+        let say = |r: windows::core::Result<()>, good: &'static str, bad: &'static str| if r.is_ok() { good } else { bad };
+        let words = match act {
+            Act::Reveal => say(song::reveal(path), "", "The file is missing"),
+            Act::Open => say(song::open_with(path), "", "Windows could not open the file"),
+            Act::Web => say(song::find_online(path), "", "There is no browser to open"),
+            Act::CopyFile => say(song::copy_file(own, path), "File copied", busy),
+            Act::CopyPath => match web::link(path) {
+                Some(link) => say(song::copy_text(own, &link), "Link copied", busy),
+                None => say(song::copy_text(own, &path.to_string_lossy()), "Path copied", busy),
+            },
+            Act::CopyName => say(song::copy_text(own, &name), "Name copied", busy),
+            Act::Wrong => {
+                let gone = online::reject(&self.covers.0, path);
+                let _ = self.proxy.send_event(Action::Cover(path.into()));
+                if gone.is_ok() {
+                    "Cover removed"
+                } else {
+                    "Could not remove the cover"
+                }
+            }
+            Act::Cover => {
+                let art = art(&self.covers, path.into());
+                let ending = art.mime[6..].replace("jpeg", "jpg");
+                let (dialog, proxy) = (rfd::FileDialog::new().set_parent(&self.window), self.proxy.clone());
+                thread::spawn(move || {
+                    let Some(to) = dialog.add_filter("Picture", &[&ending]).set_file_name(format!("{name}.{ending}")).save_file() else { return };
+                    let done = fs::write(&to, &*art.bytes).is_ok();
+                    let _ = proxy.send_event(Action::Say(if done { "Cover saved" } else { "Could not save the cover" }.into()));
+                });
+                ""
+            }
+            Act::Listen => {
+                let (Some(key), path, proxy) = (listen::key(&self.dir), path.to_owned(), self.proxy.clone()) else { return };
+                thread::spawn(move || {
+                    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                    let what = listen::who(&key, &path).map_err(|e| {
+                        let e = e.to_string();
+                        if e.starts_with("AcoustID") {
+                            e
+                        } else {
+                            "AcoustID could not be reached".into()
+                        }
+                    });
+                    let _ = proxy.send_event(Action::Heard(path, what));
+                });
+                "Listening…"
+            }
+            _ => "",
+        };
+        if !words.is_empty() {
+            self.say(words);
+        }
+    }
+    /// What AcoustID says about a song.
+    pub(super) fn known(&mut self, path: PathBuf, what: Result<Option<(String, String)>, String>) {
+        let Some(i) = self.place_of(&path) else { return };
+        match what {
+            Err(e) => self.say(&e),
+            Ok(None) => self.say("Nobody knows this recording"),
+            Ok(Some((title, artist))) if self.files[i].title == title && self.files[i].artist == artist => self.say(&format!("It is {artist} - {title}")),
+            Ok(Some((title, artist))) => {
+                self.close_all();
+                self.open(What::Rename { path, known: true, fields: [Field::new(&title, true), Field::new(&artist, false)], on: 0 });
+            }
+        }
+    }
+    fn move_to(&mut self, from: usize, to: usize) {
+        let on = self.track().map(|t| t.path.clone());
+        let t = self.files.remove(from);
+        self.files.insert(to, t);
+        self.now = on.and_then(|p| self.place_of(&p));
+        self.before.clear();
+        self.save();
+    }
+    fn rename(&mut self) {
+        let Some(Card { what: What::Rename { path, fields, .. }, .. }) = self.cards.last() else { return };
+        let (old, [title, artist]) = (path.clone(), [0, 1].map(|i| fields[i].string().trim().to_owned()));
+        if title.is_empty() {
+            return;
+        }
+        let name = if artist.is_empty() { title } else { format!("{artist} - {title}") };
+        self.close();
+        let Some(i) = self.place_of(&old) else { return };
+        let made = match web::of(&old) {
+            Some((service, id)) => Ok(web::path(service, id, &name)),
+            None => song::rename(&old, &name),
+        };
+        match made {
+            Ok(new) => {
+                online::follow(&self.covers.0, &old, &new);
+                self.files[i] = Track::new(new.clone());
+                self.up_next.iter_mut().filter(|p| **p == old).for_each(|p| *p = new.clone());
+                self.save();
+                if self.may_find.load(Relaxed) {
+                    let _ = self.finder.send(online::Ask::Again(new.clone()));
+                }
+                let _ = self.proxy.send_event(Action::Cover(new));
+                if self.now == Some(i) {
+                    self.keep_place();
+                    self.publish();
+                    if self.ready {
+                        self.find_words();
+                    }
+                }
+            }
+            Err(e) => self.say(match e.kind() {
+                std::io::ErrorKind::AlreadyExists => "A file with that name is already there",
+                std::io::ErrorKind::NotFound => "The file is missing",
+                _ => "Windows could not rename the file",
+            }),
+        }
+    }
+
+    // The pointer and the keys.
+    pub(super) fn card_spot(&self) -> Option<(Rect, Spot)> {
+        let (c, (x, y)) = (self.cards.last()?, self.pointer);
+        c.spots.iter().rev().find(|(r, _)| r.contains(x, y) && c.area.contains(x, y)).copied()
+    }
+    /// Pressed beside the last card. Nobody knows where, if the pointer came back to the very same place.
+    pub(super) fn beside(&self) -> bool {
+        self.pointer.0 >= 0.0 && self.cards.last().is_some_and(|c| !c.area.contains(self.pointer.0, self.pointer.1))
+    }
+    /// Away with it, and nothing else. The pages of the settings go with them.
+    pub(super) fn dismiss(&mut self) {
+        if self.cards.last().is_some_and(|c| matches!(c.what, What::Buttons | What::Keys)) {
+            self.close_all();
+        } else {
+            self.close();
+        }
+    }
+    pub(super) fn turn_card(&mut self, by: f32) {
+        if let Some(c) = self.cards.last_mut() {
+            c.scroll = (c.scroll - by).clamp(0.0, (c.high - c.area.h).max(0.0));
+            self.fresh = true;
+        }
+    }
+    /// The menu for what is under the pointer.
+    pub(super) fn context(&mut self) {
+        if !self.cards.is_empty() {
+            return self.close();
+        }
+        let (at, l) = (self.pointer, self.places());
+        let inside = |a: Rect| a.contains(at.0, at.1);
+        let info = rect(l.song.x, l.song.y, l.song.w, l.record.bottom() - l.song.y);
+        let song = match self.spot().map(|s| s.1) {
+            Some(Spot::Row(i) | Spot::Remove(i)) => Some(i),
+            Some(Spot::Play) if inside(l.head) => self.now,
+            _ if !self.covered() && inside(info) => self.now,
+            _ => None,
+        };
+        match song {
+            Some(i) => self.menu_of(i, at),
+            None if l.list.is_some_and(inside) => self.open(What::Queue { at }),
+            None => (),
+        }
+    }
+    pub(super) fn menu_of(&mut self, i: usize, at: (f32, f32)) {
+        self.open(What::Song { path: self.files[i].path.clone(), at, sure: false });
+    }
+    /// A key while a card is open.
+    pub(super) fn card_key(&mut self, key: &Key) {
+        let Some(c) = self.cards.last_mut() else { return };
+        self.fresh = true;
+        if let What::Rename { fields, on, .. } = &mut c.what {
+            match key {
+                Key::Escape => self.close(),
+                Key::Enter => self.perform(Do::Save),
+                Key::Tab => {
+                    fields[*on].all = false;
+                    *on = 1 - *on;
+                    fields[*on].all = true;
+                }
+                _ => fields[*on].key(key),
+            }
+            return;
+        }
+        let n = c.spots.len();
+        let i = c.spots.iter().position(|s| Some(s.1) == self.over);
+        let to = match key {
+            Key::Escape => return self.close(),
+            Key::Enter => {
+                if let Some(s) = self.over.filter(|_| i.is_some()) {
+                    self.act(s);
+                }
+                return;
+            }
+            Key::ArrowDown | Key::ArrowRight | Key::Tab => i.map_or(0, |i| i + 1),
+            Key::ArrowUp | Key::ArrowLeft => i.map_or(n - 1, |i| i + n - 1),
+            Key::Home => 0,
+            Key::End => n - 1,
+            _ => return,
+        };
+        let (r, s) = c.spots[to % n];
+        // It has to be seen.
+        let top = c.area.y + if matches!(c.what, What::Settings | What::Buttons) { TOP } else { 4.0 };
+        if s != Spot::Do(Do::Done) {
+            c.scroll += (r.y - top - 8.0).min(0.0) + (r.bottom() + 8.0 - c.area.bottom()).max(0.0);
+        }
+        self.over = Some(s);
+    }
+    pub(super) fn card_char(&mut self, c: char) {
+        let own = self.window.hwnd();
+        let over = self.over;
+        let Some(Card { what: What::Rename { fields, on, .. }, .. }) = self.cards.last_mut() else {
+            if c == ' ' {
+                if let Some(s @ Spot::Do(_)) = over {
+                    self.act(s);
+                }
+            }
+            return;
+        };
+        let f = &mut fields[*on];
+        match c {
+            '\u{1}' => f.all = true,
+            '\u{3}' | '\u{18}' => {
+                if f.all && song::copy_text(own, &f.string()).is_ok() && c == '\u{18}' {
+                    f.clear();
+                }
+            }
+            '\u{16}' => f.write(&song::paste_text(own).unwrap_or_default()),
+            _ if !c.is_control() => f.write(&c.to_string()),
+            _ => return,
+        }
+        self.fresh = true;
+    }
+
+    // What something is called, for those who wait with the pointer on it.
+    fn called(&self, s: Spot) -> Option<&'static str> {
+        Some(match s {
+            Spot::Do(Do::Song(a)) => match a {
+                Act::Play if self.playing => "Play or pause",
+                Act::Play => "Play",
+                Act::Next => "Play next",
+                Act::First => "Move to the top",
+                Act::Last => "Move to the end",
+                Act::Remove => "Remove from the queue",
+                _ => return None,
+            },
+            Spot::Settings => "Settings (Ctrl+,)",
+            Spot::Add => "Add files (Ctrl+O)",
+            Spot::Folder => "Select folder (Ctrl+Shift+O)",
+            Spot::Hue => "Change accent",
+            Spot::Theme => ["Theme · light", "Theme · dark", "Theme · auto"][self.mode()],
+            Spot::Still => "Motion",
+            Spot::Queue => "Toggle queue (Q)",
+            Spot::Help => "Keyboard shortcuts (?)",
+            Spot::Minimize => "Minimize",
+            Spot::Maximize => "Maximize",
+            Spot::Close => "Close",
+            Spot::Remove(_) => "Remove from the queue",
+            Spot::Lyrics => "Lyrics (L)",
+            Spot::Shuffle => "Shuffle (S)",
+            Spot::Prev => "Previous (P)",
+            Spot::Next => "Next (N)",
+            Spot::Repeat => ["Repeat off", "Repeat queue", "Repeat track"][self.repeat as usize],
+            Spot::Mute => "Mute (M)",
+            Spot::Speed => "Playback speed",
+            _ => return None,
+        })
+    }
+    pub(super) fn hide_tip(&mut self) {
+        let _ = self.tip.visual.SetIsVisible(false);
+        self.tip_at = self.over.and_then(|s| self.called(s)).map(|_| Instant::now() + Duration::from_millis(650));
+    }
+    pub(super) fn show_tip(&mut self) {
+        self.tip_at = None;
+        let Some(text) = self.over.filter(|_| self.down.is_none()).and_then(|s| self.called(s)) else { return };
+        let (p, scale, (w, h)) = (self.palette, self.scale(), self.size());
+        let wide = self.gfx.shared.measure(text, 12.0, 400, None).0 + 20.0;
+        let _ = self.tip.paint(wide, 26.0, scale, |g| {
+            let a = rect(0.0, 0.0, wide, 26.0);
+            g.fill(a, 8.0, if self.dark { rgb(0x2c2c30) } else { rgb(0xfbfbfd) });
+            g.stroke(a, 8.0, 1.0, p.rim);
+            g.text(text, a, style(12.0, 400, p.text).middle());
+        });
+        let spots = self.cards.last().map_or(&self.spots, |c| &c.spots);
+        let Some(by) = spots.iter().rev().find(|s| Some(s.1) == self.over).map(|s| s.0) else { return };
+        let x = (by.cx() - wide / 2.0).clamp(8.0, (w - wide - 8.0).max(8.0));
+        let y = if by.bottom() + 40.0 > h { by.y - 34.0 } else { by.bottom() + 8.0 };
+        let _ = self.tip.visual.SetOffset(at(x, y, scale)).and_then(|()| self.tip.visual.SetIsVisible(true));
+    }
+}
+fn menu_high(all: &[Option<Item>]) -> f32 {
+    all.iter().map(|i| if i.is_some() { 29.0 } else { 11.0 }).sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::draw::icon;
+    #[test]
+    fn a_line_can_be_written() {
+        let mut f = Field::new("abc", true);
+        f.write("x\ny");
+        assert_eq!((f.string().as_str(), f.at), ("xy", 2));
+        f.key(&Key::ArrowLeft);
+        f.write("z");
+        f.key(&Key::Delete);
+        assert_eq!(f.string(), "xz");
+        f.key(&Key::Home);
+        f.key(&Key::Backspace);
+        f.key(&Key::End);
+        f.key(&Key::Backspace);
+        assert_eq!((f.string().as_str(), f.at), ("x", 1));
+        // In Arabic the arrow to the left goes on.
+        let mut f = Field::new("أنا", false);
+        f.key(&Key::Home);
+        f.key(&Key::ArrowLeft);
+        assert_eq!(f.at, 1);
+        f.write(&"ا".repeat(300));
+        assert_eq!(f.text.len(), 120);
+    }
+    #[test]
+    fn everything_has_its_icon() {
+        let none = icon("no such icon");
+        for name in ["blend", "loud", "moon", "sun", "brush", "drop", "words", "letters", "grid", "keys", "back", "go", "choose"] {
+            assert_ne!(icon(&format!("tile-{name}")), none, "{name}");
+        }
+        assert!(TOOLS.iter().filter(|t| !t.3.is_empty()).all(|t| icon(t.3) != none));
+    }
+}
