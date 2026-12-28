@@ -5,6 +5,7 @@ mod stage;
 use super::*;
 use crate::{
     desk::{self, Desk, Page},
+    power::Power,
     suggest,
 };
 pub(super) use stage::prepare;
@@ -48,8 +49,8 @@ const VERSE: Rect = Rect { x: 0.0, y: 0.0, w: 254.0, h: 126.0 };
 const TALK: f32 = 278.0;
 /// How long something takes to become dark or bright.
 const TURNS_IN: f32 = 0.6;
-/// Between two pictures in three dimensions.
-const FRAME: Duration = Duration::from_micros(16_600);
+/// Between two pictures in three dimensions, usually, on battery, and when there is little of it.
+const FRAMES: [Duration; 3] = [Duration::from_micros(16_600), Duration::from_micros(33_300), Duration::from_micros(66_600)];
 const FAN: [f32; 3] = [78.0, 108.0, 138.0];
 /// The bands of the window that make up each of the five parts of the light.
 const PARTS: [usize; 6] = [0, 14, 25, 38, 50, 60];
@@ -456,6 +457,7 @@ pub(super) struct Disc {
     stage: Option<Stage>,
     /// When it is drawn again.
     frame: Instant,
+    pace: Duration,
     saying: Option<(String, Option<Instant>)>,
     past: Option<(Vec<Song>, usize, Instant)>,
     hand: Option<Hand>,
@@ -551,6 +553,7 @@ impl Disc {
             danced: now,
             stage: None,
             frame: now,
+            pace: FRAMES[0],
             saying: None,
             past: None,
             hand: None,
@@ -636,9 +639,9 @@ impl Disc {
         if now < self.frame || !self.lives() {
             return;
         }
-        let time = (now - self.frame).as_secs_f32().min(0.05) + FRAME.as_secs_f32();
+        let time = (now - self.frame).as_secs_f32().min(0.05) + self.pace.as_secs_f32();
         // Steady, but it does not make up for what it missed.
-        self.frame = if now - self.frame > FRAME { now } else { self.frame } + FRAME;
+        self.frame = if now - self.frame > self.pace { now } else { self.frame } + self.pace;
         for (w, h) in self.warm.iter_mut().zip(self.heat) {
             let to = if self.playing && self.past.is_none() && !self.calm { h } else { 0.0 };
             *w += (to - *w) * (1.0 - (-time / if self.playing { 0.03 } else { 0.25 }).exp());
@@ -667,6 +670,10 @@ impl Disc {
         if let Err(e) = done {
             self.fell(e);
         }
+    }
+    /// It moves in larger steps when power is scarce.
+    pub fn spare(&mut self, p: Option<Power>) {
+        self.pace = FRAMES[p.map_or(0, |p| if p.scarce { 2 } else { p.battery as usize })];
     }
     /// Something about it is different.
     fn stir(&mut self) {
@@ -1918,7 +1925,10 @@ impl Player {
             self.thought = None;
             self.fill_crate();
         }
+        self.power = crate::power::now();
+        let spares = self.prefs.on("spares", true);
         if let Some(d) = &mut self.desk {
+            d.view.spare(spares.then_some(self.power));
             if let Some(seen) = d.look() {
                 d.view.set_seen(seen);
             }

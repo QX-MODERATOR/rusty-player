@@ -13,7 +13,9 @@ use crate::{
     cover::Art,
     draw::{decode, rect, Align, Bitmap, Gfx, Layer, Painter, Rect, TextStyle, MONO},
     glass::Glass,
-    heed, history, kind, lyrics, online, pin, remote, scan_folder, scribe,
+    heed, history,
+    keep::{self, Keeper},
+    kind, lyrics, online, pin, power, remote, scan_folder, scribe,
     session::Session,
     song,
     sound::{self, Heard, Sound},
@@ -240,7 +242,9 @@ fn taken_over(old: &Value, songs: &[PathBuf]) -> Value {
         let inner = || serde_json::from_str::<Value>(text).unwrap_or_default();
         let yes = Value::from(!matches!(text, "false" | "no"));
         match &name[..] {
-            "blend" | "calm" | "chrome" | "desk" | "deskDeep" | "deskHands" | "deskOver" | "level" | "online" | "stays" | "suggest" | "told" | "scribe" | "updates" => all[name] = yes,
+            "blend" | "calm" | "chrome" | "desk" | "deskDeep" | "deskHands" | "deskOver" | "level" | "offline" | "online" | "stays" | "suggest" | "told" | "scribe" | "spares" | "updates" => {
+                all[name] = yes
+            }
             "singing" => all["lyrics"] = yes,
             "lyrics" => all["words"] = yes,
             "display" => all["spectrum"] = (text == "spectrum").into(),
@@ -357,7 +361,14 @@ struct Player {
     /// Counts the songs that were loaded, so late news of old ones are known.
     turn: u64,
     ready: bool,
-    expected: Option<PathBuf>,
+    expected: Option<u64>,
+    /// The song that chance has chosen to come next.
+    drawn: Option<PathBuf>,
+    /// A song the pointer rests on, and since when.
+    rests: Option<(PathBuf, Instant)>,
+    keeper: Keeper,
+    /// On battery, and whether Windows saves power then.
+    power: power::Power,
     blended: bool,
     failures: u32,
     prefs: Prefs,
@@ -607,18 +618,17 @@ impl Player {
                     _ => return self.sound.seek(0.0),
                 }
             } else {
-                // Those not heard yet, then all of them again.
-                let mut left: Vec<usize> = (0..n).filter(|i| *i != now && !self.before.contains(i)).collect();
-                if left.is_empty() {
-                    if ended && self.repeat == 0 {
-                        return self.play(false);
+                let drawn = self.drawn.take().and_then(|p| self.files.iter().position(|t| t.path == p)).filter(|i| *i != now && !self.before.contains(i));
+                let to = match drawn.or_else(|| self.draw_lot(now)) {
+                    Some(to) => to,
+                    None if ended && self.repeat == 0 => return self.play(false),
+                    None => {
+                        self.before.clear();
+                        self.draw_lot(now).unwrap_or(now)
                     }
-                    self.before.clear();
-                    left = (0..n).filter(|i| *i != now).collect();
-                }
+                };
                 self.before.push(now);
-                let dice = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() as usize / 100);
-                left[dice % left.len()]
+                to
             }
         } else {
             if ended && self.repeat == 0 && now + 1 == n {
@@ -627,6 +637,34 @@ impl Player {
             (now as i64 + by).rem_euclid(n as i64) as usize
         };
         self.select(to, true, blend);
+    }
+    /// One of those not heard yet.
+    fn draw_lot(&self, now: usize) -> Option<usize> {
+        let left: Vec<usize> = (0..self.files.len()).filter(|i| *i != now && !self.before.contains(i)).collect();
+        let dice = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() as usize / 100);
+        left.get(dice % left.len().max(1)).copied()
+    }
+    /// Where a song of the web is takes seconds to find out, so it is done for those that come next.
+    fn prepare(&mut self) {
+        let (Some(now), n) = (self.now, self.files.len()) else { return };
+        let mut next = self.up_next.clone();
+        if self.shuffled {
+            if self.drawn.as_ref().is_none_or(|p| self.files.get(now).is_some_and(|t| t.path == *p)) {
+                self.drawn = self.draw_lot(now).map(|i| self.files[i].path.clone());
+            }
+            next.extend(self.drawn.clone());
+        } else {
+            next.extend((1..n.min(4)).map(|i| self.files[(now + i) % n].path.clone()));
+        }
+        next.retain(|p| web::of(p).is_some());
+        next.truncate(if self.power.battery { 1 } else { 3 });
+        tube::plan(&self.dir, next, false);
+    }
+    /// The hand is on a song, so it may be the next.
+    fn rested(&mut self) {
+        if let Some((p, _)) = self.rests.take() {
+            tube::plan(&self.dir, vec![p], true);
+        }
     }
     fn seek(&mut self, to: f64) {
         self.sound.seek(to);
@@ -1418,7 +1456,13 @@ impl Player {
                 if let Some(b) = cover {
                     g.image(b, pic, 8.0, clear * there);
                 }
-                let words = rect(pic.right() + 8.0, r.y, r.right() - pic.right() - 44.0, ROW);
+                let (here, comes) = (me.keeper.has(&t.path), me.keeper.comes(&t.path));
+                let mark = if here || comes { 20.0 } else { 0.0 };
+                if mark > 0.0 {
+                    let col = p.dim.mix(p.accent, here as u8 as f32);
+                    g.icon("offline", rect(r.right() - 50.0, r.cy() - 7.5, 15.0, 15.0), faint(col.alpha(col.a * if here { 0.9 } else { 0.45 })), false);
+                }
+                let words = rect(pic.right() + 8.0, r.y, r.right() - pic.right() - 44.0 - mark, ROW);
                 let two = !t.artist.is_empty();
                 let title = rect(words.x, words.y + if two { 6.0 } else { 0.0 }, words.w, if two { 18.0 } else { ROW });
                 g.text(&t.title, title, style(13.0, 600, faint(p.text.mix(p.accent, lit))));
@@ -1732,6 +1776,12 @@ impl Player {
                 self.touch(over);
             }
             self.over = over;
+            let song = match over {
+                Some(Spot::Row(i)) => self.files.get(i).map(|t| t.path.clone()),
+                Some(Spot::Idea(i)) => self.ideas.get(i).map(|t| t.0.clone()),
+                _ => None,
+            };
+            self.rests = song.filter(|p| web::of(p).is_some()).map(|p| (p, Instant::now() + Duration::from_millis(350)));
             self.fresh |= !self.cards.is_empty();
             self.hide_tip();
         }
@@ -2043,6 +2093,12 @@ impl Player {
                 self.publish();
                 self.find_words();
                 self.study(length);
+                self.prepare();
+                if self.prefs.on("offline", false) {
+                    if let Some(t) = self.track() {
+                        self.keeper.keep(&t.path);
+                    }
+                }
             }
             Heard::Ended(id) if id == self.turn && self.sleeps_now() => self.play(false),
             Heard::Ended(id) if id == self.turn => self.next(1, true, None),
@@ -2067,14 +2123,10 @@ impl Player {
         let (at, length) = self.sound.at();
         let left = (length - at) / self.speed;
         if self.ready && self.playing && length >= 30.0 && left < 30.0 {
-            // Where a song of the web is takes seconds to find out.
-            if let Some(t) = self.now.filter(|_| !self.shuffled).and_then(|n| self.files.get((n + 1) % self.files.len())) {
-                if self.expected.as_ref() != Some(&t.path) {
-                    if let Some((web::YOUTUBE, id)) = web::of(&t.path) {
-                        tube::expect(self.dir.clone(), id.into());
-                    }
-                    self.expected = Some(t.path.clone());
-                }
+            // The queue may have changed since it began.
+            if self.expected != Some(self.turn) {
+                self.expected = Some(self.turn);
+                self.prepare();
             }
             let last = self.repeat == 0 && !self.shuffled && self.now == Some(self.files.len() - 1);
             if left <= BLEND
@@ -2154,28 +2206,20 @@ impl TextStyle {
     }
 }
 fn opened(dir: &Path, path: &Path) -> sound::Open {
-    match web::of(path) {
-        None => sound::file(path.into()),
-        Some((web::YOUTUBE, id)) => {
-            let (dir, id, name) = (dir.to_owned(), id.to_owned(), path.file_stem().unwrap_or_default().to_string_lossy().into_owned());
-            Box::new(move || {
-                tube::song(dir.clone(), id.clone())().or_else(|e| {
-                    // The same song may be there once more.
-                    eprintln!("Looking for another video, {e}");
-                    let other = online::other(&name, &id).ok().flatten().ok_or(e)?;
-                    tube::song(dir, other)()
-                })
-            })
-        }
-        // Spotify gives its songs only to its own player, so the same song is played from YouTube.
-        Some(_) => {
-            let (dir, name) = (dir.to_owned(), path.file_stem().unwrap_or_default().to_string_lossy().into_owned());
-            Box::new(move || {
-                let id = online::whole(&name)?.ok_or("YouTube does not have this song")?;
-                tube::song(dir, id)()
-            })
-        }
+    if web::of(path).is_none() {
+        return sound::file(path.into());
     }
+    if let Some(f) = keep::file(dir, path) {
+        return sound::file(f);
+    }
+    let (dir, path) = (dir.to_owned(), path.to_owned());
+    Box::new(move || {
+        keep::video(&path).and_then(|id| tube::song(dir.clone(), id)()).or_else(|e| {
+            eprintln!("Looking for another video, {e}");
+            let other = keep::another(&path).ok_or(e)?;
+            tube::song(dir, other)()
+        })
+    })
 }
 
 pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(), Box<dyn std::error::Error>> {
@@ -2355,6 +2399,10 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
         turn: 0,
         ready: false,
         expected: None,
+        drawn: None,
+        rests: None,
+        keeper: Keeper::new(&dir, proxy.clone()),
+        power: power::now(),
         blended: false,
         failures: 0,
         palette: Palette::new(true, rgb(HUES[0]), 0.62),
@@ -2549,6 +2597,16 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                     p.dirty = true;
                 }
                 Action::Words(path, None) if p.track().is_some_and(|t| t.path == path) => p.write_words(),
+                Action::Kept(path, gone) => {
+                    match &gone {
+                        None => p.keeper.came(&path),
+                        Some(e) => {
+                            eprintln!("Cannot keep a song {e}");
+                            p.say("This song could not be kept offline");
+                        }
+                    }
+                    (p.dirty, p.fresh) = (true, true);
+                }
                 Action::Writes => {
                     (p.writes, p.fresh) = (true, true);
                     if p.ready {
@@ -2685,6 +2743,9 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                 p.feed_desk();
                 p.run_film();
                 p.ask_tunes();
+                if p.rests.as_ref().is_some_and(|r| r.1 <= Instant::now()) {
+                    p.rested();
+                }
                 if p.tip_at.is_some_and(|t| t <= Instant::now()) {
                     p.show_tip();
                 }
@@ -2702,11 +2763,23 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                     running = p.restless();
                     let soon = running.then(Instant::now);
                     let look = p.looks().map(|_| p.look_at);
-                    let next = [p.playing.then_some(frame), p.message, p.tip_at, p.tunes.due, soon, look, p.news_due(), p.library.offer, ghosts, p.desk.as_ref().and_then(|d| d.view.due())]
-                        .into_iter()
-                        .flatten()
-                        .chain(p.leaving.iter().map(|l| l.1))
-                        .min();
+                    let next = [
+                        p.playing.then_some(frame),
+                        p.message,
+                        p.tip_at,
+                        p.rests.as_ref().map(|r| r.1),
+                        p.tunes.due,
+                        soon,
+                        look,
+                        p.news_due(),
+                        p.library.offer,
+                        ghosts,
+                        p.desk.as_ref().and_then(|d| d.view.due()),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .chain(p.leaving.iter().map(|l| l.1))
+                    .min();
                     *flow = next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
                 }
             }
@@ -2736,7 +2809,7 @@ mod tests {
         assert_eq!(
             new,
             json!({"blend": false, "lyrics": true, "words": false, "spectrum": true, "hue": 2, "volume": 0.4, "mode": "light", "glass": "clear", "chrome": false,
-                "tools": ["folder", "openTop", "color", "theme", "motion", "queue", "help"], "hidden": ["help"], "pill": false, "size": 2, "crate": ["C:/b.mp3"]})
+                "tools": ["folder", "openTop", "color", "theme", "motion", "queue", "help"], "hidden": ["help"], "pill": false, "size": 2, "scribe": true, "crate": ["C:/b.mp3"]})
         );
         assert_eq!(taken_over(&Value::Null, &[]), json!({}));
     }

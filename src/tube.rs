@@ -6,7 +6,7 @@ use serde_json::Value;
 use std::{
     collections::HashMap,
     fs,
-    io::{self, Read, Seek, SeekFrom},
+    io::{self, Read, Seek, SeekFrom, Write},
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -149,6 +149,7 @@ fn known<T>(f: impl FnOnce(&mut Known) -> T) -> T {
 #[cfg(test)]
 pub fn forget() {
     known(|k| k.clear());
+    planned().ready.clear();
 }
 /// Where the sound is. `solve`: ask with everything there is, because it was refused before.
 fn find(dir: &Path, id: &str, solve: bool) -> Tried<Place> {
@@ -171,14 +172,94 @@ fn find(dir: &Path, id: &str, solve: bool) -> Tried<Place> {
     });
     Ok(p)
 }
-/// Ask for the place of a song that comes soon.
-pub fn expect(dir: PathBuf, id: String) {
+/// The number of the video with a song that is only known by name.
+pub fn same(name: &str) -> Tried<String> {
+    static SAME: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+    let all = || SAME.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(id) = all().get_or_insert_default().get(name) {
+        return Ok(id.clone());
+    }
+    let id = online::whole(name)?.ok_or("YouTube does not have this song")?;
+    all().get_or_insert_default().insert(name.into(), id.clone());
+    Ok(id)
+}
+
+/// Its place, how large it is, and its first piece: with these it begins at once.
+type Start = (Place, u64, Vec<u8>);
+/// Songs that may come soon, the first one first, and those that are ready.
+struct Plan {
+    wanted: Vec<PathBuf>,
+    busy: Option<String>,
+    runs: bool,
+    ready: Vec<(String, Start, Instant)>,
+}
+static PLAN: (Mutex<Plan>, Condvar) = (Mutex::new(Plan { wanted: vec![], busy: None, runs: false, ready: vec![] }), Condvar::new());
+const READY: usize = 8;
+fn planned() -> std::sync::MutexGuard<'static, Plan> {
+    PLAN.0.lock().unwrap_or_else(|e| e.into_inner())
+}
+/// Make these ready, one after the other, and forget what else was wanted. `first`: they only come before the others.
+pub fn plan(dir: &Path, songs: Vec<PathBuf>, first: bool) {
+    let mut p = planned();
+    if first {
+        let rest = std::mem::replace(&mut p.wanted, songs);
+        p.wanted.extend(rest);
+    } else {
+        p.wanted = songs;
+    }
+    if p.runs || p.wanted.is_empty() {
+        return;
+    }
+    p.runs = true;
+    let dir = dir.to_owned();
     thread::spawn(move || {
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        if let Err(e) = find(&dir, &id, false) {
-            eprintln!("The next song {e}");
+        loop {
+            let song = {
+                let mut p = planned();
+                p.ready.retain(|r| r.2.elapsed() < GOOD);
+                if p.wanted.is_empty() {
+                    p.runs = false;
+                    return;
+                }
+                p.wanted.remove(0)
+            };
+            if let Err(e) = prepare(&dir, &song) {
+                eprintln!("The next song {e}");
+            }
         }
     });
+}
+fn prepare(dir: &Path, song: &Path) -> Tried<()> {
+    if crate::keep::file(dir, song).is_some() {
+        return Ok(());
+    }
+    let id = crate::keep::video(song)?;
+    {
+        let mut p = planned();
+        if p.ready.iter().any(|r| r.0 == id) {
+            return Ok(());
+        }
+        p.busy = Some(id.clone());
+    }
+    let done = good(dir, &id);
+    let mut p = planned();
+    p.busy = None;
+    PLAN.1.notify_all();
+    let start = done?;
+    if p.ready.len() >= READY {
+        p.ready.remove(0);
+    }
+    p.ready.push((id, start, Instant::now()));
+    Ok(())
+}
+/// What was made ready. If that is just being done, it is waited for.
+fn ready(id: &str) -> Option<Start> {
+    let mut p = planned();
+    while p.busy.as_deref() == Some(id) {
+        p = PLAN.1.wait(p).unwrap_or_else(|e| e.into_inner());
+    }
+    p.ready.iter().find(|r| r.0 == id && r.2.elapsed() < GOOD).map(|r| r.1.clone())
 }
 /// Twice, as the server refuses a piece now and then.
 fn part(url: &str, from: u64, many: u64) -> Tried<(Vec<u8>, Option<u64>)> {
@@ -189,7 +270,7 @@ fn part(url: &str, from: u64, many: u64) -> Tried<(Vec<u8>, Option<u64>)> {
 }
 /// An address that works, how large the file is, and its first piece. YouTube has some that only give the first
 /// minute, about one in six, so the end is asked for as well; a new one is most likely good.
-fn good(dir: &Path, id: &str) -> Tried<(Place, u64, Vec<u8>)> {
+fn good(dir: &Path, id: &str) -> Tried<Start> {
     let once = |solve: bool| -> Tried<_> {
         let p = find(dir, id, solve)?;
         let whole = || -> Tried<_> {
@@ -222,15 +303,43 @@ fn good(dir: &Path, id: &str) -> Tried<(Place, u64, Vec<u8>)> {
 }
 pub fn song(dir: PathBuf, id: String) -> sound::Open {
     Box::new(move || {
-        let (p, size, first) = good(&dir, &id)?;
+        let (p, size, first) = ready(&id).map_or_else(|| good(&dir, &id), Ok)?;
         let length = (p.length > 0.0).then_some(p.length);
         // An address may also become old while the song is paused.
         let anew = move || {
             known(|k| k.remove(&id));
+            planned().ready.retain(|r| r.0 != id);
             good(&dir, &id).ok().filter(|n| n.1 == size).map(|n| n.0.url)
         };
         Ok(sound::Source { media: Box::new(Far::new(p.url, size, first, anew)), length })
     })
+}
+
+/// All of a song, to be kept. `still`: whether somebody wants it.
+pub fn whole(dir: &Path, id: &str, to: &mut fs::File, still: &dyn Fn() -> bool) -> Tried<()> {
+    let (mut p, size, first) = ready(id).map_or_else(|| good(dir, id), Ok)?;
+    to.write_all(&first)?;
+    let (mut at, mut tries) = (first.len() as u64, 0);
+    while at < size {
+        if !still() {
+            return Err("nobody wants it".into());
+        }
+        match part(&p.url, at, (2 * PIECE).min(size - at)) {
+            Ok((b, _)) if !b.is_empty() => {
+                to.write_all(&b)?;
+                (at, tries) = (at + b.len() as u64, 0);
+            }
+            other => {
+                tries += 1;
+                if tries > 3 {
+                    return Err(other.err().unwrap_or_else(|| "nothing came".into()));
+                }
+                known(|k| k.remove(id));
+                p = good(dir, id).ok().filter(|n| n.1 == size).ok_or("it is another file now")?.0;
+            }
+        }
+    }
+    Ok(to.sync_all()?)
 }
 
 const PIECE: u64 = 256 << 10;
@@ -384,5 +493,25 @@ mod tests {
         assert!(why("ERROR: [youtube] x: Video unavailable").contains("not available"));
         assert!(why("ERROR: Sign in to confirm you’re not a bot").contains("just now"));
         assert!(why("ERROR: Sign in to confirm your age").contains("account"));
+    }
+    /// `RUSTY_TOOLS` is a folder with `tools`. Each song is begun as usual, and another one after it was made ready.
+    #[test]
+    #[ignore = "asks YouTube"]
+    fn songs_made_ready_begin_at_once() {
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let dir = PathBuf::from(std::env::var("RUSTY_TOOLS").unwrap());
+        let begin = |id: &str| {
+            let t = Instant::now();
+            song(dir.clone(), id.into())().map(|_| t.elapsed().as_millis()).map_err(|e| e.to_string())
+        };
+        println!("cold {:?}", begin("9Bp8jTqyjJI"));
+        let next = ["f3JzHb6XGUc", "JGwWNGJdvx8"];
+        plan(&dir, next.iter().map(|id| crate::web::path("youtube", id, "a - b")).collect(), false);
+        let t = Instant::now();
+        while planned().runs && t.elapsed().as_secs() < 50 {
+            thread::sleep(Duration::from_millis(100));
+        }
+        println!("made ready in {:?}", t.elapsed());
+        next.iter().for_each(|id| println!("ready {:?}", begin(id)));
     }
 }

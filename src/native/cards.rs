@@ -96,6 +96,8 @@ pub(super) enum Act {
     Details,
     Rename,
     Recycle,
+    Keep,
+    Drop,
 }
 
 /// A line of text that somebody writes.
@@ -587,6 +589,11 @@ impl Player {
                 note: "Covers send the names of songs without one to Deezer and YouTube, and for those they do not know a code made of their sound to AcoustID. Lyrics send the artist and title of the songs you play to LRCLIB and YouTube Music, and Arabic ones to Deezer for their other spelling. The search at the top sends what you write to YouTube Music, and to YouTube if little is found there.",
             },
             Group {
+                title: "Songs from the web",
+                cells: vec![switch("offline", 0x5ac8fa, "Keep played songs offline", "offline", on("offline", false))],
+                note: "Kept songs play without the internet and begin at once. They need about 1 MB a minute, and are for your own ears only. A right click on a song keeps just that one, or removes it again.",
+            },
+            Group {
                 title: "For you",
                 cells: vec![switch("tile-star", 0xff2d92, "Suggest songs", "suggest", on("suggest", true))],
                 note: "Counts on this PC what you play. Point at the record on the desktop, and three songs of the queue that could come next appear around it. Switching it off forgets the counts.",
@@ -610,6 +617,7 @@ impl Player {
                 cells: vec![
                     go("tile-pin", 0x0a84ff, "Pin to taskbar", Do::Pin),
                     switch("tile-stays", 0xff9500, "Keep playing when closed", "stays", on("stays", true)),
+                    switch("tile-battery", 0x34c759, "Save power on battery", "spares", on("spares", true)),
                     switch("tile-bell", 0xff3b30, "Update automatically", "updates", on("updates", true)),
                     Cell { tile: "tile-update", color: 0x34c759, label: "Check for updates".into(), kind: Kind::State(self.news.state.clone()), act: Some(Do::News) },
                     go("tile-back", 0x8e8e93, "Open the old player", Do::Before),
@@ -870,7 +878,15 @@ impl Player {
                 item("path", "Copy the path", Act::CopyPath),
             ]);
         } else {
-            all.extend([item("web", format!("Open on {}", t.format()), Act::Web), None, item("path", "Copy the link", Act::CopyPath)]);
+            all.extend([item("web", format!("Open on {}", t.format()), Act::Web)]);
+            all.push(if self.keeper.has(path) {
+                item("offline", "Remove the offline copy", Act::Drop)
+            } else if self.keeper.comes(path) {
+                item("offline", "Stop keeping it offline", Act::Drop)
+            } else {
+                item("offline", "Keep offline", Act::Keep)
+            });
+            all.extend([None, item("path", "Copy the link", Act::CopyPath)]);
         }
         all.extend([item("music", "Copy the name", Act::CopyName), None]);
         if !t.artist.is_empty() {
@@ -1082,7 +1098,7 @@ impl Player {
         match what {
             Do::Done => self.close(),
             Do::Toggle(name) => {
-                let on = !self.prefs.on(name, !matches!(name, "calm" | "deskOver"));
+                let on = !self.prefs.on(name, !matches!(name, "calm" | "deskOver" | "offline"));
                 self.prefs.set(name, on);
                 match name {
                     "calm" => self.set_calm(on),
@@ -1222,6 +1238,12 @@ impl Player {
             }
             Act::First | Act::Last => self.move_to(i, if act == Act::First { 0 } else { self.files.len() - 1 }),
             Act::Remove => self.remove(i),
+            Act::Keep => self.keeper.keep(&path),
+            Act::Drop => {
+                if self.keeper.forget(&path).is_err() {
+                    self.say("The song is being played");
+                }
+            }
             Act::More => {
                 self.queue_open = true;
                 (self.find, self.scroll) = (self.files[i].artist.clone(), 0.0);

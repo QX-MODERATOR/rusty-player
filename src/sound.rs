@@ -33,7 +33,7 @@ use windows::Win32::{
     },
 };
 
-type Tried<T> = Result<T, Box<dyn std::error::Error>>;
+pub type Tried<T> = Result<T, Box<dyn std::error::Error>>;
 type Pair = [f32; 2];
 pub const RATE: u32 = 48000;
 const READY: usize = RATE as usize / 2;

@@ -7,6 +7,7 @@ mod glass;
 mod heed;
 mod history;
 mod inherit;
+mod keep;
 mod listen;
 mod lyrics;
 mod music;
@@ -15,6 +16,7 @@ mod native;
 mod online;
 mod opus;
 mod pin;
+mod power;
 mod remote;
 mod scribe;
 mod search;
@@ -269,6 +271,8 @@ enum Action {
     Written(PathBuf, String),
     /// It is laid down, and can be used.
     Writes,
+    /// This song is here now, without the internet, or why it is not.
+    Kept(PathBuf, Option<String>),
     /// What the sound of the native player does.
     Sound(sound::Heard),
     /// A few words for the user.
