@@ -1,13 +1,18 @@
-//! The words of a song. LRCLIB is asked for them, once, with the
-//! artist and the title and nothing else. They are only taken for a recording that is as long as this one, or
-//! every line would come at the wrong time.
+//! The words of a song. Those in the file, or beside it, come first. Then LRCLIB is asked for them, once, with
+//! the artist and the title and nothing else, and YouTube Music if it has none. Their times are only taken for a
+//! recording that is as long as this one, or every line would come at the wrong moment.
 use crate::{
     name::clean,
-    online::{extra, get, queries, said, Tried},
+    online::{extra, get, noise, post_json, queries, said, words, Tried},
     remote,
     song::escape,
+    web,
 };
-use serde_json::Value;
+use lofty::{
+    file::TaggedFileExt,
+    tag::{Accessor, ItemKey},
+};
+use serde_json::{json, Value};
 use std::{collections::HashSet, fs, path::Path, time::Duration};
 
 /// How many seconds longer or shorter the same recording may be.
@@ -20,12 +25,19 @@ const PACE: Duration = Duration::from_millis(350);
 const SHELF: usize = 1000;
 
 /// Written for a song nobody knew; another one when it is looked for in a better way.
-const UNKNOWN: &[u8] = b"2";
+const UNKNOWN: &[u8] = b"3";
 /// Without times it does not matter much how long a video goes on before and after the song.
 const FAR: f64 = 60.0;
 
 /// They are kept in this folder. Those without a time in front of the lines are only to be read.
 pub fn bring(dir: &Path, song: &Path, seconds: f64) -> Tried<Option<String>> {
+    let tags = web::of(song).is_none().then(|| lofty::read_from_path(song).ok()).flatten();
+    let tag = tags.as_ref().and_then(|t| t.primary_tag().or(t.first_tag()));
+    let beside = web::of(song).is_none().then(|| fs::read_to_string(song.with_extension("lrc")).ok()).flatten();
+    let inside = tag.and_then(|t| [ItemKey::Lyrics, ItemKey::UnsyncLyrics].into_iter().find_map(|k| t.get_string(k))).map(str::to_owned);
+    if let Some(own) = [beside, inside].into_iter().flatten().find(|w| w.lines().filter(|l| !l.trim().is_empty()).count() > 3) {
+        return Ok(Some(own));
+    }
     let file = dir.join(remote::id(song) + ".lrc");
     let none = file.with_extension("none");
     let recent = |f: &Path| fs::metadata(f).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e < AGAIN));
@@ -37,7 +49,9 @@ pub fn bring(dir: &Path, song: &Path, seconds: f64) -> Tried<Option<String>> {
     if fs::read(&none).is_ok_and(|b| b == UNKNOWN) && recent(&none) {
         return Ok(None);
     }
-    let found = look(&song.file_stem().unwrap_or_default().to_string_lossy(), seconds)?.or(kept);
+    // The file may know better than its name whose song it is.
+    let told = tag.and_then(|t| Some((t.artist()?, t.title()?))).filter(|(a, t)| !a.trim().is_empty() && !t.trim().is_empty()).map(|(a, t)| format!("{} - {}", a.trim(), t.trim()));
+    let found = look(&song.file_stem().unwrap_or_default().to_string_lossy(), told.as_deref(), seconds)?.or(kept);
     fs::create_dir_all(dir)?;
     let Some(words) = found else {
         fs::write(none, UNKNOWN)?;
@@ -75,8 +89,27 @@ fn bare(words: &str) -> String {
     words.lines().map(line).collect::<Vec<_>>().join("\n").trim().to_owned()
 }
 /// With times if there are any, or else without.
-fn look(stem: &str, seconds: f64) -> Tried<Option<String>> {
-    let names = versions(stem);
+fn look(stem: &str, told: Option<&str>, seconds: f64) -> Tried<Option<String>> {
+    let mut names = versions(stem);
+    if let Some(told) = told.filter(|t| !names.iter().any(|n| words(n) == words(t))) {
+        names.insert(names.len().min(1), told.to_owned());
+    }
+    let there = libraries(&names, seconds);
+    if let Ok(Some(found)) = &there {
+        if timed(found) {
+            return there;
+        }
+    }
+    let more = tube(stem, told, seconds);
+    match (there, more) {
+        (_, Ok(Some(found))) if timed(&found) => Ok(Some(found)),
+        (Ok(Some(found)), _) | (_, Ok(Some(found))) => Ok(Some(found)),
+        (Err(e), _) | (_, Err(e)) => Err(e),
+        _ => Ok(None),
+    }
+}
+/// What everybody wrote down together.
+fn libraries(names: &[String], seconds: f64) -> Tried<Option<String>> {
     let (mut asked, mut read) = (HashSet::new(), None);
     let mut ask = |name: &str| -> Tried<Option<String>> {
         for q in queries(name) {
@@ -96,7 +129,7 @@ fn look(stem: &str, seconds: f64) -> Tried<Option<String>> {
         }
         Ok(None)
     };
-    for name in &names {
+    for name in names {
         if let Some(words) = ask(name)? {
             return Ok(Some(words));
         }
@@ -115,6 +148,164 @@ fn look(stem: &str, seconds: f64) -> Tried<Option<String>> {
         }
     }
     Ok(read)
+}
+/// Words around the name of a song that keep it from being found.
+const BESIDES: [&str; 22] = [
+    "remix",
+    "rimix",
+    "bass",
+    "boosted",
+    "slowed",
+    "reverb",
+    "sped",
+    "tiktok",
+    "tik",
+    "tok",
+    "full",
+    "song",
+    "remastered",
+    "حصريا",
+    "حصرياً",
+    "شيلة",
+    "شيله",
+    "مهرجان",
+    "اغنية",
+    "أغنية",
+    "كلمات",
+    "طرب",
+];
+const MUSIC: &str = "https://music.youtube.com/youtubei/v1/";
+/// Only songs, not videos or albums.
+const SONGS: &str = "EgWKAQIIAWoMEA4QChADEAQQCRAF";
+/// One of its programs gets the lines with their times, the other one without.
+fn asks(phone: bool, more: Value) -> Value {
+    let (name, version) = if phone { ("ANDROID_MUSIC", "7.21.50") } else { ("WEB_REMIX", "1.20250101.01.00") };
+    let mut all = json!({"context": {"client": {"clientName": name, "clientVersion": version, "hl": "en"}}});
+    for (k, v) in more.as_object().into_iter().flatten() {
+        all[k] = v.clone();
+    }
+    all
+}
+/// Everything with this name, wherever it is.
+fn every<'a>(v: &'a Value, name: &str, out: &mut Vec<&'a Value>) {
+    match v {
+        Value::Object(all) => all.iter().for_each(|(k, v)| if k == name { out.push(v) } else { every(v, name, out) }),
+        Value::Array(all) => all.iter().for_each(|v| every(v, name, out)),
+        _ => (),
+    }
+}
+fn all<'a>(v: &'a Value, name: &str) -> Vec<&'a Value> {
+    let mut out = vec![];
+    every(v, name, &mut out);
+    out
+}
+fn runs(v: &Value) -> String {
+    v["runs"].as_array().into_iter().flatten().filter_map(|r| r["text"].as_str()).collect()
+}
+struct Known {
+    id: String,
+    title: String,
+    artist: String,
+    long: f64,
+}
+/// The songs on a page of results.
+fn known(page: &Value) -> Vec<Known> {
+    let one = |song: &&Value| {
+        let mut rows = song["flexColumns"].as_array()?.iter().map(|c| runs(&c["musicResponsiveListItemFlexColumnRenderer"]["text"]));
+        let (title, about) = (rows.next()?, rows.next()?);
+        let parts: Vec<&str> = about.split(" • ").collect();
+        let long = parts.last()?.split(':').try_fold(0.0, |all, p| Some(all * 60.0 + p.trim().parse::<f64>().ok()?))?;
+        Some(Known { id: all(song, "videoId").first()?.as_str()?.to_owned(), title, artist: parts[0].to_owned(), long })
+    };
+    all(page, "musicResponsiveListItemRenderer").iter().filter_map(one).take(8).collect()
+}
+/// What a song is called there says little in a messy name, but hardly another one with some of it is just as long.
+fn tube(stem: &str, told: Option<&str>, seconds: f64) -> Tried<Option<String>> {
+    let (title, artist) = clean(stem);
+    let whole = if artist.is_empty() { title } else { format!("{artist} - {title}") };
+    let mut asked = HashSet::new();
+    let mut read = None;
+    // All of it first; then without what comes after guests and brackets.
+    for name in told.into_iter().chain([whole.trim()]) {
+        let mut all = queries(name);
+        // What somebody did with the song, and what kind it is.
+        let short: Vec<&str> = all.first().into_iter().flat_map(|q| q.split(' ')).filter(|w| !BESIDES.contains(w)).collect();
+        all.insert(all.len().min(1), short.join(" "));
+        for q in all.into_iter().take(3) {
+            if q.chars().filter(|c| c.is_alphabetic()).count() < 4 || !asked.insert(q.clone()) {
+                continue;
+            }
+            let page = post_json(&format!("{MUSIC}search?prettyPrint=false"), &asks(false, json!({"query": q, "params": SONGS})))?;
+            let mut songs: Vec<_> = known(&page)
+                .into_iter()
+                .filter_map(|k| {
+                    let off = (k.long - seconds).abs();
+                    let sure = extra(name, &k.title, &k.artist).or_else(|| sounds(name, &k.title, &k.artist).then_some(9)).filter(|_| off <= FAR);
+                    Some((off > NEAR, sure.or_else(|| fits(name, &k.title, &k.artist, off))?, off, k))
+                })
+                .collect();
+            songs.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)).then(a.2.total_cmp(&b.2)));
+            for (other, _, _, k) in songs.iter().take(2) {
+                match sheet(&k.id)? {
+                    Some(found) if timed(&found) && !other => return Ok(Some(found)),
+                    Some(found) => read = read.or(Some(bare(&found)).filter(|f| !f.is_empty())),
+                    None => (),
+                }
+            }
+        }
+    }
+    Ok(read)
+}
+/// The words of one song there.
+fn sheet(id: &str) -> Tried<Option<String>> {
+    let page = post_json(&format!("{MUSIC}next?prettyPrint=false"), &asks(false, json!({"videoId": id, "isAudioOnly": true})))?;
+    let Some(place) = all(&page, "browseId").into_iter().filter_map(Value::as_str).find(|b| b.starts_with("MPLY")) else { return Ok(None) };
+    let browse = |phone: bool| post_json(&format!("{MUSIC}browse?prettyPrint=false"), &asks(phone, json!({"browseId": place})));
+    // If the times are not to be had, the words still are.
+    if let Some(found) = browse(true).ok().and_then(|p| lines(&p)) {
+        return Ok(Some(found));
+    }
+    let page = browse(false)?;
+    Ok(all(&page, "musicDescriptionShelfRenderer").first().map(|d| runs(&d["description"]).replace('\r', "")).filter(|w| !w.trim().is_empty()))
+}
+fn lines(page: &Value) -> Option<String> {
+    let mut out = String::new();
+    for l in all(page, "timedLyricsData").first()?.as_array()? {
+        let at = l["cueRange"]["startTimeMilliseconds"].as_str()?.parse::<u64>().ok()? / 10;
+        // A note is a pause.
+        let words = l["lyricLine"].as_str()?.trim().trim_matches('♪').trim();
+        out += &format!("[{:02}:{:02}.{:02}]{words}\n", at / 6000, at / 100 % 60, at % 100);
+    }
+    (out.lines().filter(|l| !l.ends_with(']')).count() > 3).then_some(out)
+}
+/// Whether a song that is just as long is this one, though the name says much else, or in other letters.
+fn fits(name: &str, title: &str, artist: &str, off: f64) -> Option<usize> {
+    let script = |s: &str| s.chars().any(arabic);
+    let of = |s: &str| {
+        let one = |w: String| Some(sound(&w)).filter(|s| s.len() > 1).unwrap_or(w);
+        words(s).into_iter().filter(|w| !noise(w)).map(one).collect::<HashSet<_>>()
+    };
+    let (mine, song) = (of(name), of(title.split(['(', '[']).next().unwrap_or(title)));
+    // One of them is enough, or a guest.
+    let guests = title.split_once("feat. ").map_or("", |g| g.1);
+    let all: Vec<HashSet<String>> = artist.split([',', '&']).chain(guests.split([',', '&', ')'])).map(of).filter(|b| !b.is_empty()).collect();
+    let (here, his) = (song.intersection(&mine).count(), all.iter().find(|b| b.is_subset(&mine)));
+    let whole = here == song.len() && here > 0;
+    // If the name says whose song it is, the title has to be on the other side, and somebody like that sings it.
+    let like = |a: &str, b: &str| a.len() > 2 && b.len() > 2 && (a.starts_with(b) || b.starts_with(a));
+    let known = |b: &HashSet<String>| b.iter().any(|b| mine.iter().any(|m| like(m, b)));
+    let beside = name.split_once(" - ").is_none_or(|(_, t)| song.is_subset(&of(t)) && (all.iter().any(known) || script(artist) != script(name)));
+    match () {
+        // Both are there: then it is that song, in whatever version.
+        _ if his.is_some() && whole && off <= 300.0 => Some(10),
+        // Others sing it as well.
+        _ if off > NEAR => (whole && beside && here > 2 && off <= 90.0).then_some(50),
+        _ if his.is_some() && here * 2 >= song.len() && here > 0 => Some(20),
+        _ if whole && beside && (here > 1 || here * 2 >= mine.len() || off <= 1.0) => Some(30),
+        // A title in other letters may be a translation.
+        _ if his.is_some_and(|b| b.len() > 1) && off <= 1.5 && script(title) != script(name) => Some(40),
+        _ => None,
+    }
 }
 /// The words that belong to this song, from the recording that is the most alike. With their times if it is as long.
 fn best(name: &str, seconds: f64, found: &[Value]) -> Option<String> {
@@ -277,6 +468,32 @@ mod tests {
         assert_eq!((apart("dhktdn", "dhktn"), apart("", "ab"), apart("ab", "ab")), (1, 2, 0));
     }
     #[test]
+    fn a_song_that_is_as_long_may_have_a_messy_name() {
+        let f = |name: &str, title: &str, by: &str, off: f64| fits(name, title, by, off).is_some();
+        assert!(f("Imagine Dragons  This is my kingdom come Demons", "Demons", "Imagine Dragons", 1.));
+        assert!(f("A5rass - Lessatni Janbi", "Lesatni Janbi", "akhras", 3.));
+        assert!(f("who are you calling for", "Who Are You Calling For?", "Rivo & Daytona", 1.));
+        assert!(f("مهرجان  سكران مش شايف  حمو بيكا - مودي امين", "Mahragan Sakran Mesh Shayef (feat. Mody Amin)", "Hamo Bika", 0.));
+        assert!(f("حسين الجسمي - بالبنط العريض", "Bel Bont El3areedh", "Hussain Aljassmi", 1.));
+        assert!(!f("حسين الجسمي - بالبنط العريض", "بشرة خير", "حسين الجسمي", 1.), "another one of the same artist");
+        assert!(!f("My girl, My girl - girl in red", "My Girl", "Somebody", 1.) && !f("My girl, My girl - girl in red", "The Girl in Red (Radio Edit)", "Daddy DJ", 1.));
+        assert!(f("WessamQ ft Al Rawi - ليش", "ليش", "Wessam Qutob", 0.) && f("don omar danza kuduro", "Danza Kuduro (Version MTO) (feat. Don Omar)", "Lucenzo", 280.));
+        assert!(f("Don Omar Danza Kuduro Rimix", "Danza Kuduro (feat. Lucenzo)", "Don Omar", 290.) && !f("Danza Kuduro", "Danza Kuduro", "Tonio", 9.));
+        assert!(!f("Every Hour", "Matushka", "Tatiana", 0.));
+        assert!(!f("one two three love four", "Love", "Somebody", 2.) && !f("", "", "", 0.));
+    }
+    #[test]
+    fn lines_of_another_shape() {
+        let cue = |at: &str, words: &str| json!({"lyricLine": words, "cueRange": {"startTimeMilliseconds": at}});
+        let page = json!({"a": [{"timedLyricsData": [cue("0", "♪"), cue("8520", "One"), cue("61230", "Two"), cue("70000", "Three"), cue("80000", "Four")]}]});
+        assert_eq!(lines(&page).unwrap(), "[00:00.00]\n[00:08.52]One\n[01:01.23]Two\n[01:10.00]Three\n[01:20.00]Four\n");
+        assert_eq!(lines(&json!({})), None);
+        let col = |t: &str| json!({"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": t}]}}});
+        let page = json!([{"musicResponsiveListItemRenderer": {"flexColumns": [col("Demons"), col("Imagine Dragons • Night Visions • 2:58")], "x": {"videoId": "abc"}}}]);
+        let k = &known(&page)[0];
+        assert_eq!((&k.id[..], &k.title[..], &k.artist[..], k.long), ("abc", "Demons", "Imagine Dragons", 178.0));
+    }
+    #[test]
     fn words_without_times_are_better_than_none() {
         let s = |d: f64, sung: &str, plain: &str| serde_json::json!({"trackName":"Hello","artistName":"Adele","duration":d,"syncedLyrics":sung,"plainLyrics":plain});
         let b = |all: &[Value]| best("Adele - Hello", 100., all);
@@ -291,7 +508,7 @@ mod tests {
     fn whose_words_are_found() {
         for line in fs::read_to_string(std::env::var("RUSTY_NAMES").unwrap()).unwrap().lines() {
             let (name, long) = line.split_once('\t').unwrap();
-            let found = look(name, long.parse().unwrap());
+            let found = look(name, None, long.parse().unwrap());
             println!(
                 "{name} -> {:?}",
                 found.map(|w| w.map(|w| (timed(&w), w.lines().find(|l| l.chars().filter(|c| c.is_alphabetic()).count() > 5).unwrap_or_default().to_owned()))).map_err(|e| e.to_string())
@@ -299,7 +516,32 @@ mod tests {
             std::thread::sleep(PACE);
         }
     }
-    use serde_json::json;
+    /// `RUSTY_HOME` is the folder of a player: which songs of its queue have words.
+    #[test]
+    #[ignore = "reads the queue"]
+    fn songs_without_words() {
+        use lofty::file::AudioFile;
+        let home = std::path::PathBuf::from(std::env::var("RUSTY_HOME").unwrap());
+        let all: Vec<std::path::PathBuf> = serde_json::from_slice(&fs::read(home.join("queue.json")).unwrap()).unwrap();
+        for p in all {
+            let f = home.join("lyrics").join(remote::id(&p) + ".lrc");
+            let state = if let Ok(w) = fs::read_to_string(&f) {
+                if timed(&w) {
+                    "timed"
+                } else {
+                    "plain"
+                }
+            } else if f.with_extension("none").exists() {
+                "none"
+            } else {
+                "never"
+            };
+            let tags = lofty::read_from_path(&p).ok();
+            let long = tags.as_ref().map_or(0.0, |t| t.properties().duration().as_secs_f64());
+            let tag = tags.as_ref().and_then(|t| t.primary_tag().or(t.first_tag()));
+            println!("Q\t{state}\t{}\t{long:.0}\t{}\t{}", p.file_stem().unwrap().to_string_lossy(), tag.and_then(|t| t.title()).unwrap_or_default(), tag.and_then(|t| t.artist()).unwrap_or_default());
+        }
+    }
     #[test]
     fn only_the_same_recording_has_the_right_times() {
         let one = |title: &str, by: &str, long: f64, words: &str| json!({"trackName":title,"artistName":by,"duration":long,"syncedLyrics":words});
@@ -318,7 +560,7 @@ mod tests {
     #[ignore = "asks LRCLIB"]
     fn lrclib_answers() {
         for (name, seconds) in [("Rick Astley - Never Gonna Give You Up", 213.0), ("Ed Sheeran - Shape of You", 234.0), ("Amr Diab - Tamally Maak", 268.0), ("Nobody Xyz - Nothing Qqq", 100.0)] {
-            let words = look(name, seconds).unwrap();
+            let words = look(name, None, seconds).unwrap();
             println!("{name}: {:?}", words.map(|w| (w.lines().count(), w.lines().next().unwrap_or_default().to_owned())));
         }
     }

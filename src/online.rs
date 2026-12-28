@@ -163,7 +163,6 @@ pub fn fresh(url: &str) -> Result<Vec<u8>> {
 pub fn get(url: &str) -> Result<Vec<u8>> {
     read(&client()?.GetBufferAsync(&Uri::CreateUri(&HSTRING::from(url))?)?.join()?)
 }
-/// Send a form. What comes back may be a refusal, which says why.
 /// So many bytes of a file from there on, and how many it has.
 pub fn part(url: &str, from: u64, many: u64) -> Tried<(Vec<u8>, Option<u64>)> {
     // The same connection for every piece.
@@ -182,8 +181,15 @@ pub fn part(url: &str, from: u64, many: u64) -> Tried<(Vec<u8>, Option<u64>)> {
     let bytes = read(&answer.Content()?.ReadAsBufferAsync()?.join()?)?;
     Ok((bytes, whole))
 }
+/// Send a form. What comes back may be a refusal, which says why.
 pub fn post(url: &str, form: &str) -> Result<Vec<u8>> {
-    let body = HttpStringContent::CreateFromStringWithEncodingAndMediaType(&HSTRING::from(form), UnicodeEncoding::Utf8, h!("application/x-www-form-urlencoded"))?;
+    send(url, form, h!("application/x-www-form-urlencoded"))
+}
+pub fn post_json(url: &str, body: &Value) -> Tried<Value> {
+    Ok(serde_json::from_slice(&send(url, &body.to_string(), h!("application/json"))?)?)
+}
+fn send(url: &str, body: &str, kind: &HSTRING) -> Result<Vec<u8>> {
+    let body = HttpStringContent::CreateFromStringWithEncodingAndMediaType(&HSTRING::from(body), UnicodeEncoding::Utf8, kind)?;
     let answer = client()?.PostAsync(&Uri::CreateUri(&HSTRING::from(url))?, &body)?.join()?;
     read(&answer.Content()?.ReadAsBufferAsync()?.join()?)
 }
@@ -315,11 +321,11 @@ fn alike(a: &str, b: &str) -> f32 {
 /// Words that say something about the file, not about the song.
 const NOISE: &str =
     " lyrics lyric letra official video audio music song hd hq 4k mv kbps visualizer visualiser clip explicit clean version remaster remastered full prod by ft feat featuring with and the a an x ";
-fn noise(w: &str) -> bool {
+pub fn noise(w: &str) -> bool {
     NOISE.contains(&format!(" {w} "))
 }
 /// Small letters without accents, so that everybody's spelling is the same.
-fn words(s: &str) -> Vec<String> {
+pub fn words(s: &str) -> Vec<String> {
     let s: Vec<u16> = s.chars().filter(|c| !"'’`".contains(*c)).collect::<String>().encode_utf16().collect();
     let mut apart = vec![0; s.len() * 4 + 16];
     let n = unsafe { NormalizeString(NormalizationKD, &s, Some(&mut apart)) };
