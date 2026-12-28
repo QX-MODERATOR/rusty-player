@@ -1,15 +1,40 @@
-// The words of the song that is on, line by line, in the place of its waveform or its cover.
+// The words of the song that is on, word by word, in the place of its waveform or its cover.
 let sung = null,
-  leafed = 0;
+  leafed = -Infinity;
 // A line comes a moment early, as one reads before one sings.
 const early = 0.3;
 function readLines(text) {
   const lines = [];
   for (const row of text.split(/\r?\n/)) {
-    const words = row.replace(/\[[^\]]*\]/g, "").trim();
-    for (const [, min, sec] of row.matchAll(/\[(\d+):(\d+(?:\.\d+)?)\]/g)) lines.push({ at: min * 60 + +sec, words });
+    const text = row.replace(/\[[^\]]*\]/g, ""),
+      words = text.replace(/<[\d:.]+>/g, " ").replace(/\s+/g, " ").trim();
+    for (const [, min, sec] of row.matchAll(/\[(\d+):(\d+(?:\.\d+)?)\]/g)) lines.push({ at: min * 60 + +sec, words, text });
   }
-  return lines.sort((a, b) => a.at - b.at);
+  lines.sort((a, b) => a.at - b.at);
+  // Something to wait with, when the singing begins late.
+  if (lines[0]?.at > 4) lines.unshift({ at: 0, words: "", text: "" });
+  lines.forEach((l, i) => (l.parts = timeWords(l, lines[i + 1]?.at ?? l.at + 6)));
+  return lines;
+}
+// When each word begins and ends. Some lyrics say so; for the others the time of the line is shared out,
+// more of it for long words.
+function timeWords(line, next) {
+  // Three dots count a pause down.
+  if (!line.words) return [0, 1, 2].map((i) => ({ word: "●", from: line.at + ((next - line.at) * i) / 3, to: line.at + ((next - line.at) * (i + 1)) / 3 }));
+  const told = [...line.text.matchAll(/<(\d+):(\d+(?:\.\d+)?)>([^<]*)/g)].map(([, m, s, w]) => ({ from: m * 60 + +s, word: w.trim() }));
+  if (told.some((t) => t.word) && told.every((t) => t.from >= line.at - 0.5 && t.from <= next + 0.5))
+    return told.map((t, i) => ({ ...t, to: told[i + 1]?.from ?? next })).filter((t) => t.word);
+  const words = line.words.split(" ").filter(Boolean),
+    size = (w) => w.replace(/[^\p{L}\p{N}]/gu, "").length + 1.5,
+    all = words.reduce((n, w) => n + size(w), 0);
+  // Nobody sings through the whole of a long pause.
+  const time = Math.min((next - line.at) * 0.92, 0.5 + all * 0.13);
+  let from = line.at;
+  return words.map((word) => {
+    const part = { word, from, to: from + (time * size(word)) / all };
+    from = part.to;
+    return part;
+  });
 }
 function clearLyrics() {
   sung = null;
@@ -25,11 +50,19 @@ function lyricsCame(id, text) {
     ...lines.map((l) => {
       const b = document.createElement("button");
       b.dir = "auto";
-      b.textContent = l.words || "♪";
+      if (!l.words) {
+        b.className = "rest";
+        b.setAttribute("aria-label", "Music");
+      }
+      l.parts.forEach((p, i) => {
+        p.box = document.createElement("span");
+        p.box.textContent = p.word;
+        b.append(i ? " " : "", p.box);
+      });
       b.onclick = () => {
-        leafed = 0;
+        leafed = -Infinity;
         media.currentTime = l.at;
-        singAlong();
+        keepSinging();
       };
       return b;
     }),
@@ -43,9 +76,31 @@ function showSheet() {
   $("sing").hidden = !open;
   body.toggleAttribute("data-sing", open);
   if (!open) return;
-  leafed = 0;
+  leafed = -Infinity;
   sung.on = -1;
   singAlong(true);
+  keepSinging();
+}
+// How much of every word of the line was sung.
+function singWords() {
+  const now = media.currentTime;
+  for (const p of sung?.lines[sung.on]?.parts || []) {
+    const part = Math.max(0, Math.min(1, (now - p.from) / Math.max(0.05, p.to - p.from))),
+      fill = calm ? (part > 0 ? 100 : 0) : Math.round(part * 100);
+    if (p.fill === fill) continue;
+    p.fill = fill;
+    p.box.style.setProperty("--sung", fill + "%");
+    p.box.classList.toggle("now", fill > 0 && fill < 100);
+  }
+}
+let singer = 0;
+function keepSinging() {
+  clearTimeout(singer);
+  singer = 0;
+  if (!sung || $("sing").hidden) return;
+  singAlong();
+  singWords();
+  if (!media.paused && seen && !document.hidden) singer = setTimeout(keepSinging, pause);
 }
 function singAlong(atOnce = false) {
   if (!sung || $("sing").hidden) return;
@@ -53,13 +108,24 @@ function singAlong(atOnce = false) {
   if (on === sung.on) return;
   const box = $("sing");
   box.children[sung.on]?.removeAttribute("aria-current");
+  for (const p of sung.lines[sung.on]?.parts || []) p.box.classList.remove("now");
   sung.on = on;
   const line = box.children[on];
   line?.setAttribute("aria-current", "true");
   // Not while somebody reads ahead.
   if (performance.now() - leafed < 4000) return;
   const top = line ? line.offsetTop - (box.clientHeight - line.offsetHeight) / 2 : 0;
-  box.scrollTo({ top, behavior: atOnce === true || calm ? "instant" : "smooth" });
+  const before = box.scrollTop;
+  box.scrollTo({ top, behavior: "instant" });
+  if (!atOnce && !calm) glide(box, on, box.scrollTop - before);
+}
+// The lines move up one after another, as if each pulled the next.
+function glide(box, on, way) {
+  if (Math.abs(way) < 1) return;
+  // After a leap to another part of the song they only come a short way.
+  way = Math.max(-90, Math.min(90, way));
+  for (let i = Math.max(0, on - 5); i < Math.min(box.children.length, on + 8); i++)
+    box.children[i].animate({ translate: ["0 " + way + "px", "0 0"] }, { duration: 620, delay: Math.max(0, i - on + 1) * 45, easing: "cubic-bezier(.22,1,.36,1)", fill: "backwards" });
 }
 $("singOpen").onclick = () => {
   prefs.sheet = $("sing").hidden;
@@ -67,7 +133,7 @@ $("singOpen").onclick = () => {
   if (!$("sing").hidden) animateIn($("sing"), { opacity: 0, translate: "0 10px" });
 };
 for (const event of ["wheel", "pointerdown"]) $("sing").addEventListener(event, () => (leafed = performance.now()), { passive: true });
-for (const event of ["timeupdate", "seeked"]) media.addEventListener(event, () => singAlong());
+for (const event of ["timeupdate", "seeked", "playing"]) media.addEventListener(event, () => singer || keepSinging());
 
 // Three songs of the queue that could come next, and why.
 const because = {

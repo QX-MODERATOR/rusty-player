@@ -7,7 +7,7 @@ The first public version of a small music player for Windows 11.
 - **Finds your music:** looks through your disks for songs and skips voice messages, games and recordings
 - **Album covers:** from the file, its folder or Deezer
 - **Recognises songs by their sound:** *Listen and identify* asks AcoustID what a recording is
-- **Lyrics:** line by line, if LRCLIB has them
+- **Lyrics:** word by word, if LRCLIB has them
 - **Suggestions:** three songs of your queue that could come next
 - **Easy listening:** blended songs, even loudness and a sleep timer
 - **Remembers your place:** opens on the same song, at the same second
@@ -24,6 +24,7 @@ The file is not signed yet, so Windows may show a warning.
 
 ### Known limits
 
+- Most lyrics only say when a line begins, so the time of each word is an estimate
 - Tested on very few computers so far
 - No automatic updates yet
 - Some formats depend on the codecs installed in Windows

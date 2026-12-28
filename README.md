@@ -11,7 +11,7 @@
 - **Finds your music.** *Find my songs* looks through all disks, usually in a few seconds. Voice messages, sounds of games and recordings are left out, and so are copies.
 - **Shows covers.** From the file, from a picture beside it, or from Deezer. A song without one gets a drawing that is always the same.
 - **Sounds good.** Songs blend into each other and are equally loud, and a sleep timer ends the evening quietly. The files are not changed.
-- **Shows lyrics** line by line, if [LRCLIB](https://lrclib.net) has them. Click a line to play from there.
+- **Shows lyrics** that light up word by word, if [LRCLIB](https://lrclib.net) has them. Click a line to play from there.
 - **Suggests what could come next** from your queue: what fits, what you forgot and what you never played.
 - **Remembers your place**, to the second.
 - **Looks the way you like.** Light and dark, three accents, glass, and a toolbar you can arrange.
