@@ -1,6 +1,15 @@
-# Rusty Music 0.1.15 (beta)
+# Rusty Music 0.1.16 (beta)
 
-New in the player written in Rust: **the record on the desktop is a real thing in space.** The graphics card draws its rim, its label and its needle of metal, with light that slides over the grooves and shadows that fall where they should. It leans towards the pointer, the bass pushes the light outwards, and high notes glitter on the rim. A new record falls from above and the old one is taken off. It rests while the music is paused; *Settings → Desktop → Record in 3D* switches back to the flat one.
+**The player written in Rust is now the one that opens.** It starts faster, needs less memory, and no longer needs WebView2. The first time, it brings over your queue, settings, covers, lyrics, counts and kept moments; the old player keeps its own. If something is missing, *Settings → Program → Open the old player* still has it for a version or two.
+
+- **The 3D record in the window:** songs from the web show it in place of their cover, and files have it beside *Waveform* and *Spectrum*. Click it to play or pause
+- **Songs from YouTube begin at once:** the next three are made ready while you listen, and so is the one you point at
+- **Keep songs offline:** a right click on a song from the web keeps it on this PC, and *Settings → Keep played songs offline* keeps all you play. It is off until you switch it on. YouTube's terms do not allow downloading without permission, so whether you use it is up to you
+- **Lyrics by AI** now work in this player too, in *Rusty Music AI*
+- **Gentle on the battery:** without the charger the 3D records are drawn half as often
+- A cover found while the song is playing now shows everywhere
+
+Since 0.1.15: **the record on the desktop is a real thing in space.** The graphics card draws its rim, its label and its needle of metal, with light that slides over the grooves and shadows that fall where they should. It leans towards the pointer, the bass pushes the light outwards, and high notes glitter on the rim. A new record falls from above and the old one is taken off. It rests while the music is paused; *Settings → Desktop → Record in 3D* switches back to the flat one.
 
 Since 0.1.14: songs from YouTube no longer hang on "Loading" in the player written in Rust. YouTube sometimes gives an address that only has the first minute; the player notices at once and asks for another one. If a video cannot be played, the same song is taken from another.
 
@@ -13,8 +22,6 @@ Since 0.1.13: **find any song, and a desktop record that looks real.**
 - **Lyrics that keep time:** the program listens to your file, and if its lyrics were timed for another recording, it moves them to where the singing is. Words no longer run ahead in slow songs. If it is not sure, use − and + beside *Lyrics*, or the keys `[` and `]`
 - The lyrics stay when you point at the record; they only step aside for the suggestions
 - If YouTube does not let a song play here, the same song is looked for in another video
-
-**The next player, written in Rust alone**, is still there to try: copy `rusty-music.exe`, name the copy `Rusty Music Native.exe` and open it. It does not need WebView2, and does not write lyrics with AI yet.
 
 ### Which file?
 

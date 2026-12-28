@@ -14,8 +14,9 @@
 - **Sounds good.** Songs blend into each other and are equally loud, and a sleep timer ends the evening quietly. The files are not changed.
 - **Finds any song:** write its name in the bar at the top, press Enter, and it plays from YouTube in the program.
 - **Shows lyrics** that light up word by word, from the file itself, [LRCLIB](https://lrclib.net) or YouTube Music, also for Arabic songs. Click a line to play from there. *Rusty Music AI* writes missing ones itself with [Whisper](https://github.com/ggml-org/whisper.cpp), on your PC.
+- **Keeps songs from the web offline,** if you want: one by one from their menu, or all that you play. It is off until you switch it on. YouTube's terms do not allow downloading without permission, so this is your decision.
 - **Goes on when you close it,** beside the clock.
-- **A record on your desktop**, behind your windows, that turns and glows with the music. Put the needle on to play and take it off to pause, turn the record to another part of the song, double-click to keep a moment, scroll to flick through what you played last. *Settings → Show on desktop* turns it off, and *Show over windows* lays it over other programs, clear of their buttons. Its words turn dark or light with what is behind them; for that the program looks at the brightness of that part of the screen, which never leaves your PC.
+- **A record in three dimensions** in the window, and **on your desktop**, behind your windows, that turns and glows with the music. Put the needle on to play and take it off to pause, turn the record to another part of the song, double-click to keep a moment, scroll to flick through what you played last. *Settings → Show on desktop* turns it off, and *Show over windows* lays it over other programs, clear of their buttons. Its words turn dark or light with what is behind them; for that the program looks at the brightness of that part of the screen, which never leaves your PC.
 - **Updates itself,** never in the middle of a song. You can turn that off.
 - **Suggests what could come next** from your queue: what fits, what you forgot and what you never played.
 - **Remembers your place**, to the second.
@@ -25,7 +26,7 @@ It plays MP3, WAV, FLAC, M4A, AAC, OGG, Opus, MP4 and WebM, as far as Windows ha
 
 ## Getting it
 
-Download `rusty-music.exe` from the [releases](https://github.com/QX-MODERATOR/rusty-player/releases) and open it, or `rusty-music-ai.exe` (about 590 MB), which also writes missing lyrics. Either is one file. It needs Windows 11 and the Microsoft Edge WebView2 Runtime, which is part of Windows 11. The file is not signed, so Windows may warn about it the first time.
+Download `rusty-music.exe` from the [releases](https://github.com/QX-MODERATOR/rusty-player/releases) and open it, or `rusty-music-ai.exe` (about 590 MB), which also writes missing lyrics. Either is one file. It needs Windows 11. The file is not signed, so Windows may warn about it the first time.
 
 ## Keys
 
@@ -64,7 +65,7 @@ There is no account and no telemetry. These are asked over the internet, and nob
 
 **Your Chrome history** is read only after you click *Allow*, and only while you have its window open. A copy of the history file is made in the folder below, only the YouTube and Spotify pages are read from it, and it is deleted right after. Nothing of it is kept or sent, except the songs you add or play, and the numbers of uncertain videos if you click *Let YouTube sort these*. *Stop reading* takes the permission back.
 
-What you played is counted on your computer only, for the suggestions. *Settings → Suggest songs* turns that off and forgets it. Everything is kept in `%LOCALAPPDATA%\Rusty Player`; delete that folder to remove it all.
+What you played is counted on your computer only, for the suggestions. *Settings → Suggest songs* turns that off and forgets it. Everything is kept in `%LOCALAPPDATA%\Rusty Player Native`, and what the player before 0.1.16 had in `%LOCALAPPDATA%\Rusty Player`; delete both folders to remove it all.
 
 *Listen and identify* in the menu of a song asks AcoustID as well, whenever you click it.
 
@@ -78,19 +79,17 @@ cargo run --release
 
 The program is then `target\release\rusty-music.exe`. `cargo test` and `cargo clippy --all-targets` check it. `cargo run -- --smoke one.wav two.wav` plays two files silently in a profile of its own and says whether that worked.
 
-Rust owns the window, the files and what goes over the internet; the page in `src` is drawn by WebView2, which also plays the sound. The logo is rendered by the small path tracer in [`assets/logo`](assets/logo).
+All of it is Rust: Windows puts the layers of the window together (`src/native`), the graphics card draws the record (`src/native/disc`), and the sound is decoded by [Symphonia](https://github.com/pdeljanov/Symphonia). Songs from YouTube are found with [yt-dlp](https://github.com/yt-dlp/yt-dlp), which the player fetches when it is needed first. The logo is rendered by the small path tracer in [`assets/logo`](assets/logo).
 
-AcoustID needs a [key for applications](https://acoustid.org/new-application), which is free. The releases have one. For your own build, set `ACOUSTID_KEY` while building, or put the key in `%LOCALAPPDATA%\Rusty Player\acoustid.key`. Without a key nothing is asked there.
+AcoustID needs a [key for applications](https://acoustid.org/new-application), which is free. The releases have one. For your own build, set `ACOUSTID_KEY` while building, or put the key in `%LOCALAPPDATA%\Rusty Player Native\acoustid.key`. Without a key nothing is asked there.
 
-### The player without a page
+### The old player
 
-The player is being written anew in Rust alone, without WebView2. It is in the same program:
+Before 0.1.16 the player was a page drawn by WebView2. It is still in the program for a version or two, with a folder of its own:
 
 ```
-rusty-music.exe --native
+rusty-music.exe --page
 ```
-
-It has a folder of its own, and starts with your queue and your settings. It does not write lyrics with AI yet.
 
 ## Licence
 
