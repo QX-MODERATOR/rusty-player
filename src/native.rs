@@ -13,7 +13,7 @@ use crate::{
     cover::Art,
     draw::{decode, rect, Align, Bitmap, Gfx, Layer, Painter, Rect, TextStyle, MONO},
     glass::Glass,
-    heed, history, kind, lyrics, online, pin, remote, scan_folder,
+    heed, history, kind, lyrics, online, pin, remote, scan_folder, scribe,
     session::Session,
     song,
     sound::{self, Heard, Sound},
@@ -240,7 +240,7 @@ fn taken_over(old: &Value, songs: &[PathBuf]) -> Value {
         let inner = || serde_json::from_str::<Value>(text).unwrap_or_default();
         let yes = Value::from(!matches!(text, "false" | "no"));
         match &name[..] {
-            "blend" | "calm" | "chrome" | "desk" | "deskDeep" | "deskHands" | "deskOver" | "level" | "online" | "stays" | "suggest" | "told" | "updates" => all[name] = yes,
+            "blend" | "calm" | "chrome" | "desk" | "deskDeep" | "deskHands" | "deskOver" | "level" | "online" | "stays" | "suggest" | "told" | "scribe" | "updates" => all[name] = yes,
             "singing" => all["lyrics"] = yes,
             "lyrics" => all["words"] = yes,
             "display" => all["spectrum"] = (text == "spectrum").into(),
@@ -379,6 +379,10 @@ struct Player {
     levels: [f32; BANDS],
     spectrum: bool,
     sheet: Sheet,
+    /// Whether Whisper is there to write down what nobody has written, who does it, and whether it does now.
+    writes: bool,
+    scribe: scribe::Scribe,
+    writing: bool,
     singing: bool,
     /// How far the words are scrolled, and when somebody did it by hand.
     leaf: f32,
@@ -535,6 +539,7 @@ impl Player {
         self.turn += 1;
         self.new_film();
         (self.ready, self.blended) = (false, false);
+        self.stop_writing();
         (self.sheet, self.leaf, self.leafed) = (Sheet::None, 0.0, None);
         self.envelope = [0.0; HISTORY];
         self.levels = [0.0; BANDS];
@@ -1965,7 +1970,10 @@ impl Player {
     }
     fn find_words(&mut self) {
         let length = self.sound.at().1;
-        let Some(t) = self.track().filter(|_| self.prefs.on("words", true)) else { return };
+        if !self.prefs.on("words", true) {
+            return self.write_words();
+        }
+        let Some(t) = self.track() else { return };
         let (path, dir, proxy) = (t.path.clone(), self.dir.join("lyrics"), self.proxy.clone());
         thread::spawn(move || {
             let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
@@ -1975,6 +1983,25 @@ impl Player {
             });
             let _ = proxy.send_event(Action::Words(path, words));
         });
+    }
+    /// Whisper listens to it, if it is a file, nobody else knows the words, and it may.
+    fn write_words(&mut self) {
+        let Some(t) = self.track().filter(|t| web::of(&t.path).is_none()) else { return };
+        if !self.writes || self.writing || !self.prefs.on("scribe", true) || self.filmed() || !matches!(self.sheet, Sheet::None) {
+            return;
+        }
+        let (scribe, song, dir, proxy) = (self.scribe.clone(), t.path.clone(), self.dir.clone(), self.proxy.clone());
+        self.writing = true;
+        thread::spawn(move || {
+            if let Err(e) = scribe.write(&dir, &song, |words| drop(proxy.send_event(Action::Written(song.clone(), words)))) {
+                eprintln!("Cannot write down the lyrics {e}");
+            }
+        });
+    }
+    fn stop_writing(&mut self) {
+        if std::mem::take(&mut self.writing) {
+            self.scribe.stop();
+        }
     }
     /// A file is listened to once as a whole: how loud it is, and what it looks like.
     fn study(&self, length: f64) {
@@ -2151,19 +2178,29 @@ fn opened(dir: &Path, path: &Path) -> sound::Open {
     }
 }
 
-pub fn run(dir: PathBuf, mut given: Vec<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
+pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(), Box<dyn std::error::Error>> {
     // One that was out of the way stays there after an update.
     let (small, behind, away) = update::follows(&mut given);
-    pin::name(pin::NATIVE);
+    pin::name(name);
     update::clean();
     fs::create_dir_all(&dir)?;
     let asked = (given.first() == Some(&PathBuf::from("--play"))).then(|| given.get(1).map_or(String::new(), |id| id.to_string_lossy().into_owned()));
     // One that is open already does it.
+    let exe = std::env::current_exe()?;
+    let brings = scribe::brings(&exe, &dir);
     if asked.as_ref().map_or_else(|| remote::open(&dir, &given), |id| remote::ask(&dir, id)) {
+        // The one that is open finds it there.
+        if brings {
+            scribe::unpack(&exe, &dir)?;
+        }
         return Ok(());
     }
     if asked.is_some() {
         given.clear();
+    }
+    let page = dir.with_file_name("Rusty Player");
+    if let Err(e) = crate::inherit::all(&page, &dir) {
+        eprintln!("Cannot bring everything over {e}");
     }
     // What is typed, from Windows itself: the events of the window do not always say which letter it was.
     let typed: Rc<RefCell<Vec<u16>>> = Rc::default();
@@ -2258,6 +2295,14 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>) -> Result<(), Box<dyn std::err
     // The first time, the songs of the player with a page; that one keeps its own.
     let queue = Some(dir.join("queue.json")).filter(|q| q.exists()).unwrap_or_else(|| dir.with_file_name("Rusty Player").join("queue.json"));
     let files: Vec<PathBuf> = fs::read(queue).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
+    // It may have come over from the other player a moment ago.
+    if scribe::brings(&exe, &dir) {
+        let (tell, dir) = (proxy.clone(), dir.clone());
+        thread::spawn(move || match scribe::unpack(&exe, &dir) {
+            Ok(()) => drop(tell.send_event(Action::Writes)),
+            Err(e) => eprintln!("Cannot unpack Whisper {e}"),
+        });
+    }
     let session = Session::attach(window.hwnd(), proxy.clone()).map_err(|e| eprintln!("Windows media controls unavailable {e}")).ok();
     let volume = prefs.number("volume", 0.75) as f32;
     let mut p = Player {
@@ -2332,6 +2377,9 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>) -> Result<(), Box<dyn std::err
         peaks: [0.0; 2],
         levels: [0.0; BANDS],
         sheet: Sheet::None,
+        writes: scribe::ready(&dir),
+        scribe: scribe::Scribe::default(),
+        writing: false,
         leaf: 0.0,
         leafed: None,
         message: None,
@@ -2500,6 +2548,19 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>) -> Result<(), Box<dyn std::err
                     };
                     p.dirty = true;
                 }
+                Action::Words(path, None) if p.track().is_some_and(|t| t.path == path) => p.write_words(),
+                Action::Writes => {
+                    (p.writes, p.fresh) = (true, true);
+                    if p.ready {
+                        p.write_words();
+                    }
+                }
+                // Again and again, with more lines every time.
+                Action::Written(path, text) if p.writing && p.track().is_some_and(|t| t.path == path) => {
+                    if let Ok(v) = verses(&text) {
+                        (p.late, p.sheet, p.dirty) = (0.0, Sheet::Timed(v.into()), true);
+                    }
+                }
                 Action::Transport(what) => match what.as_str() {
                     "play" => p.play(true),
                     "pause" | "stop" => p.play(false),
@@ -2591,6 +2652,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>) -> Result<(), Box<dyn std::err
             },
             Event::LoopDestroyed => {
                 p.keep_place();
+                p.stop_writing();
                 p.tray = None;
             }
             Event::MainEventsCleared => {

@@ -15,9 +15,9 @@ use windows::{
 
 /// The name Windows knows this program by, wherever its file is and whatever that is called, and the one in the
 /// start menu. They never change, or what is pinned would be another program.
-type Name = (&'static str, &'static str);
+pub type Name = (&'static str, &'static str);
 pub const PLAYER: Name = ("RustyMusic.Player", "Rusty Music");
-/// The player without a page, as long as there are both.
+/// The same, as a file of its own beside the player with a page.
 pub const NATIVE: Name = ("RustyMusic.Native", "Rusty Music Native");
 static NAME: OnceLock<Name> = OnceLock::new();
 fn own() -> Name {

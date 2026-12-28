@@ -57,6 +57,8 @@ pub(super) enum Do {
     Keys,
     Done,
     Reset,
+    /// The player with a page.
+    Before,
     Show(usize),
     Up(usize),
     Down(usize),
@@ -577,7 +579,11 @@ impl Player {
             },
             Group {
                 title: "Online",
-                cells: vec![switch("image", 0x34c759, "Find covers", "online", on("online", true)), switch("tile-words", 0xffb800, "Find lyrics", "words", on("words", true))],
+                cells: {
+                    let mut all = vec![switch("image", 0x34c759, "Find covers", "online", on("online", true)), switch("tile-words", 0xffb800, "Find lyrics", "words", on("words", true))];
+                    all.extend(self.writes.then(|| switch("tile-scribe", 0xaf52de, "Write missing lyrics (AI)", "scribe", on("scribe", true))));
+                    all
+                },
                 note: "Covers send the names of songs without one to Deezer and YouTube, and for those they do not know a code made of their sound to AcoustID. Lyrics send the artist and title of the songs you play to LRCLIB and YouTube Music, and Arabic ones to Deezer for their other spelling. The search at the top sends what you write to YouTube Music, and to YouTube if little is found there.",
             },
             Group {
@@ -606,6 +612,7 @@ impl Player {
                     switch("tile-stays", 0xff9500, "Keep playing when closed", "stays", on("stays", true)),
                     switch("tile-bell", 0xff3b30, "Update automatically", "updates", on("updates", true)),
                     Cell { tile: "tile-update", color: 0x34c759, label: "Check for updates".into(), kind: Kind::State(self.news.state.clone()), act: Some(Do::News) },
+                    go("tile-back", 0x8e8e93, "Open the old player", Do::Before),
                 ],
                 note: "Closed, the player goes on beside the clock; right-click its icon to quit. It asks GitHub for a new version when it opens and every six hours, and changes to it once nothing plays.",
             },
@@ -1096,6 +1103,11 @@ impl Player {
                     "updates" => self.updates_changed(),
                     "words" if on => self.find_words(),
                     "words" => self.sheet = Sheet::None,
+                    "scribe" if on => self.write_words(),
+                    "scribe" if self.writing => {
+                        self.stop_writing();
+                        self.sheet = Sheet::None;
+                    }
                     _ => (),
                 }
             }
@@ -1122,6 +1134,15 @@ impl Player {
                     }
                 }
                 self.draw_record();
+            }
+            Do::Before => {
+                self.close();
+                self.play(false);
+                let open = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg("--page").spawn());
+                match open {
+                    Ok(_) => self.quit = true,
+                    Err(_) => self.say("The old player does not start"),
+                }
             }
             Do::Mode(i) => self.set_mode(i),
             Do::Hue(i) => {

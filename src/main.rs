@@ -6,6 +6,7 @@ mod draw;
 mod glass;
 mod heed;
 mod history;
+mod inherit;
 mod listen;
 mod lyrics;
 mod music;
@@ -312,12 +313,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return scribe::pack(&std::env::current_exe()?, folder, out);
         }
     }
-    // The player without a page, while it is being made. It has a folder of its own.
-    let named = std::env::current_exe().is_ok_and(|e| e.file_stem().is_some_and(|n| n.to_string_lossy().contains("Native")));
-    let asked = args.first() == Some(&PathBuf::from("--native"));
-    if named || asked {
+    // The player with a page is the one of before. It is there for a while, for those who ask for it.
+    let paged = args.first().is_some_and(|a| ["--page", "--smoke", "--smoke-window"].iter().any(|p| a.as_os_str() == *p));
+    if !paged {
+        if args.first() == Some(&PathBuf::from("--native")) {
+            args.remove(0);
+        }
+        // Files called like this had both beside each other, and may be pinned under their own name.
+        let named = std::env::current_exe().is_ok_and(|e| e.file_stem().is_some_and(|n| n.to_string_lossy().contains("Native")));
         let own = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("Missing LOCALAPPDATA")?).join("Rusty Player Native");
-        return native::run(own, args.split_off(asked as usize));
+        return native::run(own, args, if named { pin::NATIVE } else { pin::PLAYER });
+    }
+    if args.first() == Some(&PathBuf::from("--page")) {
+        args.remove(0);
     }
     // One that was out of the way stays there after an update.
     let (small, behind, away) = update::follows(&mut args);

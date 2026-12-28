@@ -130,7 +130,7 @@ fn says(exe: &Path) -> Option<String> {
 pub fn restart(small: bool, behind: bool, away: bool) -> io::Result<()> {
     let mut next = Command::new(std::env::current_exe().map(|e| if e.exists() { e } else { back(&e) })?);
     // The same player again, however it was opened.
-    next.args((std::env::args_os().nth(1).as_deref() == Some("--native".as_ref())).then_some("--native"));
+    next.args(std::env::args_os().nth(1).filter(|a| a == "--native" || a == "--page"));
     next.args(["--updated", &std::process::id().to_string()]);
     next.args(small.then_some("small")).args(behind.then_some("behind")).args(away.then_some("away")).spawn().map(drop)
 }

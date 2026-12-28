@@ -78,6 +78,18 @@ impl Plays {
         let c = self.songs.entry(id.to_owned()).or_default();
         (c.times, c.last) = (c.times + 1, now);
     }
+    /// What another player on this computer has counted.
+    pub fn join(&mut self, other: Plays) {
+        for (id, c) in other.songs {
+            let own = self.songs.entry(id).or_default();
+            (own.times, own.last) = (own.times + c.times, own.last.max(c.last));
+        }
+        for (id, next) in other.after {
+            let own = self.after.entry(id).or_default();
+            next.into_iter().for_each(|(n, times)| *own.entry(n).or_default() += times);
+        }
+        self.since = [self.since, other.since].into_iter().filter(|s| *s > 0).min().unwrap_or(0);
+    }
     /// Somebody else counted before: Chrome.
     pub fn known(&mut self, id: &str, times: u32, last: u64) {
         let c = self.songs.entry(id.to_owned()).or_default();
