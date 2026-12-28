@@ -114,20 +114,30 @@
  <p>Voice messages, WhatsApp audio, ringtones and sounds of games are left out.</p>
  <button id="take" class="primary">Add</button>
 </div>
-<div id="recall" popover class="sheet" data-state="ask" aria-label="Songs from Chrome history">
- <div class="line"><h2>Songs from Chrome</h2><select id="recallWho" aria-label="Chrome profile" hidden></select><button popovertarget="recall" title="Close">×</button></div>
+<div id="recall" popover class="sheet" data-state="ask" aria-labelledby="recallTitle">
+ <div class="top"><select id="recallWho" aria-label="Chrome profile" hidden></select><h2 id="recallTitle">Songs from Chrome</h2><button id="recallDone" popovertarget="recall">Done</button></div>
  <div class="question">
-  <p class="lead">May Rusty Music look in your Chrome history for the songs you played on YouTube and Spotify?</p>
-  <ul>
-   <li>It is read on this PC, and only when you open this window.</li>
-   <li>Only pages of YouTube and Spotify are looked at.</li>
-   <li>The history is not kept, and never sent anywhere.</li>
-  </ul>
-  <div class="line"><button id="recallNo">Not now</button><button id="recallYes" class="primary">Allow</button></div>
+  <i class="tile" data-tile="globe" style="--c:#30d158"></i>
+  <h3>Find the songs you played in Chrome?</h3>
+  <p>Rusty Music can look in your history for music from YouTube and Spotify.</p>
+  <div class="cells">
+   <div class="cell"><i class="tile" data-tile="screen" style="--c:#0a84ff"></i><span>Stays on this PC<small>Read only when you open this window</small></span></div>
+   <div class="cell"><i class="tile" data-tile="search" style="--c:#ff9500"></i><span>Only YouTube and Spotify<small>Other pages are not looked at</small></span></div>
+   <div class="cell"><i class="tile" data-tile="lock" style="--c:#5e5ce6"></i><span>Never kept or sent<small>The songs are forgotten when you close it</small></span></div>
+  </div>
+  <button id="recallYes" class="primary wide">Allow</button>
+  <button id="recallNo" class="wide">Not now</button>
  </div>
  <div class="tally" role="status"><div class="radar" aria-hidden="true"><i></i></div><div><b id="recallCount">0</b><small id="recallWhere"></small></div></div>
- <div id="recallList"></div>
- <div class="line after"><p>Songs in your queue play here. The others open in your browser.</p><button id="recallForget">Stop reading</button></div>
+ <div class="results">
+  <div class="searchBox"><span id="recallGlass"></span><input id="recallFind" type="search" placeholder="Search" aria-label="Search these songs" autocomplete="off" spellcheck="false"></div>
+  <div class="segments" id="recallTabs" role="group" aria-label="Which ones"><button data-tab="songs"></button><button data-tab="perhaps"></button></div>
+  <div id="recallList" class="cells"></div>
+  <p id="recallNote"></p>
+ </div>
+ <div class="extras cells">
+  <button class="cell bad" id="recallForget">Stop reading the history</button>
+ </div>
 </div>
 <main>
  <section>

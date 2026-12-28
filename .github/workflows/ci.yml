@@ -54,4 +54,4 @@ jobs:
         with:
           name: rusty-music
       - run: grep -qx "version = \"${TAG#v}\"" Cargo.toml
-      - run: gh release create "$TAG" rusty-music.exe --verify-tag --draft --prerelease --title "Rusty Music ${TAG#v}" --notes-file CHANGELOG.md
+      - run: gh release create "$TAG" rusty-music.exe --verify-tag --draft --title "Rusty Music ${TAG#v}" --notes-file CHANGELOG.md

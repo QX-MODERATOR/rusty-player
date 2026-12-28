@@ -1,6 +1,6 @@
-# Rusty Music 0.1.3 (beta)
+# Rusty Music 0.1.4 (beta)
 
-New: **songs from your Chrome history.** If you allow it, Rusty Music finds the music you played on YouTube and Spotify and leaves out other videos and reels. Songs in your queue play here, the others open in your browser.
+New: **songs from your Chrome history.** If you allow it, Rusty Music finds the music you played on YouTube and Spotify and leaves out other videos and reels. Songs in your queue play here, the others open in your browser. Its window now looks like the rest of the player, with covers, a search and tabs.
 
 ### Highlights
 

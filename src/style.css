@@ -786,7 +786,7 @@ body.light #menu .bad {
   border-radius: 16px;
 }
 /* The search for songs. */
-:is(#finder, #recall):popover-open {
+#finder:popover-open {
   display: flex;
   flex-direction: column;
   width: min(440px, calc(100vw - 32px));
@@ -848,13 +848,10 @@ body.calm .radar i {
     rotate: 1turn;
   }
 }
-#finder:not([data-state="found"]) :is(#foundList, #take),
-#recall:not([data-state="found"]) :is(#recallList, .after p),
-#recall:not([data-state="ask"]) .question,
-#recall[data-state="ask"] :is(.tally, .after, #recallWho) {
+#finder:not([data-state="found"]) :is(#foundList, #take) {
   display: none;
 }
-:is(#foundList, #recallList) {
+#foundList {
   overflow: auto;
   min-height: 0;
   margin: 0 -6px;
@@ -1431,7 +1428,8 @@ body.maximized:after {
 
 /* Settings as on a phone: cards of cells, with switches. */
 #panel,
-#keys {
+#keys,
+#recall {
   --cell: #ffffff14;
   --press: #ffffff24;
   --split: #ffffff1a;
@@ -1441,16 +1439,16 @@ body.maximized:after {
   border-radius: 24px;
   scrollbar-width: none;
 }
-body.light :is(#panel, #keys) {
+body.light :is(#panel, #keys, #recall) {
   --cell: #fff;
   --press: #e4e4ea;
   --split: #0000001a;
 }
-body.light:not([data-glass="solid"]) :is(#panel, #keys),
-body.light :is(#panel, #keys) {
+body.light:not([data-glass="solid"]) :is(#panel, #keys, #recall),
+body.light :is(#panel, #keys, #recall) {
   background: #f0f0f5f2;
 }
-#panel .top {
+:is(#panel, #recall) .top {
   position: sticky;
   top: 0;
   z-index: 2;
@@ -1464,16 +1462,16 @@ body.light :is(#panel, #keys) {
   backdrop-filter: blur(24px);
   border-bottom: 1px solid var(--split);
 }
-body.light #panel .top {
+body.light :is(#panel, #recall) .top {
   background: #f0f0f5d9;
 }
-#panel .top h2 {
+:is(#panel, #recall) .top h2 {
   grid-column: 2;
   margin: 0;
   font-size: 16px;
   font-weight: 600;
 }
-#panel .top button {
+:is(#panel, #recall) .top button {
   height: 32px;
   padding: 0 10px;
   gap: 2px;
@@ -1481,7 +1479,7 @@ body.light #panel .top {
   font-size: 15px;
   background: none;
 }
-#panel .top button:hover {
+:is(#panel, #recall) .top button:hover {
   opacity: 0.7;
 }
 #panelBack {
@@ -2091,67 +2089,189 @@ body.light #alert button + button {
   }
 }
 
-/* Songs from the history of Chrome. */
-#recall ul {
-  margin: 0 0 16px;
-  padding: 0 0 0 18px;
-  color: var(--dim);
-  font-size: 13px;
-  line-height: 1.6;
+/* Songs from the history of Chrome, as in the settings of a phone. */
+#recall {
+  width: min(420px, calc(100vw - 32px));
+  max-height: calc(100vh - 28px);
+  scrollbar-width: none;
 }
-#recall .lead {
-  margin: 8px 0 10px;
+#recall:not([data-state="ask"]) .question,
+#recall[data-state="ask"] :is(.tally, #recallWho),
+#recall:is([data-state="ask"], [data-state="search"]) .extras,
+#recall:not([data-state="found"]) :is(.results, #recallCheck, #recallTake) {
+  display: none;
+}
+#recall .top select {
+  grid-column: 1;
+  justify-self: start;
+  max-width: 116px;
+}
+#recallDone {
+  grid-column: 3;
+  justify-self: end;
+}
+#recall .cell small {
+  display: block;
+  overflow: hidden;
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#recall .question {
+  text-align: center;
+}
+#recall .question > .tile {
+  width: 58px;
+  height: 58px;
+  margin: 4px auto 12px;
+  border-radius: 14px;
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--c) 36%, transparent);
+}
+#recall .question > .tile svg {
+  width: 34px;
+  height: 34px;
+  stroke-width: 1.7;
+}
+#recall .question h3 {
+  margin: 0;
   color: var(--text);
-  font-size: 15px;
-  line-height: 1.45;
+  font-size: 19px;
+  font-weight: 700;
 }
-#recall .question .line {
-  justify-content: flex-end;
-  gap: 8px;
+#recall .question p {
+  margin: 5px 18px 15px;
+  font-size: 13.5px;
+  line-height: 1.4;
 }
-#recall h3 {
-  margin: 10px 12px 4px;
-  color: var(--dim);
-  font-size: 12px;
+#recall .wide {
+  display: flex;
+  width: 100%;
+  height: 46px;
+  margin-top: 14px;
+  border-radius: 14px;
+  font-size: 16px;
   font-weight: 600;
 }
-#recallList .place {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  width: 100%;
-  height: auto;
-  padding: 8px 12px;
-  color: var(--text);
+#recallNo {
+  color: var(--accent);
+}
+#recall #recallNo {
+  height: 38px;
+  margin-top: 4px;
+}
+#recall .tally {
+  padding: 2px 6px 14px;
+}
+#recall .searchBox {
+  height: 36px;
+  margin-bottom: 10px;
+  background: #7878803d;
+  border: 0;
   border-radius: 11px;
-  text-align: left;
+}
+#recall .searchBox svg {
+  width: 16px;
+  height: 16px;
+}
+#recall .cells input,
+#recall .searchBox input {
+  flex: 1;
+  height: 36px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  background: none;
+  border: 0;
+  outline: none;
+  font-size: 14.5px;
+}
+#recallTabs {
+  margin-bottom: 12px;
+}
+#recallTabs button {
+  flex: 1;
+  height: 28px;
+  font-variant-numeric: tabular-nums;
+}
+#recallList .cell {
+  gap: 10px;
+  min-height: 58px;
+  padding: 0 12px;
+  content-visibility: auto;
+  contain-intrinsic-height: auto 58px;
+}
+#recallList .cell ~ .cell:before {
+  left: 64px;
 }
 #recallList .title {
+  flex: 1;
   min-width: 0;
 }
 #recallList .title * {
+  display: block;
+  overflow: hidden;
   text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-#recallList svg {
+#recallList b {
+  font-size: 14.5px;
+  font-weight: 600;
+}
+#recallList .art {
   flex: none;
-  width: 18px;
-  height: 18px;
-  color: var(--dim);
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  overflow: hidden;
+  color: #ffffffd9;
+  background: linear-gradient(135deg, hsl(var(--h) 58% 56%), hsl(calc(var(--h) + 46) 56% 32%));
+  border-radius: 9px;
 }
-#recallList .have svg {
+#recallList .art > * {
+  grid-area: 1 / 1;
+}
+#recallList .art canvas {
+  width: 100%;
+  height: 100%;
+}
+#recallList .art svg {
+  width: 19px;
+  height: 19px;
+}
+#recallList em {
+  color: var(--dim);
+  font-size: 13px;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+}
+#recallList .hearIt {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  min-width: 0;
+  height: 30px;
+  padding: 0;
+  color: var(--dim);
+  background: #78788038;
+  border-radius: 50%;
+}
+#recallList .hearIt svg {
+  width: 15px;
+  height: 15px;
+}
+#recallList .here .hearIt {
   color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
 }
-#recall .after {
-  flex: none;
-  gap: 12px;
-  padding-top: 12px;
+#recallNote {
+  margin: 8px 14px 16px;
 }
-#recall .after p {
-  flex: 1;
-  margin: 0;
-  color: var(--dim);
-  font-size: 12px;
+#recall .extras .cell {
+  min-height: 48px;
 }
-#recall .after button {
-  margin-left: auto;
+#recall .extras .cell.bad:first-child:before {
+  display: none;
 }

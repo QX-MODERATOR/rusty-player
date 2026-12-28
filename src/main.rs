@@ -414,13 +414,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Event::UserEvent(Action::Recalled(people, who, what)) => {
                 let _ = match what {
                     Ok(f) => {
-                        let mine: std::collections::HashSet<_> = paths.iter().map(|p| remote::id(p)).collect();
+                        let numbers = files.lock().unwrap();
+                        let mine: std::collections::HashMap<_, _> = paths.iter().filter_map(|p| Some((remote::id(p), numbers.iter().position(|f| f == p)?))).collect();
                         memories = f.songs;
                         let songs: Vec<_> = memories
                             .iter()
                             .map(|s| {
                                 let (title, artist) = remote::names(&s.path);
-                                let have = mine.contains(&remote::id(&s.path));
+                                // Its number in the queue.
+                                let have = mine.get(&remote::id(&s.path));
                                 json!({"title":title,"artist":artist,"from":web::of(&s.path).map(|w| w.0),"plays":s.plays,"sure":s.verdict==history::Verdict::Song,"have":have})
                             })
                             .collect();
