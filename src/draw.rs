@@ -13,7 +13,7 @@ use windows::{
     Foundation::{Size, TimeSpan},
     Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat},
     Win32::{
-        Foundation::{HMODULE, POINT},
+        Foundation::{HMODULE, POINT, RECT},
         Graphics::{
             Direct2D::{Common::*, *},
             Direct3D::*,
@@ -432,6 +432,14 @@ impl Layer {
     }
     /// Paint the part `a` of something larger, in its places.
     pub fn paint_part(&self, a: Rect, scale: f32, draw: impl FnOnce(&mut Painter)) -> Result<()> {
+        self.paint_only(a, None, scale, draw)
+    }
+    /// Whether what was painted is still there.
+    pub fn lasts(&self) -> bool {
+        self.surface.borrow().is_some() && self.painted.get() == self.gfx.generation()
+    }
+    /// Only `some` of it is painted again; the rest stays as it was.
+    pub fn paint_only(&self, a: Rect, some: Option<Rect>, scale: f32, draw: impl FnOnce(&mut Painter)) -> Result<()> {
         let (w, h) = (a.w, a.h);
         let px = ((w * scale).ceil().max(1.0) as i32, (h * scale).ceil().max(1.0) as i32);
         unsafe {
@@ -453,12 +461,29 @@ impl Layer {
             }
             self.visual.SetSize(Vector2 { X: px.0 as f32, Y: px.1 as f32 })?;
             let mut at = POINT::default();
-            let dc: ID2D1DeviceContext = interop.BeginDraw(None, &mut at)?;
+            let part = some.map(|s| RECT {
+                left: (((s.x - a.x) * scale).floor() as i32).clamp(0, px.0 - 1),
+                top: (((s.y - a.y) * scale).floor() as i32).clamp(0, px.1 - 1),
+                right: (((s.right() - a.x) * scale).ceil() as i32).clamp(1, px.0),
+                bottom: (((s.bottom() - a.y) * scale).ceil() as i32).clamp(1, px.1),
+            });
+            let dc: ID2D1DeviceContext = interop.BeginDraw(part.as_ref().map(|p| p as *const _), &mut at)?;
+            if let Some(p) = &part {
+                (at.x, at.y) = (at.x - p.left, at.y - p.top);
+            }
             dc.SetDpi(96.0, 96.0);
             let base = Matrix3x2 { M11: scale, M12: 0.0, M21: 0.0, M22: scale, M31: at.x as f32 - (a.x * scale).round(), M32: at.y as f32 - (a.y * scale).round() };
             dc.SetTransform(&base);
+            if let Some(p) = &part {
+                let s = 1.0 / scale;
+                let edge = D2D_RECT_F { left: a.x + p.left as f32 * s, top: a.y + p.top as f32 * s, right: a.x + p.right as f32 * s, bottom: a.y + p.bottom as f32 * s };
+                dc.PushAxisAlignedClip(&edge, D2D1_ANTIALIAS_MODE_ALIASED);
+            }
             dc.Clear(None);
-            draw(&mut Painter::new(&dc, &self.gfx, base, scale, a));
+            draw(&mut Painter::new(&dc, &self.gfx, base, scale, some.unwrap_or(a)));
+            if part.is_some() {
+                dc.PopAxisAlignedClip();
+            }
             interop.EndDraw()?;
             self.painted.set(self.gfx.generation());
             Ok(())

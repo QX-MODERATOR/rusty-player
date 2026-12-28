@@ -572,4 +572,8 @@ for (const dir of ["n", "ne", "e", "se", "s", "sw", "w", "nw"]) {
   };
   body.append(edge);
 }
+// The player without a page starts with the same settings.
+const tellPrefs = () => !smoke && send("prefs:" + JSON.stringify(prefs));
+addEventListener("blur", tellPrefs);
+tellPrefs();
 send("ready");

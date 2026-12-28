@@ -1,6 +1,7 @@
 //! The player without a page: its window is drawn by `draw`, its songs are played by `sound`.
 mod cards;
 mod disc;
+mod film;
 mod library;
 mod motion;
 mod news;
@@ -43,7 +44,7 @@ use tao::{
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
     keyboard::{Key, KeyCode, ModifiersState},
     platform::windows::{EventLoopBuilderExtWindows, IconExtWindows, WindowBuilderExtWindows, WindowExtWindows},
-    window::{CursorIcon, ResizeDirection, Theme, Window, WindowBuilder},
+    window::{CursorIcon, Fullscreen, ResizeDirection, Theme, Window, WindowBuilder},
 };
 use windows::{
     core::{h, Interface, Result as Win},
@@ -116,6 +117,8 @@ enum Spot {
     Lyrics,
     Live,
     Spectrum,
+    Film,
+    Full,
     Seek,
     Shuffle,
     Prev,
@@ -235,9 +238,46 @@ struct Prefs {
     file: PathBuf,
     all: Value,
 }
+/// The settings as the player with a page kept them, all of them text, as they are called here.
+fn taken_over(old: &Value, songs: &[PathBuf]) -> Value {
+    let mut all = json!({});
+    for (name, v) in old.as_object().into_iter().flatten() {
+        let Some(text) = v.as_str() else { continue };
+        let inner = || serde_json::from_str::<Value>(text).unwrap_or_default();
+        let yes = Value::from(!matches!(text, "false" | "no"));
+        match &name[..] {
+            "blend" | "calm" | "chrome" | "desk" | "deskHands" | "deskOver" | "level" | "online" | "stays" | "suggest" | "told" | "updates" => all[name] = yes,
+            "singing" => all["lyrics"] = yes,
+            "lyrics" => all["words"] = yes,
+            "display" => all["spectrum"] = (text == "spectrum").into(),
+            "glass" | "mode" | "version" => all[name] = text.into(),
+            "hue" | "volume" | "loud" => all[name] = inner(),
+            "toolbar" => {
+                let bar = inner();
+                all["tools"] = bar["order"].clone();
+                all["hidden"] = bar["hidden"].clone();
+                all["pill"] = bar["now"].as_bool().unwrap_or(true).into();
+                all["size"] = ["Compact", "Regular", "Large"].iter().position(|s| bar["size"] == *s).unwrap_or(1).into();
+            }
+            // There by name, here by path.
+            "crate" => {
+                let path = |n: &Value| songs.iter().find(|p| p.file_stem().is_some_and(|s| n == &*s.to_string_lossy())).map(|p| Value::from(p.to_string_lossy()));
+                all[name] = inner().as_array().into_iter().flatten().filter_map(path).collect();
+            }
+            _ => (),
+        }
+    }
+    all
+}
 impl Prefs {
     fn load(file: PathBuf) -> Prefs {
-        let all = fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}));
+        let read = |f: &Path| fs::read(f).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+        let all = read(&file).filter(Value::is_object).unwrap_or_else(|| {
+            // The first time, those of the player with a page.
+            let page = file.parent().map(|d| d.with_file_name("Rusty Player")).unwrap_or_default();
+            let songs: Vec<PathBuf> = read(&page.join("queue.json")).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+            taken_over(&read(&page.join("prefs.json")).unwrap_or_default(), &songs)
+        });
         Prefs { file, all }
     }
     fn on(&self, name: &str, usual: bool) -> bool {
@@ -254,6 +294,9 @@ impl Prefs {
     }
 }
 
+/// The song, the line, how far it is scrolled, the size and the colour of the words.
+type Sung = (u64, Option<usize>, f32, Rect, f32, Color);
+
 struct Player {
     window: Window,
     glass: Glass,
@@ -267,6 +310,14 @@ struct Player {
     toast: Layer,
     /// What belongs to the song and to the queue, to be moved as one.
     deck: ContainerVisual,
+    /// Where the picture of a video is, and what follows it.
+    stage: ContainerVisual,
+    film: Option<film::Film>,
+    /// The video has all of the screen; its controls are shown; when the pointer moved.
+    full: bool,
+    controls: bool,
+    moved: Instant,
+    film_at: Option<Instant>,
     side: ContainerVisual,
     /// Whether they are shown, and the words.
     shows: (bool, bool, bool),
@@ -295,6 +346,8 @@ struct Player {
     /// Where the knob of the song was painted.
     knob: Cell<f32>,
     highs: RefCell<(u64, u32, Vec<f32>)>,
+    /// What the words were painted for, how much of the line was sung, and where it is.
+    sung: Option<(Sung, f32, Rect)>,
     turning: Option<AnimationController>,
     dir: PathBuf,
     files: Vec<Track>,
@@ -405,6 +458,22 @@ impl Player {
     }
     fn places(&self) -> Places {
         let (w, h) = self.size();
+        if self.full {
+            let wide = (w - 48.0).min(900.0);
+            let (all, x) = (rect(0.0, 0.0, w, h), (w - wide) / 2.0 + 16.0);
+            let strip = rect(x, h - 84.0, wide - 32.0, 48.0);
+            let none = rect(0.0, 0.0, 0.0, 0.0);
+            return Places {
+                head: none,
+                song: rect(x - 16.0, 0.0, wide, h),
+                list: None,
+                record: rect(0.0, 0.0, 72.0, 72.0),
+                scope: all,
+                wave: none,
+                seek: rect(x, strip.y - 30.0, strip.w, 24.0),
+                strip,
+            };
+        }
         let high = self.unit() + 11.0;
         let head = rect(PAD, PAD, w - 2.0 * PAD, high);
         let main = rect(PAD, PAD + high + GAP, w - 2.0 * PAD, h - 2.0 * PAD - high - GAP);
@@ -444,7 +513,7 @@ impl Player {
         None
     }
     fn lyrics_on(&self) -> bool {
-        self.singing && !matches!(self.sheet, Sheet::None)
+        self.singing && !matches!(self.sheet, Sheet::None) && !self.filmed()
     }
 
     // What the music does.
@@ -467,6 +536,7 @@ impl Player {
         self.came = Some(if self.now.is_none_or(|n| i >= n) { 1.0 } else { -1.0 });
         self.now = Some(i);
         self.turn += 1;
+        self.new_film();
         (self.ready, self.blended) = (false, false);
         (self.sheet, self.leaf, self.leafed) = (Sheet::None, 0.0, None);
         self.envelope = [0.0; HISTORY];
@@ -592,6 +662,7 @@ impl Player {
                 self.sound.stop();
                 if self.files.is_empty() {
                     self.play(false);
+                    self.new_film();
                 } else {
                     self.select(i.min(self.files.len() - 1), self.playing, None);
                 }
@@ -710,7 +781,7 @@ impl Player {
     /// In a small window the queue lies over the song.
     fn covered(&self) -> bool {
         // An empty queue has less to offer than the ways to fill it.
-        self.queue_open && !self.files.is_empty() && self.size().0 < 800.0
+        self.queue_open && !self.files.is_empty() && self.size().0 < 800.0 && !self.full
     }
     /// Windows turns the record; it costs this program nothing.
     fn turn_record(&mut self) {
@@ -806,7 +877,7 @@ impl Player {
         if on(HEAD) {
             self.put(HEAD, l.head, |me, g, spots| me.draw_head(g, l.head, max, spots));
         }
-        let web = self.track().is_some_and(|t| web::of(&t.path).is_some());
+        let web = self.track().is_some_and(|t| web::of(&t.path).is_some()) || self.filmed();
         if covered {
             for i in [SONG, SCOPE, WAVE, WORDS, NAME, STRIP] {
                 self.spots[i].clear();
@@ -816,7 +887,7 @@ impl Player {
                 self.put(SONG, l.song, |me, g, spots| me.draw_song(g, &l, spots));
             }
             if there && on(SCOPE) && !self.lyrics_on() {
-                let stage = self.track().filter(|_| web).map(|t| t.path.clone()).and_then(|t| self.picture(&t, 480));
+                let stage = self.track().filter(|_| web && !self.filmed()).map(|t| t.path.clone()).and_then(|t| self.picture(&t, 480));
                 self.put(SCOPE, l.scope, |me, g, _| me.draw_scope(g, &l, stage.as_deref(), web));
             }
             if there && (on(NAME) || self.came.is_some()) {
@@ -828,7 +899,8 @@ impl Player {
                 self.put(NAME, a, |me, g, _| me.draw_name(g, &l));
             }
             if there && on(STRIP) {
-                let a = rect(l.song.x + 6.0, l.seek.y - 4.0, l.song.w - 12.0, l.strip.bottom() - l.seek.y + 10.0);
+                let more = if self.full { 14.0 } else { 0.0 };
+                let a = rect(l.song.x + 6.0 - more, l.seek.y - 4.0 - more, l.song.w - 12.0 + 2.0 * more, l.strip.bottom() - l.seek.y + 10.0 + 2.0 * more);
                 self.put(STRIP, a, |me, g, spots| me.draw_strip(g, &l, spots));
             }
             if !there {
@@ -866,6 +938,24 @@ impl Player {
         let _ = self.left.visual.SetIsVisible(there);
         for i in [WAVE, WORDS] {
             let _ = self.layers[i].place(at(l.scope.x, l.scope.y, scale));
+        }
+        self.place_film(l.scope);
+        // All that a video in full screen covers.
+        let bare = !self.full;
+        for i in [BACK, HEAD, SONG] {
+            let _ = self.layers[i].visual.SetIsVisible(bare);
+        }
+        let _ = self.side.SetIsVisible(bare);
+        if self.full {
+            for v in [&self.layers[NAME].visual, &self.layers[SCOPE].visual, &self.record.visual, &self.left.visual] {
+                let _ = v.SetIsVisible(false);
+            }
+            for i in [HEAD, SONG, SCOPE, NAME, WAVE, WORDS] {
+                self.spots[i].clear();
+            }
+        }
+        if there && !covered && self.filmed() {
+            self.spots[SCOPE] = vec![(l.scope, Spot::Film)];
         }
         self.arrange((!covered, l.list.is_some(), sings), &l);
         if on(WAVE) || on(WORDS) {
@@ -1018,7 +1108,7 @@ impl Player {
             let mid = l.song;
             g.icon("music", rect(mid.cx() - 24.0, mid.cy() - 96.0, 48.0, 48.0), p.accent, false);
             g.text("Open your music", rect(mid.x, mid.cy() - 36.0, mid.w, 40.0), style(28.0, 600, p.text).middle());
-            g.text("Drop audio here", rect(mid.x, mid.cy() + 4.0, mid.w, 24.0), style(14.0, 400, p.dim).middle());
+            g.text("Drop audio or video here", rect(mid.x, mid.cy() + 4.0, mid.w, 24.0), style(14.0, 400, p.dim).middle());
             let mut all = vec![("Find my songs", Spot::Do(Do::Get(Get::Search))), ("Open files", Spot::Add), ("Select folder", Spot::Folder)];
             all.extend(self.chrome.then_some(("From Chrome", Spot::Do(Do::Get(Get::Chrome)))));
             // In one row, or in two.
@@ -1044,7 +1134,15 @@ impl Player {
         };
         g.text(status, rect(line.x + 16.0, line.y, 140.0, line.h), style(13.0, 400, p.dim));
         // The button of the words comes with them.
-        let has = !matches!(self.sheet, Sheet::None);
+        let film = self.filmed();
+        if film {
+            let b = rect(line.right() - 30.0, line.y - 3.0, 30.0, 30.0);
+            g.fill(b, 8.0, p.card.mix(p.track, self.warm(Spot::Full)));
+            let size = 16.0 * self.size_of(Spot::Full);
+            g.icon("full", b.center(size, size), p.text, false);
+            spots.push((b, Spot::Full));
+        }
+        let has = !matches!(self.sheet, Sheet::None) && !film;
         let come = self.glide(Go::Hot(Spot::Line(usize::MAX)), has as u8 as f32, 0.0, 70.0);
         if come > 0.0 {
             let b = rect(line.right() - 62.0, line.y, 62.0, 24.0);
@@ -1056,7 +1154,7 @@ impl Player {
                 spots.push((b, Spot::Lyrics));
             }
         }
-        g.text(&t.format(), rect(line.right() - 74.0 * come - 90.0, line.y, 90.0, line.h), style(12.0, MONO, p.dim).right());
+        g.text(&t.format(), rect(line.right() - (74.0 * come).max(if film { 42.0 } else { 0.0 }) - 90.0, line.y, 90.0, line.h), style(12.0, MONO, p.dim).right());
     }
     /// What the song is called.
     fn draw_name(&self, g: &mut Painter, l: &Places) {
@@ -1137,6 +1235,11 @@ impl Player {
     /// Where the song is, and what can be done with it.
     fn draw_strip(&self, g: &mut Painter, l: &Places, spots: &mut Vec<(Rect, Spot)>) {
         let (p, _) = self.tone();
+        if self.full {
+            let b = rect(l.song.x - 6.0, l.seek.y - 14.0, l.song.w + 12.0, l.strip.bottom() - l.seek.y + 26.0);
+            g.fill(b, 22.0, p.solid.alpha(0.86));
+            g.stroke(b, 22.0, 1.0, p.line);
+        }
         let (time, length) = self.sound.at();
         let clock = |t: f64| format!("{}:{:02}", t as u64 / 60, t as u64 % 60);
         let s = style(13.0, MONO, p.dim);
@@ -1399,7 +1502,7 @@ impl Player {
             self.spots[WAVE].clear();
             return self.sing(time);
         }
-        if self.track().is_some_and(|t| web::of(&t.path).is_some()) {
+        if self.filmed() || self.track().is_some_and(|t| web::of(&t.path).is_some()) {
             self.spots[WAVE].clear();
             self.spots[WORDS].clear();
             return;
@@ -1466,17 +1569,29 @@ impl Player {
         if (highs.0, highs.1) != (self.turn, wide as u32) {
             *highs = (self.turn, wide as u32, vec![]);
         }
-        let _ = self.layers[WORDS].paint(a.w, a.h, scale, |g| {
+        let (mut now, mut done, mut line) = (None, 0.0, rect(0.0, 0.0, 0.0, 0.0));
+        if let Sheet::Timed(all) = &me.sheet {
+            now = all.iter().rposition(|v| v.at <= time);
+            done = now.map_or(0.0, |i| all[i].words.iter().map(|(_, from, to)| ((time - from) / (to - from).max(0.05)).clamp(0.0, 1.0) as f32).sum());
+        }
+        let state: Sung = (self.turn, now, leaf, a, scale, p.text);
+        // Most of the time only the line that is sung changes, or nothing.
+        let same = me.sung.as_ref().filter(|s| s.0 == state && me.layers[WORDS].lasts());
+        if same.is_some_and(|s| s.1 == done) {
+            return;
+        }
+        let some = same.map(|s| s.2).filter(|r| r.h > 0.0);
+        let _ = self.layers[WORDS].paint_only(rect(0.0, 0.0, a.w, a.h), some, scale, |g| {
             match &me.sheet {
                 Sheet::Timed(all) => {
-                    let on = all.iter().rposition(|v| v.at <= time);
+                    let on = now;
                     let mut y = a.h * 0.4 - leaf;
                     for (i, v) in all.iter().enumerate() {
                         let far = on.map_or(i as f32 + 1.0, |o| (i as f32 - o as f32).abs());
                         // Near the edges they fade away.
                         let edge = ((y + 14.0).min(a.h - y - 14.0) / 46.0).clamp(0.0, 1.0);
                         let quiet = p.text.alpha(edge * (0.5 - 0.07 * far).max(0.16));
-                        if let Some(high) = highs.2.get(i).filter(|h| y > a.h || y + **h < 0.0) {
+                        if let Some(high) = highs.2.get(i).filter(|h| y > a.h || y + **h < 0.0 || some.is_some() && on != Some(i)) {
                             // Nobody sees it.
                             if on == Some(i) {
                                 goal = Some(y + leaf - a.h * 0.4);
@@ -1498,6 +1613,7 @@ impl Player {
                         }
                         if on == Some(i) {
                             goal = Some(y + leaf - a.h * 0.4);
+                            line = rect(0.0, y - 3.0, a.w, high + 6.0);
                         }
                         if y > 0.0 && y + high < a.h {
                             spots.push((rect(a.x, a.y + y, a.w, high), Spot::Line(i)));
@@ -1517,8 +1633,12 @@ impl Player {
                 Sheet::None => (),
             }
         });
+        let partly = some.is_some();
         drop(highs);
-        self.spots[WORDS] = spots;
+        self.sung = Some((state, done, line));
+        if !partly {
+            self.spots[WORDS] = spots;
+        }
         if let Some(to) = goal.filter(|_| free) {
             if (to - self.leaf).abs() > a.h * 2.0 {
                 self.snap(Go::Leaf, to);
@@ -1539,7 +1659,7 @@ impl Player {
         self.spots.iter().rev().flat_map(|part| part.iter().rev()).find(|(a, _)| a.contains(x, y)).copied()
     }
     fn edge(&self) -> Option<ResizeDirection> {
-        if self.window.is_maximized() || !self.cards.is_empty() {
+        if self.full || self.window.is_maximized() || !self.cards.is_empty() {
             return None;
         }
         let ((x, y), (w, h)) = (self.pointer, self.size());
@@ -1641,6 +1761,15 @@ impl Player {
                     self.select(i, true, None);
                 }
             }
+            Spot::Film => {
+                self.play(!self.playing);
+                // Twice in a row for the whole screen.
+                if self.film_at.replace(Instant::now()).is_some_and(|t| t.elapsed().as_millis() < 420) {
+                    self.film_at = None;
+                    self.fill(!self.full);
+                }
+            }
+            Spot::Full => self.fill(!self.full),
             Spot::Clear => self.open(What::Clear),
             Spot::Lyrics => {
                 self.singing = !self.singing;
@@ -1736,6 +1865,7 @@ impl Player {
         }
         let (at, _) = self.sound.at();
         match key {
+            Key::Escape => self.fill(false),
             Key::ArrowLeft => self.seek((at - 5.0).max(0.0)),
             Key::ArrowRight => self.seek(at + 5.0),
             Key::ArrowUp => self.set_volume(self.volume + 0.05),
@@ -1786,6 +1916,7 @@ impl Player {
                 'r' => Spot::Repeat,
                 'q' => Spot::Queue,
                 'l' => Spot::Lyrics,
+                'f' => Spot::Full,
                 _ => return,
             },
         };
@@ -2040,10 +2171,12 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>) -> Result<(), Box<dyn std::err
     let layers: [Layer; PARTS] = layers.try_into().map_err(|_| "no layers")?;
     let (record, left, bars, toast, tip) = (gfx.layer()?, gfx.layer()?, gfx.layer()?, gfx.layer()?, gfx.layer()?);
     let all: &ContainerVisual = &glass.above;
-    let (deck, side) = (gfx.compositor.CreateContainerVisual()?, gfx.compositor.CreateContainerVisual()?);
-    for l in [&layers[SONG], &layers[SCOPE], &layers[WAVE], &layers[WORDS], &record, &left, &layers[NAME], &layers[STRIP]] {
+    let (deck, side, stage) = (gfx.compositor.CreateContainerVisual()?, gfx.compositor.CreateContainerVisual()?, gfx.compositor.CreateContainerVisual()?);
+    for l in [&layers[SONG], &layers[SCOPE], &layers[WAVE], &layers[WORDS], &record, &left, &layers[NAME]] {
         deck.Children()?.InsertAtTop(&l.visual)?;
     }
+    deck.Children()?.InsertAtTop(&stage)?;
+    deck.Children()?.InsertAtTop(&layers[STRIP].visual)?;
     for l in [&layers[LIST], &layers[ROWS], &bars, &layers[NEXT]] {
         side.Children()?.InsertAtTop(&l.visual)?;
     }
@@ -2101,6 +2234,12 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>) -> Result<(), Box<dyn std::err
         bars,
         toast,
         deck,
+        stage,
+        film: None,
+        full: false,
+        controls: true,
+        moved: Instant::now(),
+        film_at: None,
         side,
         shows: (true, true, true),
         open: 1.0,
@@ -2120,6 +2259,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>) -> Result<(), Box<dyn std::err
         beat: Cell::new(None),
         knob: Cell::new(0.0),
         highs: RefCell::default(),
+        sung: None,
         turning: None,
         files: files.into_iter().filter(|p| kind(p).is_some()).map(Track::new).collect(),
         now: None,
@@ -2212,7 +2352,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>) -> Result<(), Box<dyn std::err
     if let Some(id) = asked {
         let _ = p.proxy.send_event(Action::Play(id));
     }
-    let fit = |p: &Player| drop(p.glass.fit(p.window.inner_size(), p.window.scale_factor(), p.window.is_maximized()));
+    let fit = |p: &Player| drop(p.glass.fit(p.window.inner_size(), p.window.scale_factor(), p.window.is_maximized() || p.full));
     fit(&p);
     p.draw();
     if away {
@@ -2252,6 +2392,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>) -> Result<(), Box<dyn std::err
                 Action::Sound(h) => p.heard(h),
                 Action::Add(files) => p.add(files),
                 Action::Say(what) => p.say(&what),
+                Action::Film => p.film_ready(),
                 Action::Studied(path, all) => p.studied(path, all),
                 Action::Look => {
                     // Windows puts the others in their places first.
@@ -2346,7 +2487,11 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>) -> Result<(), Box<dyn std::err
                 }
                 WindowEvent::CursorMoved { position, .. } => {
                     let s = p.scale();
-                    p.pointer = (position.x as f32 / s, position.y as f32 / s);
+                    let now = (position.x as f32 / s, position.y as f32 / s);
+                    if now != p.pointer {
+                        p.pointer = now;
+                        p.stirred();
+                    }
                     p.hover();
                 }
                 WindowEvent::CursorLeft { .. } if p.down.is_none() => {
@@ -2429,6 +2574,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>) -> Result<(), Box<dyn std::err
                     p.step();
                 }
                 p.feed_desk();
+                p.run_film();
                 if p.tip_at.is_some_and(|t| t <= Instant::now()) {
                     p.show_tip();
                 }
@@ -2471,6 +2617,18 @@ mod tests {
         let told = verses("[00:01.00]<00:01.00>a <00:02.00>b\n[00:03]c").unwrap();
         assert_eq!(told[0].words, [("a".into(), 1.0, 2.0), ("b".into(), 2.0, 3.0)]);
         assert_eq!(verses("a\n b"), Err(vec!["a".into(), "b".into()]));
+    }
+    #[test]
+    fn settings_of_the_page_are_taken_over() {
+        let bar = r#"{"order":["folder","openTop","color","theme","motion","queue","help"],"hidden":["help"],"size":"Large","now":false}"#;
+        let old = json!({"blend": "false", "singing": "true", "lyrics": "false", "display": "spectrum", "hue": "2", "volume": "0.4", "mode": "light", "glass": "clear", "chrome": "no", "toolbar": bar, "crate": "[\"b\",\"gone\"]", "scribe": "true"});
+        let new = taken_over(&old, &["C:/a.mp3".into(), "C:/b.mp3".into()]);
+        assert_eq!(
+            new,
+            json!({"blend": false, "lyrics": true, "words": false, "spectrum": true, "hue": 2, "volume": 0.4, "mode": "light", "glass": "clear", "chrome": false,
+                "tools": ["folder", "openTop", "color", "theme", "motion", "queue", "help"], "hidden": ["help"], "pill": false, "size": 2, "crate": ["C:/b.mp3"]})
+        );
+        assert_eq!(taken_over(&Value::Null, &[]), json!({}));
     }
     #[test]
     fn a_tone_is_in_its_band() {

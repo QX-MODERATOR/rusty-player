@@ -213,6 +213,8 @@ fn art(covers: &Covers, path: PathBuf) -> cover::Art {
     }
 }
 enum Action {
+    /// Windows has opened a video.
+    Film,
     Scanned(Vec<PathBuf>),
     Transport(String),
     Message(String),
@@ -996,6 +998,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let queue: Vec<_> = paths.iter().map(|p| (remote::id(p), remote::names(p).1)).collect();
                     let songs: Vec<_> = plays.choose(&queue, on, suggest::now()).into_iter().filter_map(|(i, why)| Some((map.iter().position(|f| *f == paths[i])?, why))).collect();
                     let _ = view.evaluate_script(&format!("suggested({},{})", &s[8..], json!(songs)));
+                    return;
+                }
+                _ if s.starts_with("prefs:") => {
+                    if let Err(e) = fs::write(dir.join("prefs.json"), &s[6..]) {
+                        eprintln!("Cannot keep the settings {e}");
+                    }
                     return;
                 }
                 _ if s.starts_with("place:") => {

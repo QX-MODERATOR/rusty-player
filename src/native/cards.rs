@@ -19,13 +19,14 @@ const GLASS: [&str; 3] = ["frost", "clear", "solid"];
 const SLEEP: [(&str, u64); 7] = [("Off", 0), ("15 minutes", 15), ("30 minutes", 30), ("45 minutes", 45), ("1 hour", 60), ("1½ hours", 90), ("After this song", 0)];
 /// The last seconds get quieter.
 const DROWSY: f32 = 20.0;
-const KEYS: [(&str, &str); 12] = [
+const KEYS: [(&str, &str); 13] = [
     ("Play or pause", "Space / K"),
     ("Previous / next", "P / N"),
     ("Seek 5 seconds", "← / →"),
     ("Volume", "↓ / ↑"),
     ("Mute", "M"),
     ("Lyrics", "L"),
+    ("Full screen video", "F"),
     ("Shuffle / repeat", "S / R"),
     ("Queue / search", "Q / Ctrl+F"),
     ("Add files / folder", "Ctrl+O / Ctrl+Shift+O"),
@@ -1140,6 +1141,7 @@ impl Player {
                 self.files.clear();
                 self.now = None;
                 self.play(false);
+                self.new_film();
                 self.save();
             }
             Do::Song(act) => self.song(act),
@@ -1190,6 +1192,10 @@ impl Player {
                 self.open(What::Rename { path, known: false, fields, on: 0 });
             }
             Act::Recycle => {
+                // A video that is shown holds its file.
+                if self.now == Some(i) {
+                    self.film = None;
+                }
                 if song::recycle(self.window.hwnd(), &path) {
                     self.remove(i);
                 } else {
@@ -1287,6 +1293,9 @@ impl Player {
         let name = if artist.is_empty() { title } else { format!("{artist} - {title}") };
         self.close();
         let Some(i) = self.place_of(&old) else { return };
+        if self.now == Some(i) {
+            self.film = None;
+        }
         let made = match web::of(&old) {
             Some((service, id)) => Ok(web::path(service, id, &name)),
             None => song::rename(&old, &name),
@@ -1483,6 +1492,7 @@ impl Player {
             Spot::Close => "Close",
             Spot::Remove(_) => "Remove from the queue",
             Spot::Lyrics => "Lyrics (L)",
+            Spot::Full => "Full screen (F)",
             Spot::Shuffle => "Shuffle (S)",
             Spot::Prev => "Previous (P)",
             Spot::Next => "Next (N)",

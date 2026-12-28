@@ -78,6 +78,16 @@ Rust owns the window, the files and what goes over the internet; the page in `sr
 
 AcoustID needs a [key for applications](https://acoustid.org/new-application), which is free. The releases have one. For your own build, set `ACOUSTID_KEY` while building, or put the key in `%LOCALAPPDATA%\Rusty Player\acoustid.key`. Without a key nothing is asked there.
 
+### The player without a page
+
+The player is being written anew in Rust alone, without WebView2. It is in the same program:
+
+```
+rusty-music.exe --native
+```
+
+It has a folder of its own, and starts with your queue and your settings. It does not write lyrics with AI yet.
+
 ## Licence
 
 Free software under the [GNU GPL, version 3](LICENSE). Parts of `src/color.rs`, `src/desk.rs`, `src/desk.html` and `src/desk.js` come from [Smooth](https://github.com/fursonek/smooth) under the [MIT licence](LICENSE-MIT). *Rusty Music AI* brings whisper.cpp and the Whisper model of OpenAI, both under the MIT licence. Not affiliated with OpenAI, Microsoft, Deezer, LRCLIB or AcoustID.
