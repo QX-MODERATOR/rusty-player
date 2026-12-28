@@ -1,10 +1,14 @@
 //! The record on the desktop. It is told what is on, and says what somebody did with it. Windows itself turns it,
-//! moves its arm and fades its light, so all that costs next to nothing.
+//! moves its arm and fades its light, so all that costs next to nothing. With a graphics card it is drawn in three
+//! dimensions instead (`stage`), and what is flat is hidden.
+mod stage;
 use super::*;
 use crate::{
     desk::{self, Desk, Page},
     suggest,
 };
+pub(super) use stage::prepare;
+use stage::{Look, Stage};
 use std::{collections::BTreeMap, f32::consts::TAU};
 use tao::event_loop::EventLoopWindowTarget;
 use windows::{
@@ -44,6 +48,8 @@ const VERSE: Rect = Rect { x: 0.0, y: 0.0, w: 254.0, h: 126.0 };
 const TALK: f32 = 278.0;
 /// How long something takes to become dark or bright.
 const TURNS_IN: f32 = 0.6;
+/// Between two pictures in three dimensions.
+const FRAME: Duration = Duration::from_micros(16_600);
 const FAN: [f32; 3] = [78.0, 108.0, 138.0];
 /// The bands of the window that make up each of the five parts of the light.
 const PARTS: [usize; 6] = [0, 14, 25, 38, 50, 60];
@@ -388,6 +394,7 @@ impl Tone {
 type Soft = CompositionEasingFunction;
 
 pub(super) struct Disc {
+    window: isize,
     gfx: Rc<Gfx>,
     scale: f32,
     /// In the left corner of the screen, and the middle of the record there.
@@ -443,7 +450,12 @@ pub(super) struct Disc {
     ringed: f32,
     loudest: f32,
     heat: [f32; 5],
+    /// The same for the eye, between two looks at the music.
+    warm: [f32; 5],
     danced: Instant,
+    stage: Option<Stage>,
+    /// When it is drawn again.
+    frame: Instant,
     saying: Option<(String, Option<Instant>)>,
     past: Option<(Vec<Song>, usize, Instant)>,
     hand: Option<Hand>,
@@ -459,6 +471,7 @@ pub(super) struct Disc {
 
 impl Page for Disc {
     fn away(&mut self, away: bool) {
+        self.stir();
         if std::mem::replace(&mut self.away, away) != away && self.song.is_some() {
             // Away from the edge of the screen the light ends softly, not in a line.
             self.shine(600);
@@ -475,7 +488,8 @@ impl Page for Disc {
 }
 
 impl Disc {
-    pub fn new(window: isize, gfx: Rc<Gfx>, file: PathBuf) -> Win<Disc> {
+    /// `deep`: in three dimensions, if the computer can.
+    pub fn new(window: isize, gfx: Rc<Gfx>, file: PathBuf, deep: bool) -> Win<Disc> {
         let c = gfx.compositor.clone();
         let target = unsafe { c.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(HWND(window as _), false)? };
         let part = || c.CreateContainerVisual();
@@ -484,7 +498,8 @@ impl Disc {
         let loved = fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let now = Instant::now();
         let left = desk::left();
-        let d = Disc {
+        let mut d = Disc {
+            window,
             scale: 1.0,
             left,
             mid: if left { WIDE - MID.0 } else { MID.0 },
@@ -532,7 +547,10 @@ impl Disc {
             ringed: -1.0,
             loudest: 0.35,
             heat: [0.0; 5],
+            warm: [0.0; 5],
             danced: now,
+            stage: None,
+            frame: now,
             saying: None,
             past: None,
             hand: None,
@@ -571,7 +589,90 @@ impl Disc {
         d.root.SetOpacity(0.0)?;
         d.glow.SetOpacity(0.45)?;
         d.arm.SetBorderMode(CompositionBorderMode::Soft)?;
+        if deep {
+            d.raise();
+        }
         Ok(d)
+    }
+    /// From flat to three dimensions.
+    fn raise(&mut self) {
+        let made = Stage::new(&self.gfx, self.scale, self.angle).and_then(|s| {
+            let all = self.root.Children()?;
+            all.InsertAbove(&s.light, &self.glow)?;
+            all.InsertAbove(&s.solid, &self.plate)?;
+            Ok(s)
+        });
+        match made {
+            Ok(s) => self.stage = Some(s),
+            Err(e) => eprintln!("The record on the desktop stays flat {e}"),
+        }
+        self.flatten(self.stage.is_none());
+    }
+    fn flatten(&self, flat: bool) {
+        for v in [self.glow.cast::<Visual>(), self.plate.cast(), self.shine.visual.cast(), self.arm.cast()].into_iter().flatten() {
+            let _ = v.SetIsVisible(flat);
+        }
+    }
+    /// The graphics card is gone, or does not do what it shall. Once more, and else it goes on flat.
+    fn fell(&mut self, e: windows::core::Error) {
+        eprintln!("The record on the desktop fell {e}");
+        if let Some(s) = self.stage.take() {
+            let _ = self.root.Children().and_then(|c| c.Remove(&s.light).and_then(|()| c.Remove(&s.solid)));
+            if s.fresh() {
+                self.flatten(true);
+            } else {
+                self.raise();
+            }
+        }
+        self.lay();
+    }
+    /// Whether the picture in three dimensions changes by itself.
+    fn lives(&self) -> bool {
+        let still = self.calm || !self.playing && self.spin.at(Instant::now()).1.abs() < 1e-6 && self.warm.iter().all(|h| *h < 0.004);
+        self.seen && self.song.is_some() && self.stage.as_ref().is_some_and(|s| s.moves || !still)
+    }
+    fn film(&mut self) {
+        let now = Instant::now();
+        if now < self.frame || !self.lives() {
+            return;
+        }
+        let time = (now - self.frame).as_secs_f32().min(0.05) + FRAME.as_secs_f32();
+        // Steady, but it does not make up for what it missed.
+        self.frame = if now - self.frame > FRAME { now } else { self.frame } + FRAME;
+        for (w, h) in self.warm.iter_mut().zip(self.heat) {
+            let to = if self.playing && self.past.is_none() && !self.calm { h } else { 0.0 };
+            *w += (to - *w) * (1.0 - (-time / if self.playing { 0.03 } else { 0.25 }).exp());
+        }
+        let led = matches!(&self.hand, Some(Hand { moved: true, grip: Grip::Turns { .. } | Grip::Leads { .. }, .. }));
+        let Some(mut s) = self.stage.take() else { return };
+        if self.playing && self.hand.is_none() {
+            if let Some((x, y)) = desk::mouse(self.window) {
+                s.point(x as f32 / self.scale - self.mid, y as f32 / self.scale - MID.1);
+            }
+        }
+        let look = Look {
+            spin: self.spin.at(now).0.rem_euclid(360.0) as f32,
+            arm: self.angle,
+            led,
+            lifted: led,
+            playing: self.playing,
+            calm: self.calm,
+            away: self.away,
+            accent: self.accent,
+            heat: &self.warm,
+            colours: &self.colours,
+        };
+        let done = s.draw(&look);
+        self.stage = Some(s);
+        if let Err(e) = done {
+            self.fell(e);
+        }
+    }
+    /// Something about it is different.
+    fn stir(&mut self) {
+        if let Some(s) = &mut self.stage {
+            s.moves = true;
+        }
     }
 
     fn keys_at(&self) -> f32 {
@@ -698,7 +799,7 @@ impl Disc {
     fn spin(&mut self, on: bool) {
         let (now, to) = (Instant::now(), (on && !self.calm) as u8 as f64);
         let (at, speed) = self.spin.at(now);
-        if to == self.spin.to && (speed != to || now.saturating_duration_since(self.spin.since).as_secs() < 1800) && (to > 0.0 || speed == 0.0) {
+        if to == self.spin.to && (to == 0.0 || speed != to || now.saturating_duration_since(self.spin.since).as_secs() < 1800) {
             return;
         }
         self.spin = Spin { since: now, from: at.rem_euclid(360.0), speed, to };
@@ -736,6 +837,7 @@ impl Disc {
     }
     fn hold(&mut self, at: f64) {
         self.spin = Spin { since: Instant::now(), from: at.rem_euclid(360.0), speed: 0.0, to: 0.0 };
+        self.stir();
         self.turn();
     }
     fn arm_angle(&self) -> f32 {
@@ -750,6 +852,7 @@ impl Disc {
             return;
         }
         self.angle = to;
+        self.stir();
         let begin = || -> Win<()> {
             let v: Visual = self.arm.cast()?;
             if led || far < 1.0 || self.still() {
@@ -781,8 +884,15 @@ impl Disc {
         let corner = self.px(self.mid - BOX / 2.0, MID.1 - BOX / 2.0);
         let middle = self.px(BOX / 2.0, BOX / 2.0);
         let inner = self.px(self.mid - DISC / 2.0, MID.1 - DISC / 2.0);
-        let put = || -> Win<()> {
+        let s_ = s;
+        let mut put = || -> Win<()> {
             self.glow.SetOffset(self.px(self.mid - LIGHT / 2.0, MID.1 - LIGHT / 2.0))?;
+            if let Some(s) = &mut self.stage {
+                s.resize(self.scale)?;
+                for v in [&s.light, &s.solid] {
+                    v.SetOffset(Vector3 { X: (self.mid - LIGHT / 2.0) * s_, Y: (MID.1 - LIGHT / 2.0) * s_, Z: 0.0 })?;
+                }
+            }
             for l in [&self.base, &self.ring, &self.marks] {
                 l.visual.SetOffset(corner)?;
             }
@@ -882,7 +992,20 @@ impl Disc {
         }
         let _ = l.visual.SetCenterPoint(self.px(c, c));
     }
+    /// The same for the one in three dimensions.
+    fn dress(&mut self) {
+        let shape = self.grooves.as_ref().filter(|_| self.past.is_none()).map(|g| shape_of(g));
+        let cover = self.shown().and_then(|s| self.covers.get(&(s.path.clone(), 256))).cloned();
+        let kept = self.moments().iter().map(|t| spot_at((t / self.length) as f32)).collect();
+        if let Some(s) = &mut self.stage {
+            s.dress(&cut(self.scale * 1.5, shape.as_deref()), cover.as_deref(), kept);
+        }
+    }
     fn repaint(&mut self) {
+        if self.stage.is_some() {
+            self.dress();
+            return self.draw_marks();
+        }
         match &self.tray {
             Some(t) => self.paint_disc(&t.disc),
             None => self.put_disc(None),
@@ -891,6 +1014,13 @@ impl Disc {
     }
     /// Another record: from above, while the old one slides away; or from the crate, so many units up or down.
     fn put_disc(&mut self, by: Option<f32>) {
+        let calm = self.still();
+        if let Some(s) = &mut self.stage {
+            s.change(by, calm);
+            self.dress();
+            self.hold(0.0);
+            return self.draw_marks();
+        }
         let made = || -> Win<Tray> {
             let t = Tray { carrier: self.gfx.compositor.CreateContainerVisual()?, disc: self.gfx.layer()? };
             t.carrier.SetCenterPoint(self.px(DISC / 2.0, DISC / 2.0))?;
@@ -997,6 +1127,9 @@ impl Disc {
         if self.colours.is_empty() {
             let cover = self.song.as_ref().and_then(|s| self.covers.get(&(s.path.clone(), 256)));
             self.colours = colours(cover.map(|c| &**c), self.accent);
+        }
+        if self.stage.is_some() {
+            return self.stir();
         }
         let (k, middle) = (LIGHT * self.scale / CELLS as f32, CELLS as f32 / 2.0);
         let make = || -> Win<Lit> {
@@ -1353,6 +1486,9 @@ impl Disc {
         let stills = std::mem::replace(&mut self.calm, now.calm) != now.calm;
         (self.playing, self.at, self.length) = (now.playing, now.at, now.length);
         (self.accent, self.grooves, self.lyrics) = (now.accent, now.grooves, now.lyrics);
+        if looks || went || stills {
+            self.stir();
+        }
         if other {
             (self.song, self.past, self.click) = (now.song, None, None);
             self.colours.clear();
@@ -1425,6 +1561,9 @@ impl Disc {
         self.covers.retain(|k, _| k.0 != path);
     }
     pub fn set_seen(&mut self, seen: bool) {
+        if seen != self.seen {
+            self.stir();
+        }
         self.seen = seen;
     }
     /// Somebody holds the record or its arm.
@@ -1440,11 +1579,12 @@ impl Disc {
     /// When it has something to do by itself.
     pub fn due(&self) -> Option<Instant> {
         let times = [self.saying.as_ref().and_then(|s| s.1), self.past.as_ref().map(|p| p.2), self.click.map(|c| c.1), self.near.flatten()];
-        let times = times.into_iter().chain([self.turning().then(Instant::now)]);
+        let times = times.into_iter().chain([self.turning().then(Instant::now), self.lives().then_some(self.frame)]);
         times.flatten().chain(self.leaving.iter().map(|l| l.2)).min()
     }
     pub fn run(&mut self) {
         let now = Instant::now();
+        self.film();
         self.turn_tones();
         let gone = |t: Option<Instant>| t.is_some_and(|t| t <= now);
         self.leaving.retain(|(from, v, until)| {
@@ -1700,6 +1840,14 @@ impl Disc {
         if self.song.is_none() {
             return;
         }
+        if let Some(s) = &mut self.stage {
+            if what == "move" {
+                s.point(x - self.mid, y - MID.1);
+                s.moves = true;
+            } else if what == "leave" {
+                (s.lean_to, s.moves) = ((0.0, 0.0), true);
+            }
+        }
         match what {
             "move" => self.drag(x, y),
             "down" => self.down(x, y),
@@ -1757,8 +1905,9 @@ impl Player {
             return;
         }
         if self.desk.is_none() {
+            let deep = self.prefs.on("deskDeep", true);
             let (over, hands) = (self.prefs.on("deskOver", false), self.prefs.on("deskHands", true));
-            match Desk::new(target, over, hands, |w| Disc::new(w.hwnd(), self.gfx.clone(), self.dir.join("loved.json"))) {
+            match Desk::new(target, over, hands, |w| Disc::new(w.hwnd(), self.gfx.clone(), self.dir.join("loved.json"), deep)) {
                 Ok(d) => self.desk = Some(d),
                 Err(e) => {
                     eprintln!("No record on the desktop {e}");

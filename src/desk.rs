@@ -115,6 +115,12 @@ pub fn pointer() -> (i32, i32) {
     MOVED.store(false, Relaxed);
     point(AT.load(Relaxed))
 }
+/// Where it is now, wherever that is, in pixels of this window.
+pub fn mouse(window: isize) -> Option<(i32, i32)> {
+    let mut p = POINT::default();
+    unsafe { GetCursorPos(&mut p).ok().filter(|_| ScreenToClient(HWND(window as _), &mut p).as_bool()) };
+    (p != POINT::default()).then_some((p.x, p.y))
+}
 extern "system" fn touched(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let hand = |what, by| {
         AT.store(l.0, Relaxed);

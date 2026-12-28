@@ -120,6 +120,7 @@ pub fn icon(name: &str) -> &'static str {
         "tile-keys" => "M3 6h18v12H3ZM7 10h.01M11 10h.01M15 10h.01M8 14h8",
         "tile-record" => "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 0 0 0-17ZM12 9.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 0 0 0-5Z",
         "tile-layers" => "M12 3l9 5-9 5-9-5ZM3 13l9 5 9-5",
+        "tile-cube" => "M12 3l8 4.500v9L12 21l-8-4.500v-9ZM4 7.500l8 4.500 8-4.500M12 12v9",
         "tile-hand" => "M5 3l14 7-6 2-2 6Z",
         "tile-star" => "M12 3l2.500 6.500L21 12l-6.500 2.500L12 21l-2.500-6.500L3 12l6.500-2.500Z",
         "tile-screen" => "M3 5h18v11H3ZM9 20h6M12 16v4",

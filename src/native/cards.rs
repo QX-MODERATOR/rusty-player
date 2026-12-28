@@ -568,6 +568,7 @@ impl Player {
                     let (desk, over) = (on("desk", true), on("deskOver", false));
                     let mut all = vec![switch("tile-record", 0xff6b35, "Show on desktop", "desk", desk)];
                     // What only matters for what is switched on.
+                    all.extend(desk.then(|| switch("tile-cube", 0xaf52de, "Record in 3D", "deskDeep", on("deskDeep", true))));
                     all.extend(desk.then(|| switch("tile-layers", 0x5e5ce6, "Show over windows", "deskOver", over)));
                     all.extend((desk && over).then(|| switch("tile-hand", 0x30b0c7, "Controls over windows", "deskHands", on("deskHands", true))));
                     all
@@ -1085,7 +1086,7 @@ impl Player {
                             let _ = self.painter.send((t.path.clone(), 0));
                         }
                     }
-                    "desk" | "deskOver" | "deskHands" => self.desk_changed(),
+                    "desk" | "deskDeep" | "deskOver" | "deskHands" => self.desk_changed(),
                     "suggest" => {
                         self.thought = None;
                         if !on {

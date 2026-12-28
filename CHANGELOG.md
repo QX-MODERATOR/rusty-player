@@ -1,6 +1,8 @@
-# Rusty Music 0.1.14 (beta)
+# Rusty Music 0.1.15 (beta)
 
-Fixed: **songs from YouTube no longer hang on "Loading"** in the player written in Rust. YouTube sometimes gives an address that only has the first minute; the player notices at once and asks for another one. If a video cannot be played, the same song is taken from another.
+New in the player written in Rust: **the record on the desktop is a real thing in space.** The graphics card draws its rim, its label and its needle of metal, with light that slides over the grooves and shadows that fall where they should. It leans towards the pointer, the bass pushes the light outwards, and high notes glitter on the rim. A new record falls from above and the old one is taken off. It rests while the music is paused; *Settings → Desktop → Record in 3D* switches back to the flat one.
+
+Since 0.1.14: songs from YouTube no longer hang on "Loading" in the player written in Rust. YouTube sometimes gives an address that only has the first minute; the player notices at once and asks for another one. If a video cannot be played, the same song is taken from another.
 
 Since 0.1.13: **find any song, and a desktop record that looks real.**
 

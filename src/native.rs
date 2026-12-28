@@ -240,7 +240,7 @@ fn taken_over(old: &Value, songs: &[PathBuf]) -> Value {
         let inner = || serde_json::from_str::<Value>(text).unwrap_or_default();
         let yes = Value::from(!matches!(text, "false" | "no"));
         match &name[..] {
-            "blend" | "calm" | "chrome" | "desk" | "deskHands" | "deskOver" | "level" | "online" | "stays" | "suggest" | "told" | "updates" => all[name] = yes,
+            "blend" | "calm" | "chrome" | "desk" | "deskDeep" | "deskHands" | "deskOver" | "level" | "online" | "stays" | "suggest" | "told" | "updates" => all[name] = yes,
             "singing" => all["lyrics"] = yes,
             "lyrics" => all["words"] = yes,
             "display" => all["spectrum"] = (text == "spectrum").into(),
@@ -2411,6 +2411,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>) -> Result<(), Box<dyn std::err
     }
     let mut frame = Instant::now();
     let mut running = false;
+    disc::prepare();
     crate::desk::watch(p.proxy.clone());
     let own = p.window.id();
     events.run(move |event, target, flow| {
