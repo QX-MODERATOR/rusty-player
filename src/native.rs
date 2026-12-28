@@ -1286,7 +1286,7 @@ impl Player {
             }
         });
     }
-    fn key(&mut self, key: &Key) -> bool {
+    fn key(&mut self, key: &Key) {
         if self.typing {
             match key {
                 Key::Escape => (self.typing, self.find) = (false, String::new()),
@@ -1297,29 +1297,20 @@ impl Player {
                     }
                 }
                 Key::Backspace => drop(self.find.pop()),
-                _ => return false,
+                _ => return,
             }
             self.scroll = 0.0;
             self.dirty = true;
-            return false;
+            return;
         }
         let (at, _) = self.sound.at();
-        let spot = match key {
-            Key::ArrowLeft => {
-                self.seek((at - 5.0).max(0.0));
-                return false;
-            }
-            Key::ArrowRight => {
-                self.seek(at + 5.0);
-                return false;
-            }
-            Key::ArrowUp | Key::ArrowDown => {
-                self.set_volume(self.volume + if *key == Key::ArrowUp { 0.05 } else { -0.05 });
-                return false;
-            }
-            _ => return false,
-        };
-        self.act(spot)
+        match key {
+            Key::ArrowLeft => self.seek((at - 5.0).max(0.0)),
+            Key::ArrowRight => self.seek(at + 5.0),
+            Key::ArrowUp => self.set_volume(self.volume + 0.05),
+            Key::ArrowDown => self.set_volume(self.volume - 0.05),
+            _ => (),
+        }
     }
     /// A character, as the keyboard of the user has it. Ctrl and a letter come as one of the first 26.
     fn char(&mut self, c: char) -> bool {
@@ -1650,9 +1641,7 @@ pub fn run(dir: PathBuf, given: Vec<PathBuf>) -> Result<(), Box<dyn std::error::
                 WindowEvent::DroppedFile(f) => p.add(vec![f]),
                 WindowEvent::ModifiersChanged(m) => p.keys = m,
                 WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                    if p.key(&event.logical_key) {
-                        *flow = ControlFlow::Exit;
-                    }
+                    p.key(&event.logical_key);
                 }
                 WindowEvent::CursorMoved { position, .. } => {
                     let s = p.scale();
