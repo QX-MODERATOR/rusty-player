@@ -208,6 +208,9 @@ impl Stage {
         }
         Ok(())
     }
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
     /// For this many pixels.
     pub fn resize(&mut self, scale: f32) -> Win<()> {
         self.moves = true;
@@ -265,7 +268,9 @@ impl Stage {
         // Far away it does not care.
         let near = 1.0 - smooth(x.hypot(y), 260.0, 900.0);
         let part = |v: f32| (v / 150.0).clamp(-1.0, 1.0) * near * LEANS;
-        self.lean_to = (part(x), -part(y));
+        let to = (part(x), -part(y));
+        self.moves |= to != self.lean_to;
+        self.lean_to = to;
     }
     /// The records with their places: which, where, and how much of it can be seen.
     fn records(&mut self) -> Vec<(Face, [f32; 4])> {

@@ -123,6 +123,9 @@ enum Spot {
     Later,
     Live,
     Spectrum,
+    Vinyl,
+    /// The record in the window.
+    Record,
     Film,
     Full,
     Seek,
@@ -311,6 +314,10 @@ struct Player {
     /// Where the picture of a video is, and what follows it.
     stage: ContainerVisual,
     film: Option<film::Film>,
+    /// The record in the window, whether files have it too, and whether it cannot be.
+    inside: Option<disc::Inside>,
+    on_vinyl: bool,
+    no_vinyl: bool,
     /// The video has all of the screen; its controls are shown; when the pointer moved.
     full: bool,
     controls: bool,
@@ -323,6 +330,8 @@ struct Player {
     open: f32,
     /// Covers that are still looked for.
     asked: std::collections::HashSet<(PathBuf, u32)>,
+    /// Those on their way that show a cover the song no longer has.
+    stale: std::collections::HashSet<(PathBuf, u32)>,
     /// A new song comes from this side.
     came: Option<f32>,
     /// What the ground and the record were painted for.
@@ -1230,7 +1239,9 @@ impl Player {
         g.fill(a, 14.0, p.solid.alpha(0.31 + 0.17 * dark));
         if web {
             g.clip(a.inset(1.0, 1.0));
-            if let Some(b) = stage {
+            if let Some(b) = stage.filter(|_| self.vinyl()) {
+                g.image(b, a, 14.0, 0.1 * self.glide(Go::Stage, 1.0, 0.0, 110.0));
+            } else if let Some(b) = stage {
                 let come = self.glide(Go::Stage, 1.0, 0.0, 110.0);
                 // Its own light around it.
                 g.image(b, a, 14.0, 0.16 * come);
@@ -1243,7 +1254,7 @@ impl Player {
                 g.image(b, c, 14.0, come);
             }
             g.unclip();
-        } else {
+        } else if !self.vinyl() {
             let w = l.wave;
             for i in 0..=10 {
                 g.fill(rect(w.x + (i as f32 * (w.w - 1.0) / 10.0).floor(), w.y, 1.0, w.h), 0.0, p.line);
@@ -1270,18 +1281,25 @@ impl Player {
         g.stroke(a, 14.0, 1.0, p.line);
     }
     /// What the picture of the sound shows. `a` is where that is.
-    fn draw_tabs(&self, g: &Painter, a: Rect) -> [(Rect, Spot); 2] {
+    fn draw_tabs(&self, g: &Painter, a: Rect) -> Vec<(Rect, Spot)> {
         let (p, _) = self.tone();
-        let goal = self.spectrum as u8 as f32;
+        let vinyl = self.vinyl();
+        let goal = if vinyl { 2.0 } else { self.spectrum as u8 as f32 };
         let k = self.glide(Go::Tab, goal, goal, 60.0);
         let b = rect(a.x + 14.0, a.y + 10.0, 78.0, 28.0);
         g.fill(b.offset(82.0 * k, 0.0), 8.0, p.track);
-        [("Waveform", Spot::Live, 0.0), ("Spectrum", Spot::Spectrum, 1.0)].map(|(name, spot, i)| {
-            let (b, on) = (b.offset(82.0 * i, 0.0), 1.0 - (k - i).abs());
+        let mut all = vec![("Waveform", Spot::Live), ("Spectrum", Spot::Spectrum)];
+        // The time stands on the other side.
+        if vinyl || a.w > 400.0 && self.prefs.on("vinyl", true) && !self.no_vinyl {
+            all.push(("Record", Spot::Vinyl));
+        }
+        let one = |(i, (name, spot)): (usize, (&str, Spot))| {
+            let (b, on) = (b.offset(82.0 * i as f32, 0.0), (1.0 - (k - i as f32).abs()).max(0.0));
             g.fill(b, 8.0, p.card.alpha(p.card.a * self.warm(spot) * (1.0 - on)));
             g.text(name, b, style(12.0, 400, p.dim.mix(p.text, on)).middle());
             (b, spot)
-        })
+        };
+        all.into_iter().enumerate().map(one).collect()
     }
     /// Where the knob of the song is, from 0 to 1, and the line it is on.
     fn seek_at(&self, l: &Places) -> (f32, Rect) {
@@ -1568,7 +1586,7 @@ impl Player {
         if self.filmed() || self.track().is_some_and(|t| web::of(&t.path).is_some()) {
             self.spots[WAVE].clear();
             self.spots[WORDS].clear();
-            return;
+            return self.spot_vinyl();
         }
         self.part.set(WAVE);
         let (scale, (p, _), l) = (self.scale(), self.tone(), self.places());
@@ -1579,11 +1597,15 @@ impl Player {
         let me = &*self;
         let whole = self.overview.as_ref().filter(|_| !self.playing || self.prefs.on("calm", false));
         let done = if length > 0.0 { (time / length) as f32 } else { 0.0 };
-        let mut tabs = None;
+        let mut tabs = vec![];
+        let vinyl = self.vinyl();
         let _ = self.layers[WAVE].paint(k.w, k.h, scale, |g| {
-            tabs = Some(me.draw_tabs(g, rect(0.0, 0.0, k.w, k.h)));
+            tabs = me.draw_tabs(g, rect(0.0, 0.0, k.w, k.h));
             let clock = format!("{}:{:02}", time as u64 / 60, time as u64 % 60);
             g.text(&clock, rect(k.w - 134.0, 8.0, 120.0, 32.0), style(20.0, MONO, p.text).right());
+            if vinyl {
+                return;
+            }
             if me.spectrum {
                 let pitch = w.w / BANDS as f32;
                 for (i, v) in me.levels.iter().enumerate() {
@@ -1616,7 +1638,14 @@ impl Player {
             }
         });
         self.spots[WORDS].clear();
-        self.spots[WAVE] = tabs.into_iter().flatten().map(|(b, s)| (b.offset(k.x, k.y), s)).collect();
+        self.spots[WAVE] = tabs.into_iter().map(|(b, s)| (b.offset(k.x, k.y), s)).collect();
+        self.spot_vinyl();
+    }
+    /// A click on the record plays or pauses.
+    fn spot_vinyl(&mut self) {
+        if let Some(a) = self.inside.as_ref().filter(|_| self.vinyl()).map(|i| i.touched()) {
+            self.spots[WAVE].insert(0, (a, Spot::Record));
+        }
     }
     fn sing(&mut self, time: f64) {
         self.part.set(WORDS);
@@ -1851,9 +1880,15 @@ impl Player {
                     self.find_words();
                 }
             }
-            Spot::Live | Spot::Spectrum => {
-                self.spectrum = spot == Spot::Spectrum;
-                self.prefs.set("spectrum", self.spectrum);
+            Spot::Record => self.play(!self.playing),
+            Spot::Live | Spot::Spectrum | Spot::Vinyl => {
+                self.on_vinyl = spot == Spot::Vinyl;
+                self.prefs.set("onVinyl", self.on_vinyl);
+                if !self.on_vinyl {
+                    self.spectrum = spot == Spot::Spectrum;
+                    self.prefs.set("spectrum", self.spectrum);
+                }
+                self.dirty = true;
             }
             Spot::Shuffle => {
                 self.shuffled = !self.shuffled;
@@ -2361,6 +2396,9 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
         deck,
         stage,
         film: None,
+        inside: None,
+        on_vinyl: prefs.on("onVinyl", false),
+        no_vinyl: false,
         full: false,
         controls: true,
         moved: Instant::now(),
@@ -2369,6 +2407,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
         shows: (true, true, true),
         open: 1.0,
         asked: Default::default(),
+        stale: Default::default(),
         came: None,
         ground: None,
         label: None,
@@ -2568,8 +2607,15 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                 Action::Heard(path, what) => p.known(path, what),
                 Action::Picture(path, side, bytes) => {
                     let on = p.track().is_some_and(|t| t.path == path);
-                    p.asked.remove(&(path.clone(), side));
-                    p.pictures.insert((path, side), (!bytes.is_empty()).then(|| Bitmap::new(side, side, bytes)));
+                    let key = (path, side);
+                    let stale = p.stale.remove(&key);
+                    // Asked for again already, so the right one comes after it.
+                    if !(stale && p.pictures.contains_key(&key)) {
+                        p.asked.remove(&key);
+                    }
+                    if !stale {
+                        p.pictures.insert(key, (!bytes.is_empty()).then(|| Bitmap::new(side, side, bytes)));
+                    }
                     if on && side == 256 {
                         p.draw_record();
                     }
@@ -2579,6 +2625,8 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                 Action::Cover(path) => {
                     *p.covers.1.lock().unwrap() = None;
                     p.pictures.retain(|k, _| k.0 != path);
+                    let old: Vec<_> = p.asked.iter().filter(|k| k.0 == path).cloned().collect();
+                    p.stale.extend(old);
                     if let Some(d) = &mut p.desk {
                         d.view.forget(&path);
                     }
@@ -2742,6 +2790,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                 }
                 p.feed_desk();
                 p.run_film();
+                p.run_vinyl();
                 p.ask_tunes();
                 if p.rests.as_ref().is_some_and(|r| r.1 <= Instant::now()) {
                     p.rested();
@@ -2775,6 +2824,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                         p.library.offer,
                         ghosts,
                         p.desk.as_ref().and_then(|d| d.view.due()),
+                        p.inside.as_ref().and_then(|i| i.due()),
                     ]
                     .into_iter()
                     .flatten()

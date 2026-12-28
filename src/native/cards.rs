@@ -562,6 +562,7 @@ impl Player {
                     Cell { tile: "tile-sun", color: 0x0a84ff, label: "Theme".into(), kind: Kind::Modes, act: None },
                     Cell { tile: "tile-brush", color: 0xbf5af2, label: "Accent color".into(), kind: Kind::Hues, act: None },
                     value("tile-drop", 0x32ade6, "Glass", Which::Glass),
+                    switch("tile-record", 0xff6b35, "3D record in the window", "vinyl", on("vinyl", true)),
                     switch("motion", 0x30b0c7, "Reduce motion", "calm", on("calm", false)),
                 ],
                 note: "",
@@ -1109,6 +1110,7 @@ impl Player {
                             let _ = self.painter.send((t.path.clone(), 0));
                         }
                     }
+                    "vinyl" => self.no_vinyl = false,
                     "desk" | "deskDeep" | "deskOver" | "deskHands" => self.desk_changed(),
                     "suggest" => {
                         self.thought = None;

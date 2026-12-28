@@ -1,6 +1,7 @@
 //! The record on the desktop. It is told what is on, and says what somebody did with it. Windows itself turns it,
 //! moves its arm and fades its light, so all that costs next to nothing. With a graphics card it is drawn in three
 //! dimensions instead (`stage`), and what is flat is hidden.
+mod inside;
 mod stage;
 use super::*;
 use crate::{
@@ -8,6 +9,7 @@ use crate::{
     power::Power,
     suggest,
 };
+pub(super) use inside::Inside;
 pub(super) use stage::prepare;
 use stage::{Look, Stage};
 use std::{collections::BTreeMap, f32::consts::TAU};
@@ -308,6 +310,31 @@ struct Hand {
     moved: bool,
     grip: Grip,
 }
+/// How loud each part of the light is: beats stand out, also when the song is quiet.
+struct Beat {
+    heat: [f32; 5],
+    loudest: f32,
+    since: Instant,
+}
+impl Beat {
+    fn new() -> Beat {
+        Beat { heat: [0.0; 5], loudest: 0.35, since: Instant::now() }
+    }
+    fn hear(&mut self, bands: &[f32; BANDS]) {
+        let of: [f32; 5] = std::array::from_fn(|i| bands[PARTS[i]..PARTS[i + 1]].iter().sum::<f32>() / (PARTS[i + 1] - PARTS[i]) as f32);
+        self.loudest = of.iter().fold((self.loudest * 0.997).max(0.35), |m, v| m.max(*v));
+        // A lamp is bright at once and takes a moment to go dark.
+        let time = std::mem::replace(&mut self.since, Instant::now()).elapsed().as_secs_f32().min(0.1);
+        for (i, v) in of.into_iter().enumerate() {
+            let v = (v / self.loudest).clamp(0.0, 1.0).powf(2.2);
+            let pace = if v > self.heat[i] { 0.022 } else { 0.19 + if i == 0 { 0.07 } else { 0.0 } };
+            self.heat[i] += (v - self.heat[i]) * (1.0 - (-time / pace).exp());
+        }
+    }
+}
+fn pace_for(p: Option<Power>) -> Duration {
+    FRAMES[p.map_or(0, |p| if p.scarce { 2 } else { p.battery as usize })]
+}
 /// How the record turns: the angle and the speed at a moment, and which speed it is going to have.
 #[derive(Clone, Copy, Debug)]
 struct Spin {
@@ -449,11 +476,9 @@ pub(super) struct Disc {
     /// The arm is on its way until then.
     swings: Instant,
     ringed: f32,
-    loudest: f32,
-    heat: [f32; 5],
+    beat: Beat,
     /// The same for the eye, between two looks at the music.
     warm: [f32; 5],
-    danced: Instant,
     stage: Option<Stage>,
     /// When it is drawn again.
     frame: Instant,
@@ -547,10 +572,8 @@ impl Disc {
             angle: REST,
             swings: now,
             ringed: -1.0,
-            loudest: 0.35,
-            heat: [0.0; 5],
+            beat: Beat::new(),
             warm: [0.0; 5],
-            danced: now,
             stage: None,
             frame: now,
             pace: FRAMES[0],
@@ -642,7 +665,7 @@ impl Disc {
         let time = (now - self.frame).as_secs_f32().min(0.05) + self.pace.as_secs_f32();
         // Steady, but it does not make up for what it missed.
         self.frame = if now - self.frame > self.pace { now } else { self.frame } + self.pace;
-        for (w, h) in self.warm.iter_mut().zip(self.heat) {
+        for (w, h) in self.warm.iter_mut().zip(self.beat.heat) {
             let to = if self.playing && self.past.is_none() && !self.calm { h } else { 0.0 };
             *w += (to - *w) * (1.0 - (-time / if self.playing { 0.03 } else { 0.25 }).exp());
         }
@@ -673,7 +696,7 @@ impl Disc {
     }
     /// It moves in larger steps when power is scarce.
     pub fn spare(&mut self, p: Option<Power>) {
-        self.pace = FRAMES[p.map_or(0, |p| if p.scarce { 2 } else { p.battery as usize })];
+        self.pace = pace_for(p);
     }
     /// Something about it is different.
     fn stir(&mut self) {
@@ -1183,18 +1206,10 @@ impl Disc {
         if self.still() {
             return;
         }
-        let of: [f32; 5] = std::array::from_fn(|i| bands[PARTS[i]..PARTS[i + 1]].iter().sum::<f32>() / (PARTS[i + 1] - PARTS[i]) as f32);
-        self.loudest = of.iter().fold((self.loudest * 0.997).max(0.35), |m, v| m.max(*v));
-        // A lamp is bright at once and takes a moment to go dark.
-        let time = std::mem::replace(&mut self.danced, Instant::now()).elapsed().as_secs_f32().min(0.1);
-        for (i, v) in of.into_iter().enumerate() {
-            let v = (v / self.loudest).clamp(0.0, 1.0).powf(2.2);
-            let pace = if v > self.heat[i] { 0.022 } else { 0.19 + if i == 0 { 0.07 } else { 0.0 } };
-            self.heat[i] += (v - self.heat[i]) * (1.0 - (-time / pace).exp());
-        }
-        let k = LIGHT * self.scale / CELLS as f32 * (0.9 + 0.1 * self.heat[0]);
+        self.beat.hear(bands);
+        let k = LIGHT * self.scale / CELLS as f32 * (0.9 + 0.1 * self.beat.heat[0]);
         for (i, l) in self.light.iter().flat_map(|l| &l.beams[1..]).enumerate() {
-            let _ = l.visual.SetOpacity(self.heat[i]);
+            let _ = l.visual.SetOpacity(self.beat.heat[i]);
             if i == 0 {
                 let _ = l.visual.SetScale(Vector3 { X: k, Y: k, Z: 1.0 });
             }
