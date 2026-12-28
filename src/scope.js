@@ -25,7 +25,7 @@ async function study() {
   const item = current,
     version = previewVersion;
   const room = () => (media.paused ? { time: 480, size: 16 } : { time: 1800, size: 32 });
-  if (smoke || !item || item.video || !(media.duration <= room().time)) return;
+  if (smoke || !item || item.video || item.web || !(media.duration <= room().time)) return;
   if (studying === version || studied === item.id) return;
   studying = version;
   const controller = (previewRequest = new AbortController());

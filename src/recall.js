@@ -1,5 +1,4 @@
-// Songs from the history of Chrome: first the question, then what was found. Those in the queue play here,
-// the others open in the browser.
+// Songs from the history of Chrome: first the question, then what was found, to choose from.
 const recall = $("recall");
 let memories = [],
   shelf = "songs";
@@ -11,9 +10,13 @@ function openRecall() {
   if (prefs.chrome === "yes") readHistory("");
   else recall.dataset.state = "ask";
 }
-// There is a Chrome. It is never asked about by itself, only when one of these is clicked.
-function offerRecall() {
+// Once, by itself: when there is a Chrome and nobody has said yes or no.
+function offerRecall(quiet) {
   $("recallOpen").hidden = $("recallStart").hidden = false;
+  if (!quiet || prefs.chrome !== undefined) return;
+  setTimeout(() => {
+    if (media.paused && !document.querySelector(":popover-open")) openRecall();
+  }, 1500);
 }
 function readHistory(who) {
   recall.dataset.state = "search";
@@ -28,10 +31,13 @@ $("recallYes").onclick = () => {
   readHistory("");
 };
 $("recallNo").onclick = () => {
+  prefs.chrome = "no";
+  notice("Your history stays unread · You can change this in the settings");
   recall.hidePopover();
 };
 $("recallForget").onclick = () => {
-  delete prefs.chrome;
+  prefs.chrome = "no";
+  memories = [];
   recall.hidePopover();
   notice("Rusty Music does not read your history any more");
 };
@@ -43,8 +49,8 @@ function recallFailed(why) {
   $("recallWhere").textContent = why;
 }
 function recalled({ people, who, songs, videos, reels }) {
-  if (prefs.chrome !== "yes" || !recall.matches(":popover-open")) return send("recall:forget");
-  memories = songs;
+  if (prefs.chrome !== "yes") return;
+  memories = songs.map((m) => ({ ...m, chosen: m.sure && m.have === null }));
   $("recallWho").hidden = people.length < 2;
   $("recallWho").replaceChildren(...people.map(([dir, name]) => new Option(name, dir, false, dir === who)));
   recall.dataset.state = songs.length ? "found" : "none";
@@ -78,7 +84,9 @@ function drawMemories(rise) {
   covering.disconnect();
   $("recallList").replaceChildren(...some.map(memoryRow));
   $("recallList").hidden = !some.length;
-  $("recallNote").textContent = !some.length ? (find ? "Nothing has that name." : "Nothing here.") : "Songs in your queue play here. The others open in your browser.";
+  $("recallNote").textContent = !some.length ? (find ? "Nothing has that name." : "Nothing here.") : "Choose what to add to your queue, or play a song at once.";
+  $("recallCheck").hidden = !!checking || shelf === "songs" || !onShelf("perhaps").some((m) => !m.asked && m.from === "youtube");
+  countChosen();
   if (rise) [...$("recallList").children].slice(0, 9).forEach((p, i) => animateIn(p, { opacity: 0, translate: "0 14px" }, i * 35));
 }
 $("recallFind").oninput = () => drawMemories();
@@ -94,9 +102,9 @@ const tint = (name) => [...name].reduce((n, c) => (n * 31 + c.codePointAt(0)) % 
 function memoryRow(m) {
   const site = m.from === "spotify" ? "Spotify" : "YouTube",
     here = m.have !== null,
-    row = document.createElement("button");
+    row = document.createElement("div");
   row.className = "cell";
-  row.innerHTML = '<i class="art">' + icon("music") + '</i><span class="title"><b dir="auto"></b><small dir="auto"></small></span><em></em><i class="hearIt">' + icon(here ? "play" : "openWith") + "</i>";
+  row.innerHTML = '<button class="choose" role="checkbox"><i class="tick">' + icon("tick") + '</i><i class="art">' + icon("music") + '</i><span class="title"><b dir="auto"></b><small dir="auto"></small></span></button><em></em><button class="hearIt">' + icon("play") + "</button>";
   const art = row.querySelector(".art"),
     count = row.querySelector("em");
   row.memory = m;
@@ -110,19 +118,79 @@ function memoryRow(m) {
     art.song = m.have;
     covering.observe(art);
   }
-  row.title = here ? "Play it here" : "Open on " + site;
-  row.onclick = () => {
-    send("recall:play:" + memories.indexOf(m));
-    // The list stays for the next one, unless the song is heard here.
-    if (here) recall.hidePopover();
+  const choose = row.firstChild,
+    hear = row.lastChild;
+  const show = () => choose.setAttribute("aria-checked", String(here || m.chosen));
+  choose.disabled = here;
+  choose.onclick = () => {
+    m.chosen = !m.chosen;
+    show();
+    countChosen();
+  };
+  show();
+  hear.title = "Play it now";
+  hear.setAttribute("aria-label", "Play " + m.title);
+  hear.onclick = () => {
+    recall.hidePopover();
+    if (here) playTrack(m.have);
+    else send("recall:play:" + memories.indexOf(m));
   };
   return row;
 }
-// Nothing of it stays when the window is closed.
+const chosenOnes = () => memories.flatMap((m, i) => (m.chosen && m.have === null && !m.other ? [i] : []));
+function countChosen() {
+  const n = chosenOnes().length;
+  $("recallTake").disabled = !n;
+  $("recallTake").textContent = n ? "Add " + n.toLocaleString() + (n === 1 ? " song" : " songs") : "Choose songs";
+}
+$("recallTake").onclick = () => {
+  send("recall:take:" + JSON.stringify(chosenOnes()));
+  notice($("recallTake").textContent.replace("Add", "Added"));
+  recall.hidePopover();
+};
+// YouTube knows which of its videos are music. It is asked only when this is clicked.
+let checking = 0;
+const checkWords = (words) => ($("recallCheck").querySelector("span").textContent = words);
+$("recallCheck").onclick = () => {
+  checking = 1;
+  $("recallCheck").disabled = true;
+  checkWords("Asking YouTube…");
+  send("recall:check");
+};
+function recallChecked(i, music) {
+  const m = memories[i];
+  if (!m || !checking) return;
+  m.asked = true;
+  checkWords("Asking YouTube… " + checking++);
+  if (music === null) return;
+  m.sure = m.chosen = music;
+  m.other = !music;
+  countShelves();
+  countChosen();
+  // It goes to the songs, or away.
+  const row = shelf === "perhaps" && [...$("recallList").children].find((r) => r.memory === m);
+  if (!row) return;
+  if (calm) return row.remove();
+  row.animate({ opacity: 0, translate: music ? "-60px 0" : "60px 0" }, { duration: 260, easing: "ease-in", fill: "forwards" }).onfinish = () => row.remove();
+}
+function recallCheckedAll() {
+  resetCheck();
+  drawMemories();
+}
+function resetCheck() {
+  checking = 0;
+  $("recallCheck").disabled = false;
+  checkWords("Let YouTube sort these");
+}
 recall.addEventListener("toggle", (e) => {
   if (e.newState !== "closed") return;
-  memories = [];
-  covering.disconnect();
-  $("recallList").replaceChildren();
-  send("recall:forget");
+  send("recall:stop");
+  resetCheck();
 });
+$("recallLink").onsubmit = (e) => {
+  e.preventDefault();
+  const input = $("recallLink").querySelector("input");
+  if (!followLink(input.value)) return notice("That is no link to YouTube or Spotify");
+  input.value = "";
+  recall.hidePopover();
+};

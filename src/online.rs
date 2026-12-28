@@ -1,6 +1,7 @@
-//! Covers from the internet, for songs that have none of their own. Deezer is asked for the album. It
-//! gets the name of the song and nothing else, once: what it finds is kept, and so is that it found nothing. Then the sound may say what the song is.
-use crate::{cover::Art, listen, remote, song::escape};
+//! Covers from the internet, for songs that have none of their own. Deezer is asked for the album and, if it
+//! does not know the song, YouTube for the video. They get the name of the song and nothing else, once: what
+//! they find is kept, and so is that they found nothing. Then the sound may say what the song is.
+use crate::{cover::Art, listen, remote, song::escape, web};
 use serde_json::Value;
 use std::{
     collections::{HashSet, VecDeque},
@@ -114,8 +115,16 @@ pub fn follow(dir: &Path, old: &Path, new: &Path) {
 fn fetch(dir: &Path, song: &Path) -> Tried<bool> {
     fs::create_dir_all(dir)?;
     let name = song.file_stem().unwrap_or_default().to_string_lossy();
-    let mut art = search(&name)?;
-    if let (None, Some(key)) = (&art, dir.parent().and_then(listen::key)) {
+    let place = web::of(song);
+    let mut art = match place {
+        // The album is nicer, but the picture of the video is surely the right one.
+        Some((web::YOUTUBE, id)) => match album(&name)? {
+            Some(url) => Art::new(get(&url)?),
+            None => still(id),
+        },
+        _ => search(&name)?,
+    };
+    if let (None, None, Some(key)) = (&art, place, dir.parent().and_then(listen::key)) {
         // The name does not help; perhaps the sound does.
         if let Some((title, artist)) = listen::who(&key, song)?.filter(|n| !n.1.is_empty()) {
             art = search(&format!("{artist} - {title}"))?;
@@ -155,10 +164,15 @@ fn read(buffer: &IBuffer) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 fn search(name: &str) -> Tried<Option<Art>> {
-    match album(said(name))? {
-        Some(url) => Ok(Some(Art::new(get(&url)?).ok_or("not a picture")?)),
-        None => Ok(None),
+    let (name, video) = said(name);
+    // Some downloaders leave the number of the video in the name.
+    if let Some(art) = video.and_then(still) {
+        return Ok(Some(art));
     }
+    if let Some(url) = album(name)? {
+        return Ok(Some(Art::new(get(&url)?).ok_or("not a picture")?));
+    }
+    Ok(clip(name)?.and_then(|id| still(&id)))
 }
 /// Where the cover of the album is, if one of the answers is surely this song.
 fn album(name: &str) -> Tried<Option<String>> {
@@ -173,31 +187,102 @@ fn album(name: &str) -> Tried<Option<String>> {
     }
     Ok(None)
 }
-/// The number of a video at YouTube.
+/// The number of the video that has the same name.
+fn clip(name: &str) -> Tried<Option<String>> {
+    let q = words(name).join(" ");
+    if q.is_empty() {
+        return Ok(None);
+    }
+    let page = String::from_utf8_lossy(&get(&format!("https://www.youtube.com/results?hl=en&search_query={}", escape(&q)))?).into_owned();
+    if !page.contains("ytInitialData") {
+        return Err("another page than expected".into());
+    }
+    Ok(clips(&page).into_iter().map(|(id, title)| (alike(name, &title), id)).filter(|c| c.0 >= 0.6).max_by(|a, b| a.0.total_cmp(&b.0)).map(|c| c.1))
+}
+/// Number and title of every video on a page of results. Of equal ones the first shall win, so they are turned around.
+fn clips(page: &str) -> Vec<(String, String)> {
+    let mut all: Vec<_> = page
+        .split("\"videoRenderer\":{\"videoId\":\"")
+        .skip(1)
+        .filter_map(|v| {
+            let id = v.get(..11).filter(|i| number(i))?;
+            let title = v.split_once("\"title\":{\"runs\":[{\"text\":")?.1;
+            Some((id.to_owned(), serde_json::Deserializer::from_str(title).into_iter::<String>().next()?.ok()?))
+        })
+        .collect();
+    all.reverse();
+    all
+}
+/// Whether YouTube itself calls a video music, and how many seconds it has. `None`: it does not say.
+pub fn music(id: &str) -> Tried<Option<(bool, u32)>> {
+    let page = String::from_utf8_lossy(&get(&format!("https://www.youtube.com/watch?hl=en&v={id}"))?).into_owned();
+    Ok(category(&page))
+}
+fn category(page: &str) -> Option<(bool, u32)> {
+    let text = |k: &str| page.split_once(k)?.1.split('"').next();
+    Some((text("\"category\":\"")? == "Music", text("\"lengthSeconds\":\"")?.parse().ok()?))
+}
+/// The number of the video that has this song.
+pub fn whole(name: &str) -> Tried<Option<String>> {
+    clip(name)
+}
+/// What a song behind a link is called: `Artist - Title`.
+pub fn title_of(service: &str, id: &str) -> Tried<String> {
+    if service == web::SPOTIFY {
+        let page = String::from_utf8_lossy(&get(&format!("https://open.spotify.com/track/{id}"))?).into_owned();
+        let title = page.split_once("<title").and_then(|t| t.1.split_once('>')).and_then(|t| t.1.split_once("</title>")).ok_or("no title")?.0;
+        let title = [("&#x27;", "'"), ("&#39;", "'"), ("&quot;", "\""), ("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&")].iter().fold(title.to_owned(), |t, (a, b)| t.replace(a, b));
+        return Some(web::title(&title)).filter(|t| t.contains(" - ")).ok_or_else(|| "no such song".into());
+    }
+    let link = escape(&format!("https://www.youtube.com/watch?v={id}"));
+    let about: Value = serde_json::from_slice(&get(&format!("https://www.youtube.com/oembed?format=json&url={link}"))?)?;
+    let (title, by) = (about["title"].as_str().ok_or("no such video")?, about["author_name"].as_str().unwrap_or_default());
+    // These channels are made by YouTube, one for every artist.
+    Ok(match by.strip_suffix(" - Topic") {
+        Some(artist) => format!("{artist} - {title}"),
+        None => title.to_owned(),
+    })
+}
 fn number(id: &str) -> bool {
     id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+/// The picture of a video: the large one, or the one that they all have.
+fn still(id: &str) -> Option<Art> {
+    ["hq720", "mqdefault"].iter().find_map(|size| Art::new(get(&format!("https://i.ytimg.com/vi/{id}/{size}.jpg")).ok()?))
 }
 fn picture(url: &str) -> bool {
     // Two slashes are an album without a picture.
     url.strip_prefix("https://").is_some_and(|u| !u.contains("//") && u.split('/').next().is_some_and(|host| host.ends_with(".dzcdn.net")))
 }
-/// A name without what a downloader wrote around it or the number of the video.
-pub fn said(name: &str) -> &str {
+/// A name without what a downloader wrote around it, and the number of the video if it is in there.
+pub fn said(name: &str) -> (&str, Option<&str>) {
     let name = name.strip_prefix("y2mate.com").map_or(name, |n| n.trim_start_matches([' ', '-']));
-    if let Some((rest, _)) = name.trim_end().strip_suffix(']').and_then(|n| n.rsplit_once('[')).filter(|(_, i)| number(i) && i.bytes().any(|b| b.is_ascii_digit() || b == b'_')) {
-        return rest;
+    if let Some((rest, id)) = name.trim_end().strip_suffix(']').and_then(|n| n.rsplit_once('[')).filter(|(_, i)| number(i) && i.bytes().any(|b| b.is_ascii_digit() || b == b'_')) {
+        return (rest, Some(id));
     }
     let at = name.len().saturating_sub(12);
     if let Some(id) = name.get(at..).and_then(|e| e.strip_prefix('_')).filter(|i| number(i)) {
         let has = |f: fn(&u8) -> bool| id.as_bytes().iter().any(f);
         if has(u8::is_ascii_digit) && has(u8::is_ascii_uppercase) && has(u8::is_ascii_lowercase) {
-            return &name[..at];
+            return (&name[..at], Some(id));
         }
     }
     let end = name.trim_end();
     let copy = end.strip_suffix(')').and_then(|n| n.rsplit_once('(')).filter(|(_, n)| n.trim_end_matches(" kbps").bytes().all(|b| b.is_ascii_digit()) && (n.len() == 1 || n.ends_with("kbps")));
-    copy.map_or(end, |c| c.0)
+    (copy.map_or(end, |c| c.0), None)
 }
+/// How much of two names is the same, from 0 to 1. Part 5 is never part 6.
+fn alike(a: &str, b: &str) -> f32 {
+    let set = |s: &str| words(s).into_iter().filter(|w| !noise(w)).collect::<HashSet<_>>();
+    let (a, b) = (set(a), set(b));
+    let parts = |s: &HashSet<String>| s.iter().filter(|w| w.len() < 3 && w.bytes().all(|b| b.is_ascii_digit())).cloned().collect::<HashSet<_>>();
+    let both = a.intersection(&b).count();
+    if both < 2 || parts(&a) != parts(&b) {
+        return 0.0;
+    }
+    both as f32 / a.union(&b).count() as f32
+}
+
 /// Words that say something about the file, not about the song.
 const NOISE: &str =
     " lyrics lyric letra official video audio music song hd hq 4k mv kbps visualizer visualiser clip explicit clean version remaster remastered full prod by ft feat featuring with and the a an x ";
@@ -242,6 +327,12 @@ pub fn extra(name: &str, title: &str, artist: &str) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_page_says_whether_it_is_music() {
+        assert_eq!(super::category(r#"{"lengthSeconds":"212","x":1,"category":"Music","y":"category"}"#), Some((true, 212)));
+        assert_eq!(super::category(r#""category":"Gaming" "lengthSeconds":"9""#), Some((false, 9)));
+        assert_eq!(super::category("Before you continue"), None);
+    }
     use super::*;
     #[test]
     fn only_the_song_itself_will_do() {
@@ -265,13 +356,18 @@ mod tests {
         assert!(!picture("http://a.dzcdn.net/a.jpg") && !picture("https://example.com/.dzcdn.net/a.jpg"));
     }
     #[test]
-    fn what_downloaders_wrote_goes() {
-        assert_eq!(said("y2mate.com - بدر العزي  كلمني (1)"), "بدر العزي  كلمني ");
-        assert_eq!(said("A - B_M3sxUE4eIac"), "A - B");
-        assert_eq!(said("Wasi واسي (192 kbps)"), "Wasi واسي ");
-        assert_eq!(said("A - B [ATv_PvyMh4s]"), "A - B ");
-        assert_eq!(said("سورة"), "سورة");
-        assert_eq!(said("Song_understands"), "Song_understands");
+    fn a_video_with_the_same_name() {
+        assert_eq!(said("y2mate.com - بدر العزي  كلمني (1)"), ("بدر العزي  كلمني ", None));
+        assert_eq!(said("A - B_M3sxUE4eIac"), ("A - B", Some("M3sxUE4eIac")));
+        assert_eq!(said("Wasi واسي (192 kbps)"), ("Wasi واسي ", None));
+        assert_eq!(said("A - B [ATv_PvyMh4s]"), ("A - B ", Some("ATv_PvyMh4s")));
+        assert_eq!(said("سورة"), ("سورة", None));
+        assert_eq!(said("Song_understands"), ("Song_understands", None));
+        assert_eq!(alike("خواطر 6  أغنية الشارة", "خواطر 6 | اغنية الشارة"), 1.0);
+        assert_eq!(alike("خواطر 5 أغنية الشارة", "خواطر 6 أغنية الشارة"), 0.0);
+        assert!(alike("One Two Three", "One Two Four Five Six") < 0.6 && alike("Hello", "Hello") == 0.0);
+        let page = r#"x"videoRenderer":{"videoId":"M3sxUE4eIac","a":1,"title":{"runs":[{"text":"A \"b\" \u0026 c"}]}},"videoRenderer":{"videoId":"bad"}"#;
+        assert_eq!(clips(page), [("M3sxUE4eIac".to_owned(), "A \"b\" & c".to_owned())]);
     }
     #[test]
     fn it_is_asked_once_and_a_wrong_one_stays_away() {

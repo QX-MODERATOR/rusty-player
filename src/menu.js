@@ -62,30 +62,32 @@ function songMenu(item, x, y) {
   openMenu(x, y, [
     head,
     quick,
-    menuButton("folder", "Show in folder", () => ask("reveal", item)),
-    menuButton("openWith", "Open with…", () => ask("open", item)),
+    ...(item.web ? [menuButton("web", "Open on " + called(item), () => ask("web", item))] : [
+      menuButton("folder", "Show in folder", () => ask("reveal", item)),
+      menuButton("openWith", "Open with…", () => ask("open", item)),
+    ]),
     line(),
-    menuButton("copy", "Copy the file", () => ask("copyfile", item)),
-    menuButton("path", "Copy the path", () => ask("copypath", item)),
+    ...(item.web ? [] : [menuButton("copy", "Copy the file", () => ask("copyfile", item))]),
+    menuButton("path", item.web ? "Copy the link" : "Copy the path", () => ask("copypath", item)),
     menuButton("music", "Copy the name", () => ask("copyname", item)),
     line(),
     ...(named ? [menuButton("person", "More from " + artist, () => moreFrom(artist))] : []),
-    ...(canListen ? [menuButton("ear", "Listen and identify", () => {
+    ...(canListen && !item.web ? [menuButton("ear", "Listen and identify", () => {
       notice("Listening…");
       send("listen:" + item.id);
     })] : []),
-    menuButton("web", "Find on YouTube", () => ask("web", item)),
+    ...(item.web ? [] : [menuButton("web", "Find on YouTube", () => ask("web", item))]),
     menuButton("image", "Save the cover…", () => ask("cover", item)),
     ...(item.found ? [menuButton("remove", "Wrong cover", () => ask("wrong", item))] : []),
-    menuButton("info", "Details", () => ask("details", item)),
+    ...(item.web ? [] : [menuButton("info", "Details", () => ask("details", item))]),
     line(),
-    menuButton("rename", "Rename the file…", () => renameSong(item)),
-    menuButton("trash", "Move to the recycle bin", (b) => {
+    menuButton("rename", item.web ? "Rename…" : "Rename the file…", () => renameSong(item)),
+    ...(item.web ? [] : [menuButton("trash", "Move to the recycle bin", (b) => {
       if (sure) return ask("recycle", item);
       sure = true;
       b.querySelector("span:not(.ripple)").textContent = "Click again to be sure";
       return true;
-    }, true),
+    }, true)]),
   ]);
 }
 function removeSong(item) {

@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src 'self'; connect-src 'self'; img-src 'self' data:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src 'self'; connect-src 'self'; img-src 'self' data:; frame-src https://www.youtube-nocookie.com">
 <title>Rusty Music</title>
 <style>/*palette*//*styles*/</style>
 <body class="emptyPlayer" data-hue="0" data-mode="dark">
@@ -34,7 +34,7 @@
    <label class="cell"><i class="tile" data-tile="loud" style="--c:#ff9500"></i><span>Same loudness</span><input id="level" type="checkbox" role="switch" aria-label="Same loudness"></label>
    <label class="cell"><i class="tile" data-tile="moon" style="--c:#5e5ce6"></i><span>Sleep timer<small id="sleepLeft"></small></span><select id="sleep" aria-label="Sleep timer"><option value="">Off</option><option value="15">15 minutes</option><option value="30">30 minutes</option><option value="45">45 minutes</option><option value="60">1 hour</option><option value="90">1½ hours</option><option value="end">After this song</option></select></label>
    </div>
-   <p>Recitations are never blended. Songs that are too quiet are turned up only as far as nothing is cut off.</p>
+   <p>Recitations are never blended. Same loudness works for files, not for songs from YouTube.</p>
   </div>
   <div class="group">
    <h3>Appearance</h3>
@@ -51,7 +51,7 @@
    <label class="cell"><i class="tile" data-tile="picture" style="--c:#34c759"></i><span>Find covers</span><input id="online" type="checkbox" role="switch" aria-label="Find covers online"></label>
    <label class="cell"><i class="tile" data-tile="words" style="--c:#ffb800"></i><span>Find lyrics</span><input id="lyrics" type="checkbox" role="switch" aria-label="Find lyrics online"></label>
    </div>
-   <p>Covers send the names of songs without one to Deezer, and for those it does not know a code made of their sound to AcoustID. Lyrics send the artist and title of the songs you play to LRCLIB.</p>
+   <p>Covers send the names of songs without one to Deezer and YouTube, and for those they do not know a code made of their sound to AcoustID. Lyrics send the artist and title of the songs you play to LRCLIB.</p>
   </div>
   <div class="group">
    <h3>For you</h3>
@@ -64,7 +64,7 @@
    <h3>Music</h3>
    <div class="cells">
    <button class="cell go" id="searchPc"><i class="tile" data-tile="search" style="--c:#007aff"></i><span>Songs on this PC</span></button>
-    <button class="cell go" id="recallOpen" hidden><i class="tile" data-tile="globe" style="--c:#30d158"></i><span>Songs from Chrome history</span></button>
+   <button class="cell go" id="recallOpen" hidden><i class="tile" data-tile="globe" style="--c:#30d158"></i><span>Music from Chrome</span></button>
    </div>
   </div>
   <div class="group">
@@ -115,7 +115,7 @@
  <button id="take" class="primary">Add</button>
 </div>
 <div id="recall" popover class="sheet" data-state="ask" aria-labelledby="recallTitle">
- <div class="top"><select id="recallWho" aria-label="Chrome profile" hidden></select><h2 id="recallTitle">Songs from Chrome</h2><button id="recallDone" popovertarget="recall">Done</button></div>
+ <div class="top"><select id="recallWho" aria-label="Chrome profile" hidden></select><h2 id="recallTitle">Songs from Chrome</h2><button id="recallDone" popovertarget="recall">Close</button></div>
  <div class="question">
   <i class="tile" data-tile="globe" style="--c:#30d158"></i>
   <h3>Find the songs you played in Chrome?</h3>
@@ -123,7 +123,7 @@
   <div class="cells">
    <div class="cell"><i class="tile" data-tile="screen" style="--c:#0a84ff"></i><span>Stays on this PC<small>Read only when you open this window</small></span></div>
    <div class="cell"><i class="tile" data-tile="search" style="--c:#ff9500"></i><span>Only YouTube and Spotify<small>Other pages are not looked at</small></span></div>
-   <div class="cell"><i class="tile" data-tile="lock" style="--c:#5e5ce6"></i><span>Never kept or sent<small>The songs are forgotten when you close it</small></span></div>
+   <div class="cell"><i class="tile" data-tile="lock" style="--c:#5e5ce6"></i><span>Nothing is sent<small>Except the songs you choose to play or add</small></span></div>
   </div>
   <button id="recallYes" class="primary wide">Allow</button>
   <button id="recallNo" class="wide">Not now</button>
@@ -136,8 +136,11 @@
   <p id="recallNote"></p>
  </div>
  <div class="extras cells">
+  <button class="cell" id="recallCheck" title="Sends the numbers of up to 60 videos to YouTube"><i class="tile" data-tile="star" style="--c:#ff375f"></i><span>Let YouTube sort these</span></button>
+  <form class="cell" id="recallLink"><i class="tile" data-tile="link" style="--c:#0a84ff"></i><input type="text" placeholder="Paste a link from YouTube or Spotify" aria-label="Link from YouTube or Spotify" autocomplete="off" spellcheck="false"></form>
   <button class="cell bad" id="recallForget">Stop reading the history</button>
  </div>
+ <button id="recallTake" class="primary wide">Add</button>
 </div>
 <main>
  <section>
@@ -149,6 +152,7 @@
    <div id="artist" dir="auto">Drop audio or video here</div>
   </div></div>
   <video playsinline id="media" hidden></video>
+  <div id="stage" hidden><img id="stageCover" alt=""></div>
   <div id="sing" hidden role="group" aria-label="Lyrics"></div>
   <div id="scope">
    <div class="line readout"><div class="modes" role="group" aria-label="Audio display"><button id="live" title="Show live waveform">Waveform</button><button id="spectrum" title="Show frequency spectrum">Spectrum</button></div><span id="clock">0:00</span></div>

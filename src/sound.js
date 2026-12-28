@@ -6,6 +6,7 @@ const fades = { song: 1, sleep: 1 },
 const faded = () => Math.sin((fades.song * Math.PI) / 2) * Math.sin((fades.sleep * Math.PI) / 2);
 function applyFades() {
   fadeNode?.gain.setTargetAtTime(faded(), context.currentTime, 0.015);
+  if (web?.ready) webDo.volume();
   tail?.apply();
 }
 function fadeTo(name, to, seconds, then) {
@@ -24,11 +25,12 @@ function fadeTo(name, to, seconds, then) {
   go();
 }
 
-// Equally loud. How much a file has to be turned up or down is known once it was decoded.
+// Equally loud. How much a file has to be turned up or down is known once it was decoded. YouTube turns
+// its loud songs down by itself, to about the same.
 const LOUD = 0.02;
 const louds = new Map(Object.entries(JSON.parse(prefs.loud || "{}")));
 const mayLevel = () => prefs.level !== "false" && !smoke;
-const loudOf = (item) => (item && mayLevel() && louds.get(item.name)) || 1;
+const loudOf = (item) => (item && !item.web && mayLevel() && louds.get(item.name)) || 1;
 function applyLoud(seconds) {
   loudNode?.gain.setTargetAtTime(loudOf(current), context.currentTime, seconds / 3);
 }
@@ -51,8 +53,8 @@ function learnLoud(item, powers, peak) {
   if (item.id === current?.id) applyLoud(1.5);
 }
 
-// The end of a song goes on under the beginning of the next. A second element plays the end; it
-// starts silently a little earlier, to be at the same place.
+// The end of a song goes on under the beginning of the next. For a file a second element plays the end; it
+// starts silently a little earlier, to be at the same place. A song from the web keeps its own player.
 const BLEND = 5;
 let tail = null,
   blending = false,
@@ -105,6 +107,20 @@ function fileTail() {
   audio.currentTime = media.currentTime + tail.lead;
   audio.play().catch(() => {});
 }
+// The player of the song before, for the time it is still heard.
+function webTail(old) {
+  let told = -1;
+  tail = {
+    level: 1,
+    apply() {
+      const v = media.muted ? 0 : Math.round(100 * media.volume * Math.sin((this.level * Math.PI) / 2) * Math.sin((fades.sleep * Math.PI) / 2));
+      if (v === told) return;
+      told = v;
+      old.frame.contentWindow?.postMessage(JSON.stringify({ event: "command", func: "setVolume", args: [v], id: "rusty", channel: "widget" }), home);
+    },
+    end: () => old.frame.remove(),
+  };
+}
 function cross() {
   const was = current;
   if (tail) {
@@ -134,17 +150,19 @@ media.addEventListener("timeupdate", () => {
   if (media.paused || !mayBlend()) return tail?.waiting && dropTail();
   const left = (media.duration - media.currentTime) / media.playbackRate;
   if (left > BLEND + 3) return tail?.waiting && dropTail();
-  if (!tail) return left > 1 && context && fileTail();
-  if (!tail.waiting) return;
-  const { audio } = ghost,
-    off = audio.currentTime - media.currentTime;
-  if (!audio.seeking && !audio.paused && Math.abs(off) > 0.02 && tail.tries++ < 6) {
-    tail.lead = Math.min(0.5, Math.max(0, tail.lead - off));
-    audio.currentTime = media.currentTime + tail.lead;
-    return;
+  if (!current.web) {
+    if (!tail) return left > 1 && context && fileTail();
+    if (!tail.waiting) return;
+    const { audio } = ghost,
+      off = audio.currentTime - media.currentTime;
+    if (!audio.seeking && !audio.paused && Math.abs(off) > 0.02 && tail.tries++ < 6) {
+      tail.lead = Math.min(0.5, Math.max(0, tail.lead - off));
+      audio.currentTime = media.currentTime + tail.lead;
+      return;
+    }
+    // Without the end of the song there is nothing to blend.
+    if (audio.seeking || audio.paused || audio.readyState < 3) return;
   }
-  // Without the end of the song there is nothing to blend.
-  if (audio.seeking || audio.paused || audio.readyState < 3) return;
   if (left <= BLEND) cross();
 });
 media.addEventListener("pause", () => blending || dropTail());

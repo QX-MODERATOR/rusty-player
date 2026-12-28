@@ -20,7 +20,10 @@ use std::{
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 use tao::platform::windows::{IconExtWindows, WindowBuilderExtWindows, WindowExtWindows};
@@ -47,6 +50,9 @@ const TYPES: &[(&str, &str)] = &[
     ("webm", "video/webm"),
 ];
 fn kind(path: &Path) -> Option<(&'static str, &'static str)> {
+    if let Some((service, _)) = web::of(path) {
+        return Some((service, "web"));
+    }
     let ext = path.extension()?.to_str()?;
     TYPES.iter().copied().find(|(e, _)| ext.eq_ignore_ascii_case(e))
 }
@@ -87,6 +93,8 @@ fn page(smoke: bool) -> String {
                 include_str!("scope.js"),
                 "\n",
                 include_str!("player.js"),
+                "\n",
+                include_str!("web.js"),
                 "\n",
                 include_str!("sound.js"),
                 "\n",
@@ -189,10 +197,17 @@ enum Action {
     /// Folders looked through and songs found until now.
     Searching(usize, usize),
     Searched(Arc<search::Search>, Vec<PathBuf>, Duration),
-    /// The words of a song, if they were found.
-    Words(PathBuf, Option<String>),
     /// The songs in the history of one of these people, or why it cannot be read.
     Recalled(Vec<(String, String)>, String, Result<history::Findings, String>),
+    /// What YouTube says about one of them: whether it is a song.
+    Checked(usize, Option<bool>),
+    CheckedAll,
+    /// The video that has this song of Spotify.
+    Whole(usize, Option<String>),
+    /// The song behind a link.
+    Linked(Option<PathBuf>),
+    /// The words of a song, if they were found.
+    Words(PathBuf, Option<String>),
     /// Somebody wants this song.
     Play(String),
 }
@@ -221,9 +236,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The search for songs that is under way, and what the last one found.
     let mut hunt: Option<Arc<search::Search>> = None;
     let mut treasure: Vec<(PathBuf, Vec<PathBuf>)> = vec![];
-    // Songs from the history of Chrome that are shown. A copy of it never outlives the program.
+    // Songs from the history of Chrome that are shown, and a number for each time they are.
     let mut memories: Vec<history::Found> = vec![];
     history::clear(&dir);
+    let asking = Arc::new(AtomicUsize::new(0));
     // What was heard, for suggestions.
     let counted = dir.join("plays.json");
     let mut plays = suggest::Plays::load(&counted);
@@ -311,7 +327,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             true
         })
-        .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
+        // What the players of YouTube and Spotify want to open goes to the browser.
+        .with_new_window_req_handler(|url, _| {
+            if url.starts_with("https://") {
+                let _ = song::browse(&url);
+            }
+            wry::NewWindowResponse::Deny
+        })
         .with_ipc_handler(move |req| {
             // Only this page has a say, not what it shows of others.
             if req.uri().host() != Some("rusty.localhost") {
@@ -336,6 +358,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut scanned = false;
         let mut added = vec![];
         let mut changed = false;
+        let mut play = false;
         match event {
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
                 *flow = ControlFlow::Exit;
@@ -411,6 +434,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let _ = view.evaluate_script(&format!("searchDone({},{known},{})", json!(groups), time.as_secs_f32()));
                 return;
             }
+            Event::UserEvent(Action::Scanned(p)) => {
+                scanned = true;
+                let _ = view.evaluate_script(&format!("scanDone({})", p.len()));
+                if p.is_empty() {
+                    return;
+                }
+                added = p;
+            }
+            Event::UserEvent(Action::Add(p)) => added = p,
             Event::UserEvent(Action::Recalled(people, who, what)) => {
                 let _ = match what {
                     Ok(f) => {
@@ -423,7 +455,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 let (title, artist) = remote::names(&s.path);
                                 // Its number in the queue.
                                 let have = mine.get(&remote::id(&s.path));
-                                json!({"title":title,"artist":artist,"from":web::of(&s.path).map(|w| w.0),"plays":s.plays,"sure":s.verdict==history::Verdict::Song,"have":have})
+                                json!({"title":title,"artist":artist,"from":kind(&s.path).map(|k| k.0),"plays":s.plays,"sure":s.verdict==history::Verdict::Song,"have":have})
                             })
                             .collect();
                         view.evaluate_script(&format!("recalled({})", json!({"people":people,"who":who,"songs":songs,"videos":f.videos,"reels":f.reels})))
@@ -432,15 +464,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 };
                 return;
             }
-            Event::UserEvent(Action::Scanned(p)) => {
-                scanned = true;
-                let _ = view.evaluate_script(&format!("scanDone({})", p.len()));
-                if p.is_empty() {
-                    return;
-                }
-                added = p;
+            Event::UserEvent(Action::Checked(i, music)) => {
+                let _ = view.evaluate_script(&format!("recallChecked({i},{})", json!(music)));
+                return;
             }
-            Event::UserEvent(Action::Add(p)) => added = p,
+            Event::UserEvent(Action::CheckedAll) => {
+                let _ = view.evaluate_script("recallCheckedAll()");
+                return;
+            }
+            Event::UserEvent(Action::Whole(id, video)) => {
+                let _ = view.evaluate_script(&format!("wholeSong({id},{})", json!(video)));
+                return;
+            }
+            Event::UserEvent(Action::Linked(song)) => {
+                let Some(song) = song else {
+                    let _ = view.evaluate_script("notice('Nothing was found')");
+                    return;
+                };
+                (added, play) = (vec![song], true);
+            }
             Event::UserEvent(Action::Message(s)) => match s.as_str() {
                 "ready" if check_window => {
                     assert!(!window.is_decorated());
@@ -520,7 +562,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 _ if s.starts_with("rename:") => {
                     let Some((id, name)) = s[7..].split_once(':').and_then(|(i, n)| Some((i.parse::<usize>().ok()?, n))) else { return };
                     let Some(old) = files.lock().unwrap().get(id).cloned() else { return };
-                    let renamed = song::rename(&old, name);
+                    let renamed = match web::of(&old) {
+                        Some((service, id)) => Ok(web::path(service, id, name)),
+                        None => song::rename(&old, name),
+                    };
                     match renamed {
                         Ok(new) => {
                             online::follow(&covers.0, &old, &new);
@@ -544,6 +589,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let Some((what, id)) = s[5..].split_once(':').and_then(|(w, i)| Some((w, i.parse::<usize>().ok()?))) else { return };
                     let Some(path) = files.lock().unwrap().get(id).cloned() else { return };
                     let at = paths.iter().position(|p| *p == path);
+                    let link = web::link(&path);
+                    if link.is_some() && ["recycle", "reveal", "open", "copyfile", "details"].contains(&what) {
+                        return;
+                    }
                     let own = window.hwnd();
                     let (title, artist) = remote::names(&path);
                     let name = if artist.is_empty() { title } else { format!("{artist} - {title}") };
@@ -565,8 +614,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         "reveal" => done(song::reveal(&path), "", "The file is missing"),
                         "open" => done(song::open_with(&path), "", "Windows could not open the file"),
                         "web" => done(song::find_online(&path), "", "There is no browser to open"),
+                        "whole" => {
+                            let tell = scanner.clone();
+                            std::thread::spawn(move || drop(tell.send_event(Action::Whole(id, online::whole(&name).ok().flatten()))));
+                            return;
+                        }
                         "copyfile" => done(song::copy_file(own, &path), "File copied", "The clipboard is busy"),
-                        "copypath" => done(song::copy_text(own, &path.to_string_lossy()), "Path copied", "The clipboard is busy"),
+                        "copypath" => match &link {
+                            Some(link) => done(song::copy_text(own, link), "Link copied", "The clipboard is busy"),
+                            None => done(song::copy_text(own, &path.to_string_lossy()), "Path copied", "The clipboard is busy"),
+                        },
                         "copyname" => done(song::copy_text(own, &name), "Name copied", "The clipboard is busy"),
                         "wrong" => {
                             let gone = online::reject(&covers.0, &path);
@@ -602,7 +659,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 _ if s.starts_with("listen:") || s.starts_with("again:") => {
                     let (what, id) = s.split_once(':').unwrap();
                     let path = id.parse::<usize>().ok().and_then(|id| files.lock().unwrap().get(id).cloned());
-                    let Some(path) = path.filter(|_| !smoke) else { return };
+                    let Some(path) = path.filter(|p| !smoke && (what == "again" || web::of(p).is_none())) else { return };
                     if what == "again" {
                         let _ = finder.send(online::Ask::Again(path));
                     } else if let Some(key) = covers.0.parent().and_then(listen::key) {
@@ -691,7 +748,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     // Whether there is a Chrome, and nothing more, until the user agrees.
                     if !smoke && history::chrome().is_some() {
-                        let _ = view.evaluate_script("offerRecall()");
+                        let _ = view.evaluate_script(&format!("offerRecall({})", added.is_empty()));
                     }
                     let last = fs::read(&place).ok().and_then(|b| serde_json::from_slice::<Place>(&b).ok());
                     if let Some((id, at)) = last.and_then(|p| Some((files.lock().unwrap().iter().position(|f| *f == p.path)?, p.at))) {
@@ -719,40 +776,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     return;
                 }
-                "recall:forget" => {
-                    memories.clear();
-                    return;
-                }
-                _ if s.starts_with("recall:play:") => {
-                    let Some(song) = s[12..].parse::<usize>().ok().and_then(|i| memories.get(i)) else { return };
-                    // The file, if it is in the queue; else its page, in the browser.
-                    let id = remote::id(&song.path);
-                    let mine = paths.iter().find(|p| remote::id(p) == id).and_then(|p| files.lock().unwrap().iter().position(|f| f == p));
-                    let _ = match (mine, web::link(&song.path)) {
-                        (Some(n), _) => view.evaluate_script(&format!("playTrack({n})")),
-                        (None, Some(link)) if song::browse(&link).is_err() => view.evaluate_script("notice('Windows could not open the browser')"),
-                        _ => Ok(()),
-                    };
-                    return;
-                }
-                _ if s.starts_with("recall:read:") => {
-                    let (who, dir, tell) = (s[12..].to_owned(), dir.clone(), scanner.clone());
-                    std::thread::spawn(move || {
-                        let Some(chrome) = history::chrome() else { return };
-                        let people = history::profiles(&chrome);
-                        // Nobody else than those who are in the list.
-                        let who = people.iter().find(|p| p.0 == who).or(people.first()).map(|p| p.0.clone());
-                        let what = match &who {
-                            Some(who) => history::read(&chrome, who, &dir).map_err(|e| {
-                                eprintln!("Cannot read the history {e}");
-                                "Chrome is using its history. Close Chrome and try again.".to_owned()
-                            }),
-                            None => Err("Chrome has no history on this PC.".to_owned()),
-                        };
-                        let _ = tell.send_event(Action::Recalled(people, who.unwrap_or_default(), what));
-                    });
-                    return;
-                }
                 _ if s.starts_with("take:") => {
                     let which: Vec<usize> = serde_json::from_str(&s[5..]).unwrap_or_default();
                     added = std::mem::take(&mut treasure).into_iter().enumerate().filter(|(i, _)| which.contains(i)).flat_map(|(_, g)| g.1).collect();
@@ -760,6 +783,84 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if added.is_empty() {
                         return;
                     }
+                }
+                _ if s.starts_with("recall:") => {
+                    let what = &s[7..];
+                    if what == "stop" {
+                        asking.fetch_add(1, Ordering::Relaxed);
+                        return;
+                    }
+                    if let Some(list) = what.strip_prefix("take:") {
+                        let which: Vec<usize> = serde_json::from_str(list).unwrap_or_default();
+                        added = which.iter().filter_map(|i| Some(memories.get(*i)?.path.clone())).collect();
+                        // Chrome knows for longer what is liked.
+                        for m in which.iter().filter_map(|i| memories.get(*i)) {
+                            plays.known(&remote::id(&m.path), m.plays, m.last);
+                        }
+                        let _ = plays.save(&counted);
+                    } else if let Some(i) = what.strip_prefix("play:").and_then(|i| i.parse::<usize>().ok()) {
+                        added = memories.get(i).map(|s| s.path.clone()).into_iter().collect();
+                        play = true;
+                    } else if what == "check" {
+                        let turn = asking.fetch_add(1, Ordering::Relaxed) + 1;
+                        let (asking, tell) = (asking.clone(), scanner.clone());
+                        let open: Vec<(usize, String)> = memories
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, s)| s.verdict == history::Verdict::Unsure)
+                            .filter_map(|(i, s)| Some((i, web::of(&s.path)?.1.to_owned())))
+                            .take(60)
+                            .collect();
+                        std::thread::spawn(move || {
+                            for (i, id) in open {
+                                if asking.load(Ordering::Relaxed) != turn {
+                                    return;
+                                }
+                                // Less than a minute is a reel, whoever made it.
+                                let music = online::music(&id).ok().flatten().map(|(music, long)| music && long >= 60);
+                                let _ = tell.send_event(Action::Checked(i, music));
+                                std::thread::sleep(Duration::from_millis(400));
+                            }
+                            let _ = tell.send_event(Action::CheckedAll);
+                        });
+                        return;
+                    } else if let Some(who) = what.strip_prefix("read:") {
+                        let (who, dir, tell) = (who.to_owned(), dir.clone(), scanner.clone());
+                        std::thread::spawn(move || {
+                            let Some(chrome) = history::chrome() else { return };
+                            let people = history::profiles(&chrome);
+                            // Nobody else than those who are in the list.
+                            let who = people.iter().find(|p| p.0 == who).or(people.first()).map(|p| p.0.clone());
+                            let what = match &who {
+                                Some(who) => history::read(&chrome, who, &dir).map_err(|e| {
+                                    eprintln!("Cannot read the history {e}");
+                                    "Chrome is using its history. Close Chrome and try again.".to_owned()
+                                }),
+                                None => Err("Chrome has no history on this PC.".to_owned()),
+                            };
+                            let _ = tell.send_event(Action::Recalled(people, who.unwrap_or_default(), what));
+                        });
+                        return;
+                    }
+                    if added.is_empty() {
+                        return;
+                    }
+                }
+                _ if s.starts_with("link:") => {
+                    let song = match web::place(&s[5..]) {
+                        Some(web::Place::Video { id, .. }) => Some((web::YOUTUBE, id.to_owned())),
+                        Some(web::Place::Track(id)) => Some((web::SPOTIFY, id.to_owned())),
+                        _ => None,
+                    };
+                    let tell = scanner.clone();
+                    std::thread::spawn(move || {
+                        let song = song.filter(|_| !smoke).and_then(|(service, id)| {
+                            let name = online::title_of(service, &id).map_err(|e| eprintln!("Cannot follow the link {e}")).ok()?;
+                            Some(web::path(service, &id, &name))
+                        });
+                        let _ = tell.send_event(Action::Linked(song));
+                    });
+                    return;
                 }
                 "folder" => {
                     if let Some(dir) = rfd::FileDialog::new().set_parent(&window).pick_folder() {
@@ -800,8 +901,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut active: HashSet<_> = paths.iter().cloned().collect();
         let mut ids: HashMap<_, _> = map.iter().cloned().enumerate().map(|(i, p)| (p, i)).collect();
         for p in added {
-            let Ok(p) = std::path::absolute(p) else { continue };
-            if kind(&p).is_none() || (!scanned && !p.is_file()) {
+            let online = web::of(&p).is_some();
+            let Ok(p) = (if online { Ok(p) } else { std::path::absolute(p) }) else { continue };
+            if kind(&p).is_none() || (!scanned && !online && !p.is_file()) {
                 continue;
             }
             if active.insert(p.clone()) {
@@ -819,7 +921,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map(|p| {
                 let (ext, mime) = kind(p).unwrap();
                 let (title, artist) = remote::names(p);
-                json!({"id":ids[p],"title":title,"artist":artist,"name":p.file_stem().unwrap_or_default().to_string_lossy(),"ext":ext,"video":mime.starts_with("video"),"found":online::has(&covers.0, p)})
+                json!({"id":ids[p],"title":title,"artist":artist,"name":p.file_stem().unwrap_or_default().to_string_lossy(),"ext":ext,"video":mime.starts_with("video"),"web":web::of(p).map(|w| w.1),"found":online::has(&covers.0, p)})
             })
             .collect();
         drop(map);
@@ -831,6 +933,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ""
         };
         let _ = view.evaluate_script(&format!("receive({},{},{:?})", json!(items), json!(selected), error));
+        if let Some(id) = selected.filter(|_| play) {
+            let _ = view.evaluate_script(&format!("playTrack({id})"));
+        }
     });
 }
 

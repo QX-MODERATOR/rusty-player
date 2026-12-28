@@ -164,6 +164,7 @@ const tiles = {
   globe: icons.web,
   screen: "M3 5h18v11H3ZM9 20h6M12 16v4",
   lock: "M6 11h12v9H6ZM8.500 11V8a3.500 3.500 0 0 1 7 0v3",
+  link: icons.path,
   letters: "M3 19 8 6l5 13M5 15h6M15 19l3-8 3 8M16 17h4",
   note: icons.music,
   grid: "M4 4h6v6H4ZM14 4h6v6h-6ZM4 14h6v6H4ZM14 14h6v6h-6Z",

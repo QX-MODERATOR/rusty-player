@@ -59,10 +59,12 @@ pub fn open_with(p: &Path) -> Result<()> {
 pub fn browse(url: &str) -> Result<()> {
     execute(w!("open"), &HSTRING::from(url))
 }
-/// Its name, looked for in the browser.
 pub fn find_online(p: &Path) -> Result<()> {
+    if let Some(link) = crate::web::link(p) {
+        return browse(&link);
+    }
     let (title, artist) = crate::remote::names(p);
-    browse(&format!("https://www.youtube.com/results?search_query={}", escape(format!("{artist} {title}").trim())))
+    execute(w!("open"), &HSTRING::from(format!("https://www.youtube.com/results?search_query={}", escape(format!("{artist} {title}").trim()))))
 }
 pub fn escape(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect()

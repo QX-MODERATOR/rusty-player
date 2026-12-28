@@ -1,6 +1,6 @@
-//! Addresses of songs at YouTube and Spotify. A song from there is written as a path that no file can have:
-//! `web:/youtube/dQw4w9WgXcQ/Artist - Title.youtube`. So all that goes by the name of a song works for it too.
-//! It is not played here; its page opens in the browser.
+//! Songs that are not on this computer but at YouTube or Spotify. They stand in the queue like files, with a
+//! path that no file can have: `web:/youtube/dQw4w9WgXcQ/Artist - Title.youtube`. So all that goes by the name
+//! of a song works for them too. The page plays them in the players that those sites offer for other pages.
 use std::path::{Path, PathBuf};
 
 pub const YOUTUBE: &str = "youtube";

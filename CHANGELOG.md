@@ -1,11 +1,13 @@
-# Rusty Music 0.1.4 (beta)
+# Rusty Music 0.1.5 (beta)
 
-New: **songs from your Chrome history.** If you allow it, Rusty Music finds the music you played on YouTube and Spotify and leaves out other videos and reels. Songs in your queue play here, the others open in your browser. Its window now looks like the rest of the player, with covers, a search and tabs.
+Private version, not for passing on.
+
+New: **import from Chrome.** *Add songs* puts the music you played on YouTube and Spotify into your queue, and it plays inside Rusty Music. Links from YouTube and Spotify can be pasted as well. *Close* only closes the window.
 
 ### Highlights
 
 - **Finds your music:** looks through your disks for songs and skips voice messages, games and recordings
-- **Album covers:** from the file, its folder or Deezer
+- **Album covers:** from the file, its folder, Deezer or YouTube
 - **Recognises songs by their sound:** *Listen and identify* asks AcoustID what a recording is
 - **Lyrics:** they open by themselves and light up word by word, if LRCLIB has them
 - **Suggestions:** three songs of your queue that could come next
@@ -15,9 +17,9 @@ New: **songs from your Chrome history.** If you allow it, Rusty Music finds the 
 
 ### Privacy
 
-No account and no tracking. Finding covers sends song names to Deezer and, for songs it does not know, a code made of their sound to AcoustID. The sound itself never leaves your computer. Finding lyrics sends artist and title to LRCLIB. Both can be turned off in the settings.
+No account and no tracking. Finding covers sends song names to Deezer and YouTube and, for songs they do not know, a code made of their sound to AcoustID. The sound itself never leaves your computer. Finding lyrics sends artist and title to LRCLIB. Both can be turned off in the settings.
 
-Your Chrome history is read only if you allow it, only on your computer, and never sent anywhere.
+Your Chrome history is read only if you allow it, and only on your computer. Songs from the web are played by YouTube, which sees which ones you play.
 
 ### Install
 

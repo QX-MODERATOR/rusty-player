@@ -1332,6 +1332,57 @@ body.calm input:hover::-webkit-slider-thumb {
   transform: none;
 }
 
+/* A song from the web: its cover, in its own light. The player that sounds is under it and not seen. */
+#stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 16px;
+  overflow: hidden;
+  background: var(--well);
+  border: 1px solid var(--line);
+}
+#stage[hidden] {
+  display: none;
+}
+#stage:before {
+  content: "";
+  position: absolute;
+  inset: -40px;
+  background: var(--art) center / cover;
+  filter: blur(34px) saturate(1.3);
+  opacity: 0.45;
+}
+#stage iframe {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 200px;
+  height: 200px;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+#stageCover {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  height: min(240px, 78%);
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: 14px;
+  box-shadow: 0 14px 40px #0008;
+  transition: scale 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+}
+body:not(.playing) #stageCover {
+  scale: 0.94;
+}
+[data-web] #scope {
+  display: none;
+}
+
 /* The window is a phone: a rim of metal, a black edge, and the glass in it. The corners are also in glass.rs. */
 html {
   /* Or the colours of the body would fill the corners of the window. */
@@ -1947,6 +1998,17 @@ body.light[data-glass="solid"] #picker {
 #sing.leaving {
   display: block;
 }
+/* The player of a song from the web goes on, out of the way. */
+[data-sing] #stage {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 200px;
+  height: 200px;
+  opacity: 0;
+  pointer-events: none;
+}
+
 /* What could come next. */
 #ideas {
   flex: none;
@@ -2262,9 +2324,75 @@ body.light #alert button + button {
   width: 15px;
   height: 15px;
 }
+#recallList .hearIt:hover,
 #recallList .here .hearIt {
   color: var(--accent);
   background: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+#recallList .cell ~ .cell:before {
+  left: 98px;
+}
+#recallList .choose {
+  flex: 1;
+  display: flex;
+  justify-content: flex-start;
+  gap: 12px;
+  min-width: 0;
+  height: 58px;
+  margin-left: -12px;
+  padding: 0 0 0 12px;
+  color: var(--text);
+  background: none;
+  border-radius: 0;
+}
+#recallList .choose:active {
+  transform: none;
+}
+#recallList .tick {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  color: transparent;
+  border: 1.5px solid #78788099;
+  border-radius: 50%;
+  transition:
+    background 0.2s,
+    border-color 0.2s;
+}
+#recallList .tick svg {
+  width: 14px;
+  height: 14px;
+  stroke-width: 3;
+  scale: 0.3;
+  transition: scale 0.3s var(--ease);
+}
+#recallList [aria-checked="true"] .tick {
+  color: var(--ink);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+#recallList [aria-checked="true"] .tick svg {
+  scale: 1;
+}
+#recallList .choose:disabled {
+  opacity: 1;
+}
+#recallList .choose:disabled .tick {
+  opacity: 0.4;
+}
+#recallTake {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  flex: none;
+  box-shadow: 0 6px 22px #0006;
+}
+#recall #recallTake:disabled {
+  color: var(--dim);
+  background: color-mix(in srgb, var(--base) 80%, var(--text));
+  opacity: 1;
 }
 #recallNote {
   margin: 8px 14px 16px;

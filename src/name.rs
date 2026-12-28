@@ -36,7 +36,7 @@ const KINDS: &[&str] = &["مهرجان", "شيلة", "شيله", "اغنية", "
 
 /// Title and artist; the artist is empty if the name does not tell.
 pub fn clean(stem: &str) -> (String, String) {
-    let whole = said(stem);
+    let whole = said(stem).0;
     // What cannot be in the name of a file was written as a line below.
     let mut s = whole.replace(" _ ", " - ").replace("__", " - ");
     if s.trim_end().ends_with('_') {

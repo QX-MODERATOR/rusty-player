@@ -78,8 +78,8 @@ impl Plays {
         let c = self.songs.entry(id.to_owned()).or_default();
         (c.times, c.last) = (c.times + 1, now);
     }
-    #[cfg(test)]
-    fn known(&mut self, id: &str, times: u32, last: u64) {
+    /// Somebody else counted before: Chrome.
+    pub fn known(&mut self, id: &str, times: u32, last: u64) {
         let c = self.songs.entry(id.to_owned()).or_default();
         (c.times, c.last) = (c.times.max(times), c.last.max(last));
     }

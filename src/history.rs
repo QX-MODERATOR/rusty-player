@@ -46,12 +46,14 @@ const DONE: c_int = 101;
 const OPEN: c_int = 2;
 /// Only the pages in question ever leave the file.
 const PAGES: &std::ffi::CStr =
-    c"SELECT url, title, visit_count FROM urls WHERE url LIKE 'https://%.youtube.com/%' OR url LIKE 'https://youtube.com/%' OR url LIKE 'https://open.spotify.com/%' ORDER BY last_visit_time DESC";
+    c"SELECT url, title, visit_count, last_visit_time FROM urls WHERE url LIKE 'https://%.youtube.com/%' OR url LIKE 'https://youtube.com/%' OR url LIKE 'https://open.spotify.com/%' ORDER BY last_visit_time DESC";
 
 struct Page {
     url: String,
     title: String,
     visits: u32,
+    /// Seconds since 1970; Chrome counts millionths since 1601.
+    last: u64,
 }
 /// A copy with what belongs to it, that goes when it is no longer needed.
 struct Copy(PathBuf);
@@ -104,7 +106,12 @@ fn pages(file: &Path) -> io::Result<Vec<Page>> {
                 if end != ROW {
                     break;
                 }
-                all.push(Page { url: text(0), title: text(1), visits: sqlite3_column_int64(q, 2).clamp(1, 100_000) as u32 });
+                all.push(Page {
+                    url: text(0),
+                    title: text(1),
+                    visits: sqlite3_column_int64(q, 2).clamp(1, 100_000) as u32,
+                    last: (sqlite3_column_int64(q, 3) / 1_000_000 - 11_644_473_600).max(0) as u64,
+                });
             }
         }
         sqlite3_finalize(q);
@@ -128,6 +135,8 @@ pub enum Verdict {
 pub struct Found {
     pub path: PathBuf,
     pub plays: u32,
+    /// When it was played last.
+    pub last: u64,
     pub verdict: Verdict,
 }
 #[derive(Default)]
@@ -313,6 +322,7 @@ fn sort(pages: Vec<Page>) -> Findings {
     struct Seen {
         title: String,
         plays: u32,
+        last: u64,
         music: bool,
         radio: bool,
     }
@@ -335,12 +345,13 @@ fn sort(pages: Vec<Page>) -> Findings {
         // The same one under several addresses, the last visit first.
         let s = all.entry(key.clone()).or_insert_with(|| {
             order.push(key);
-            Seen { title: String::new(), plays: 0, music: false, radio: false }
+            Seen { title: String::new(), plays: 0, last: 0, music: false, radio: false }
         });
         if s.title.is_empty() {
             s.title = title;
         }
         s.plays += p.visits;
+        s.last = s.last.max(p.last);
         s.music |= music;
         s.radio |= radio;
     }
@@ -354,7 +365,7 @@ fn sort(pages: Vec<Page>) -> Findings {
         if verdict == Verdict::Other {
             out.videos += 1;
         } else {
-            out.songs.push(Found { path: web::path(key.0, &key.1, &s.title), plays: s.plays, verdict });
+            out.songs.push(Found { path: web::path(key.0, &key.1, &s.title), plays: s.plays, last: s.last, verdict });
         }
     }
     out.songs.sort_by_key(|f| (f.verdict, std::cmp::Reverse(f.plays)));

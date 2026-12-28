@@ -7,6 +7,7 @@ const send = (s) => window.ipc.postMessage(s),
 const icons = {
   searchIcon: "M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6",
   remove: "M6 6l12 12M18 6 6 18",
+  tick: "m5 12.500 4.500 4.500L19 7.500",
   ear: "M4 10v4M8 7v10M12 4v16M16 8v8M20 10v4",
   playNext: "M4 5l9 6-9 6ZM17 4v10m-4-1 4 4 4-4M4 21h16",
   toTop: "M5 4h14M12 20V9m-5 5 5-5 5 5",
@@ -140,7 +141,7 @@ function syncRow() {
   marker = document.querySelector(".selected .signal");
   if (!frame) visualize();
 }
-const called = (item) => item.ext.toUpperCase();
+const called = (item) => ({ youtube: "YouTube", spotify: "Spotify" })[item.ext] || item.ext.toUpperCase();
 function parts(item) {
   return [item.title, item.artist || "Local file"];
 }
@@ -227,6 +228,7 @@ function receive(items, id, error) {
     $("clock").textContent = "0:00";
     publish();
     media.pause();
+    closeWeb();
     media.removeAttribute("src");
     media.load();
     $("track").textContent = "Open your music";
@@ -345,6 +347,7 @@ function newCover(id, found) {
   if (current?.id !== id) return;
   current.found = found;
   showCover(current);
+  if (web) webArt(current);
   if (!calm && seen) $("record").animate([{ scale: 1 }, { scale: 1.05, offset: 0.4 }, { scale: 1 }], { duration: 1100, easing: "ease-in-out" });
 }
 function select(item, autoplay) {
@@ -368,8 +371,7 @@ function select(item, autoplay) {
   $("library").hidden = true;
   body.classList.toggle("video", item.video);
   media.hidden = $("full").hidden = !item.video;
-  fadeSong();
-  media.src = "/track/" + item.id;
+  load(item, !!autoplay);
   publish();
   media.playbackRate = media.defaultPlaybackRate;
   progress();
