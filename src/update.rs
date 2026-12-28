@@ -119,11 +119,11 @@ fn says(exe: &Path) -> Option<String> {
     Some(String::from_utf8_lossy(&p.wait_with_output().ok()?.stdout).trim().to_owned())
 }
 /// Start what is in the place of this program now. It waits until this one has ended.
-/// `small`, `behind`: how the window of this one is, for the next.
-pub fn restart(small: bool, behind: bool) -> io::Result<()> {
+/// `small`, `behind`, `away`: how the window of this one is, for the next.
+pub fn restart(small: bool, behind: bool, away: bool) -> io::Result<()> {
     let mut next = Command::new(std::env::current_exe().map(|e| if e.exists() { e } else { back(&e) })?);
     next.args(["--updated", &std::process::id().to_string()]);
-    next.args(small.then_some("small")).args(behind.then_some("behind")).spawn().map(drop)
+    next.args(small.then_some("small")).args(behind.then_some("behind")).args(away.then_some("away")).spawn().map(drop)
 }
 /// `music.old.exe` is `music.exe` again: Windows may tell a renamed program its new name.
 fn back(exe: &Path) -> PathBuf {

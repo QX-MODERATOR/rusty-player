@@ -36,17 +36,65 @@ function timeWords(line, next) {
     return part;
   });
 }
+// Words without times: nobody knows where the song is, so they are there to be read.
+function plainLyrics(text) {
+  swapped?.();
+  sung = { lines: [], on: -1, plain: true };
+  const note = document.createElement("small");
+  note.textContent = "These lyrics have no times. Scroll to follow";
+  $("sing").replaceChildren(
+    note,
+    ...text.split(/\r?\n/).map((l) => {
+      const p = document.createElement("p");
+      p.dir = "auto";
+      p.textContent = l.trim();
+      return p;
+    }),
+  );
+  $("sing").scrollTop = 0;
+  showSheet();
+  deskLyrics();
+}
+// Whisper writes down what nobody has written before, if this edition has it. Only for files, and one at a time.
+let writes = false,
+  writing = false;
+window.mayWrite = (value) => {
+  writes = value;
+  $("scribeCell").hidden = !value;
+};
+function askWhisper() {
+  if (!writes || writing || prefs.scribe === "false" || !current || current.web || current.video || sung) return;
+  writing = true;
+  send("scribe:" + current.id);
+}
+function stopWhisper() {
+  if (writing) send("scribe:stop");
+  writing = false;
+}
+$("scribe").checked = prefs.scribe !== "false";
+$("scribe").onchange = () => {
+  prefs.scribe = $("scribe").checked;
+  if (!$("scribe").checked) {
+    stopWhisper();
+    if (sung?.ai) clearLyrics();
+  } else if (counting) counting.sung = false;
+};
 function clearLyrics() {
+  stopWhisper();
   sung = null;
   showSheet();
   deskLyrics();
 }
-function lyricsCame(id, text) {
-  if (id !== current?.id || !text || prefs.lyrics === "false") return;
+function lyricsCame(id, text, ai = false) {
+  if (id !== current?.id || (ai ? !writing || prefs.scribe === "false" : prefs.lyrics === "false")) return;
+  if (!text) return askWhisper();
+  // More lines of the same: whoever reads ahead stays where they are.
+  const reads = ai && sung?.ai ? { leafed, top: $("sing").scrollTop } : null;
   const lines = readLines(text);
+  if (!lines.length && text.trim()) return plainLyrics(text);
   if (!lines.some((l) => l.words)) return;
   swapped?.();
-  sung = { lines, on: -1 };
+  sung = { lines, on: -1, ai };
   $("sing").replaceChildren(
     ...lines.map((l) => {
       const b = document.createElement("button");
@@ -70,6 +118,10 @@ function lyricsCame(id, text) {
   );
   showSheet();
   deskLyrics();
+  if (reads && performance.now() - reads.leafed < 4000) {
+    leafed = reads.leafed;
+    $("sing").scrollTop = reads.top;
+  }
 }
 function showSheet() {
   // Open whenever there are lyrics, until somebody closes it.
@@ -80,8 +132,11 @@ function showSheet() {
     animateIn($("singOpen"), { opacity: 0, scale: 0.6 });
   } else $("singOpen").hidden = !sung;
   pressed("singOpen", open);
+  $("singOpen").textContent = sung?.ai ? "AI lyrics" : "Lyrics";
+  $("singOpen").title = sung?.ai ? "Written by AI on this PC. There may be mistakes (L)" : "Show the lyrics (L)";
+  $("sing").classList.toggle("plain", !!sung?.plain);
   swap(open);
-  if (!open) return;
+  if (!open || sung.plain) return;
   leafed = -Infinity;
   sung.on = -1;
   singAlong(true);
@@ -130,7 +185,7 @@ let singer = 0;
 function keepSinging() {
   clearTimeout(singer);
   singer = 0;
-  if (!sung || $("sing").hidden) return;
+  if (!sung || sung.plain || $("sing").hidden) return;
   singAlong();
   singWords();
   const on = !media.paused && seen && !document.hidden;
@@ -143,7 +198,7 @@ function keepSinging() {
   if (on) singer = setTimeout(keepSinging, pause);
 }
 function singAlong(atOnce = false) {
-  if (!sung || $("sing").hidden) return;
+  if (!sung || sung.plain || $("sing").hidden) return;
   const on = sung.lines.findLastIndex((l) => l.at <= media.currentTime + early);
   if (on === sung.on) return;
   const box = $("sing");

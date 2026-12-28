@@ -1902,6 +1902,27 @@ body.light[data-glass="solid"] #picker {
   background: var(--well);
   mask-image: linear-gradient(transparent, #000 22%, #000 78%, transparent);
 }
+#sing.plain {
+  padding: 26px 14px;
+  mask-image: linear-gradient(transparent, #000 9%, #000 88%, transparent);
+}
+#sing :is(p, small) {
+  display: block;
+  min-height: 0.8em;
+  margin: 0;
+  padding: 4px 10px;
+  color: var(--text);
+  font-size: clamp(15px, 2.8cqw, 20px);
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: start;
+}
+#sing small {
+  padding-bottom: 14px;
+  color: var(--dim);
+  font-size: 12px;
+  font-weight: 400;
+}
 #sing button {
   display: block;
   width: 100%;

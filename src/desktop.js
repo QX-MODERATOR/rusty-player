@@ -23,7 +23,7 @@ function deskState() {
   if (!deskFrame) deskLevels();
 }
 function deskLyrics() {
-   tellDesk("lyrics", sung ? sung.lines.map((l) => ({ at: l.at, words: l.words, parts: l.parts.map(({ word, from }) => ({ word, from })) })) : null);
+   tellDesk("lyrics", sung && !sung.plain ? sung.lines.map((l) => ({ at: l.at, words: l.words, parts: l.parts.map(({ word, from }) => ({ word, from })) })) : null);
 }
 function deskGrooves() {
   tellDesk("grooves", grooves);

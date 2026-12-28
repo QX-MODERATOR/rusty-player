@@ -12,7 +12,8 @@
 - **Remembers what you played in Chrome,** if you want. *Songs from Chrome* finds the music among the YouTube and Spotify pages in your history and leaves out other videos and reels. You choose which to add to the queue, and they play in Rusty Music.
 - **Shows covers.** From the file, from a picture beside it, or from Deezer. A song without one gets a drawing that is always the same.
 - **Sounds good.** Songs blend into each other and are equally loud, and a sleep timer ends the evening quietly. The files are not changed.
-- **Shows lyrics** that light up word by word, if [LRCLIB](https://lrclib.net) has them. Click a line to play from there.
+- **Shows lyrics** that light up word by word, if [LRCLIB](https://lrclib.net) has them, also for Arabic songs. Click a line to play from there. *Rusty Music AI* writes missing ones itself with [Whisper](https://github.com/ggml-org/whisper.cpp), on your PC.
+- **Goes on when you close it,** beside the clock.
 - **A record on your desktop**, behind your windows, that turns and glows with the music. Put the needle on to play and take it off to pause, turn the record to another part of the song, double-click to keep a moment, scroll to flick through what you played last. *Settings → Show on desktop* turns it off, and *Show over windows* lays it over other programs, clear of their buttons.
 - **Updates itself,** never in the middle of a song. You can turn that off.
 - **Suggests what could come next** from your queue: what fits, what you forgot and what you never played.
@@ -23,7 +24,7 @@ It plays MP3, WAV, FLAC, M4A, AAC, OGG, Opus, MP4 and WebM, as far as Windows ha
 
 ## Getting it
 
-Download `rusty-music.exe` from the [releases](https://github.com/QX-MODERATOR/rusty-player/releases) and open it. It is one file. It needs Windows 11 and the Microsoft Edge WebView2 Runtime, which is part of Windows 11. The file is not signed, so Windows may warn about it the first time.
+Download `rusty-music.exe` from the [releases](https://github.com/QX-MODERATOR/rusty-player/releases) and open it, or `rusty-music-ai.exe` (about 590 MB), which also writes missing lyrics. Either is one file. It needs Windows 11 and the Microsoft Edge WebView2 Runtime, which is part of Windows 11. The file is not signed, so Windows may warn about it the first time.
 
 ## Keys
 
@@ -52,7 +53,7 @@ There is no account and no telemetry. These are asked over the internet, and nob
 
 | | gets | turn it off |
 | --- | --- | --- |
-| [Deezer](https://www.deezer.com) | the names of songs without a cover | *Settings → Find covers* |
+| [Deezer](https://www.deezer.com) | the names of songs without a cover, and Arabic names of songs without lyrics | *Settings → Find covers* and *Find lyrics* |
 | [YouTube](https://www.youtube.com) | the names of songs Deezer has no cover for, and which songs from the web you play | *Settings → Find covers*; do not add songs from the web |
 | [LRCLIB](https://lrclib.net) | artist and title of songs you play | *Settings → Find lyrics* |
 | [AcoustID](https://acoustid.org) | a code made of the sound and the length of songs Deezer does not know, never the sound itself | *Settings → Find covers* |
@@ -79,4 +80,4 @@ AcoustID needs a [key for applications](https://acoustid.org/new-application), w
 
 ## Licence
 
-Free software under the [GNU GPL, version 3](LICENSE). Parts of `src/color.rs`, `src/desk.rs`, `src/desk.html` and `src/desk.js` come from [Smooth](https://github.com/fursonek/smooth) under the [MIT licence](LICENSE-MIT). Not affiliated with Microsoft, Deezer, LRCLIB or AcoustID.
+Free software under the [GNU GPL, version 3](LICENSE). Parts of `src/color.rs`, `src/desk.rs`, `src/desk.html` and `src/desk.js` come from [Smooth](https://github.com/fursonek/smooth) under the [MIT licence](LICENSE-MIT). *Rusty Music AI* brings whisper.cpp and the Whisper model of OpenAI, both under the MIT licence. Not affiliated with OpenAI, Microsoft, Deezer, LRCLIB or AcoustID.

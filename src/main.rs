@@ -10,10 +10,12 @@ mod name;
 mod online;
 mod pin;
 mod remote;
+mod scribe;
 mod search;
 mod session;
 mod song;
 mod suggest;
+mod tray;
 mod update;
 mod web;
 use color::{rgb, Color, Palette};
@@ -228,6 +230,14 @@ enum Action {
     Linked(Option<PathBuf>),
     /// The words of a song, if they were found.
     Words(PathBuf, Option<String>),
+    /// Somebody opened the program again, perhaps with files.
+    Open(Vec<PathBuf>),
+    /// What was chosen beside the clock.
+    Tray(&'static str),
+    /// What Whisper has heard of a song until now.
+    Written(PathBuf, String),
+    /// It is laid down, and can be used.
+    Writes,
     /// Somebody wants this song.
     Play(String),
     /// The newest version, if it is newer than this one, or that nobody could say.
@@ -251,11 +261,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
+    // Makes the edition that brings Whisper: a folder, and what the new file is called.
+    if let [what, folder, out] = &args[..] {
+        if what.as_os_str() == "--pack" {
+            return scribe::pack(&std::env::current_exe()?, folder, out);
+        }
+    }
     // One that was out of the way stays there after an update.
-    let (mut small, mut behind) = (false, false);
+    let (mut small, mut behind, mut away) = (false, false, false);
     if args.first() == Some(&PathBuf::from("--updated")) {
         small = args.iter().any(|a| a.as_os_str() == "small");
         behind = args.iter().any(|a| a.as_os_str() == "behind");
+        away = args.iter().any(|a| a.as_os_str() == "away");
         if let Some(pid) = args.get(1).and_then(|p| p.to_str()?.parse().ok()) {
             update::follow(pid);
         }
@@ -272,6 +289,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let wanted = (args.first() == Some(&PathBuf::from("--play"))).then(|| args.get(1).map_or(String::new(), |id| id.to_string_lossy().into_owned()));
     if wanted.as_ref().is_some_and(|id| remote::ask(&dir, id)) {
+        return Ok(());
+    }
+    let exe = std::env::current_exe()?;
+    let brings = !smoke && scribe::brings(&exe, &dir);
+    if !smoke && wanted.is_none() && remote::open(&dir, &args) {
+        // The one that is open finds it there.
+        if brings {
+            scribe::unpack(&exe, &dir)?;
+        }
         return Ok(());
     }
     fs::create_dir_all(&dir)?;
@@ -321,7 +347,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_title("Rusty Music")
         .with_inner_size(if smoke { LogicalSize::new(440., 540.) } else { LogicalSize::new(960., 560.) })
         .with_min_inner_size(LogicalSize::new(440., 460.))
-        .with_visible(check_window || !smoke)
+        .with_visible((check_window || !smoke) && !away)
         .with_focused(!small && !behind)
         .build(&events)?;
     if small {
@@ -398,6 +424,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Whether it is above the other windows, and takes clicks there.
     let (mut over, mut hands) = (false, true);
     let mut record: Option<desk::Desk> = None;
+    // Whether it goes on when its window is closed, and its icon beside the clock while it does.
+    let mut stays = !smoke;
+    let mut icon = away.then(|| tray::Tray::new(events.create_proxy()).inspect_err(|e| eprintln!("No icon beside the clock {e}")).ok()).flatten();
+    let scribe = scribe::Scribe::default();
+    if brings {
+        let (tell, dir) = (events.create_proxy(), dir.clone());
+        std::thread::spawn(move || match scribe::unpack(&exe, &dir) {
+            Ok(()) => drop(tell.send_event(Action::Writes)),
+            Err(e) => eprintln!("Cannot unpack Whisper {e}"),
+        });
+    }
     if !smoke {
         desk::watch(events.create_proxy());
     }
@@ -457,7 +494,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // The record closes with the player and not by itself.
             Event::WindowEvent { window_id, .. } if window_id != window.id() => return,
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
-                *flow = ControlFlow::Exit;
+                // The page first writes down where the song is.
+                let _ = view.evaluate_script("$(\"closeWindow\").click()");
+                return;
+            }
+            Event::LoopDestroyed => {
+                icon = None;
+                scribe.stop();
+                return;
+            }
+            Event::UserEvent(Action::Tray(what)) if what != "open" => {
+                if what == "quit" {
+                    let _ = view.evaluate_script("quit()");
+                    // Even if the page does not answer.
+                    let late = teller.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_secs(1));
+                        let _ = late.send_event(Action::Message("window:quit".into()));
+                    });
+                } else {
+                    let _ = view.evaluate_script(&format!("$({}).click()", json!(what)));
+                }
                 return;
             }
             Event::WindowEvent { event: WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }, .. } => {
@@ -537,6 +594,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let _ = view.evaluate_script(&format!("playTrack({})", json!(n)));
                 return;
             }
+            Event::UserEvent(Action::Written(path, words)) => {
+                let id = files.lock().unwrap().iter().position(|f| *f == path);
+                let _ = view.evaluate_script(&format!("lyricsCame({},{},true)", json!(id), json!(words)));
+                return;
+            }
+            Event::UserEvent(Action::Writes) => {
+                let _ = view.evaluate_script("mayWrite(true)");
+                return;
+            }
             Event::UserEvent(Action::Words(path, words)) => {
                 let id = files.lock().unwrap().iter().position(|f| *f == path);
                 let _ = view.evaluate_script(&format!("lyricsCame({},{})", json!(id), json!(words)));
@@ -593,6 +659,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 added = p;
             }
             Event::UserEvent(Action::Add(p)) => added = p,
+            Event::UserEvent(what @ (Action::Open(_) | Action::Tray(_))) => {
+                window.set_visible(true);
+                window.set_minimized(false);
+                window.set_focus();
+                icon = None;
+                look_at = Instant::now();
+                *flow = ControlFlow::WaitUntil(look_at);
+                let Action::Open(files) = what else { return };
+                if files.is_empty() {
+                    return;
+                }
+                (added, play) = (files, true);
+            }
             Event::UserEvent(Action::Recalled(people, who, what)) => {
                 let _ = match what {
                     Ok(f) => {
@@ -662,7 +741,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     return;
                 }
-                "window:close" => {
+                "window:stays" | "window:goes" => {
+                    stays = s == "window:stays" && !smoke;
+                    return;
+                }
+                "window:close" | "window:close:tell" if stays => {
+                    if icon.is_none() {
+                        icon = tray::Tray::new(teller.clone()).inspect_err(|e| eprintln!("No icon beside the clock {e}")).ok();
+                    }
+                    // It comes back when the program is opened again, so it may go even without an icon.
+                    window.set_visible(false);
+                    if let (Some(icon), true) = (&icon, s.ends_with(":tell")) {
+                        icon.explain();
+                    }
+                    look_at = Instant::now();
+                    *flow = ControlFlow::WaitUntil(look_at);
+                    return;
+                }
+                "window:close" | "window:close:tell" | "window:quit" => {
                     if check_window {
                         println!("test:close received");
                     }
@@ -852,7 +948,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         let (sheets, singer) = (sheets.clone(), singer.clone());
                         std::thread::spawn(move || match lyrics::bring(&sheets, &song, long) {
                             Ok(words) => drop(singer.send_event(Action::Words(song, words))),
-                            Err(e) => eprintln!("Cannot look for the lyrics {e}"),
+                            Err(e) => {
+                                eprintln!("Cannot look for the lyrics {e}");
+                                let _ = singer.send_event(Action::Words(song, None));
+                            }
+                        });
+                    }
+                    return;
+                }
+                "scribe:stop" => {
+                    scribe.stop();
+                    return;
+                }
+                _ if s.starts_with("scribe:") => {
+                    let song = s[7..].parse::<usize>().ok().and_then(|id| files.lock().unwrap().get(id).cloned()).filter(|p| web::of(p).is_none());
+                    if let Some(song) = song.filter(|_| !smoke && scribe::ready(&dir)) {
+                        let (scribe, dir, tell) = (scribe.clone(), dir.clone(), teller.clone());
+                        std::thread::spawn(move || {
+                            if let Err(e) = scribe.write(&dir, &song, |words| drop(tell.send_event(Action::Written(song.clone(), words)))) {
+                                eprintln!("Cannot write down the lyrics {e}");
+                            }
                         });
                     }
                     return;
@@ -900,7 +1015,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     return;
                 }
                 "update:restart" => {
-                    match update::restart(window.is_minimized(), !window.is_focused()) {
+                    match update::restart(window.is_minimized(), !window.is_focused(), !window.is_visible()) {
                         Ok(()) => *flow = ControlFlow::Exit,
                         Err(e) => drop(view.evaluate_script(&format!("newsFailed({})", json!(e.to_string())))),
                     }
@@ -924,6 +1039,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "ready" => {
                     // A new page knows nothing yet.
                     seen = true;
+                    let _ = view.evaluate_script(&format!("mayWrite({})", scribe::ready(&dir)));
                     let _ = view.evaluate_script(&format!("youAre({:?})", env!("CARGO_PKG_VERSION")));
                     added = pending.take().unwrap_or_default();
                     if covers.0.parent().and_then(listen::key).is_some() {

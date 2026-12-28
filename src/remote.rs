@@ -1,7 +1,10 @@
 //! Songs, by the names they are kept under. `--play` asks for one of the queue. If a player is open already it is
-//! told, so there is never a second one. Only songs in the queue can be asked for.
+//! told, so there is never a second one. The same goes for somebody who opens the program again. Only songs in the queue can be asked for.
 use crate::{name::key, Action};
-use std::{path::Path, sync::Mutex};
+use std::{
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
 use tao::event_loop::EventLoopProxy;
 use windows::{
     core::{w, Result, HSTRING},
@@ -13,6 +16,8 @@ use windows::{
 };
 
 const PLAY: usize = 0x5250_4c59;
+/// Show the window, and add these files.
+const OPEN: usize = 0x5250_4c5a;
 static PLAYER: Mutex<Option<EventLoopProxy<Action>>> = Mutex::new(None);
 
 /// Title and artist.
@@ -40,10 +45,20 @@ fn class(dir: &Path) -> HSTRING {
 
 /// Ask the player that is open; false if there is none.
 pub fn ask(dir: &Path, id: &str) -> bool {
+    tell(dir, PLAY, id)
+}
+/// The same for its window, with files that are to be added.
+pub fn open(dir: &Path, files: &[PathBuf]) -> bool {
+    let files: Vec<_> = files.iter().map(|f| std::path::absolute(f).unwrap_or_else(|_| f.clone())).collect();
+    serde_json::to_string(&files).is_ok_and(|list| tell(dir, OPEN, &list))
+}
+fn tell(dir: &Path, what: usize, text: &str) -> bool {
     unsafe {
         let Ok(h) = FindWindowExW(Some(HWND_MESSAGE), None, &class(dir), None) else { return false };
-        let data = COPYDATASTRUCT { dwData: PLAY, cbData: id.len() as u32, lpData: id.as_ptr() as _ };
+        let data = COPYDATASTRUCT { dwData: what, cbData: text.len() as u32, lpData: text.as_ptr() as _ };
         let mut heard = 0;
+        // Only who was opened last may put a window in front.
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
         SendMessageTimeoutW(h, WM_COPYDATA, WPARAM(0), LPARAM(&data as *const _ as isize), SMTO_ABORTIFHUNG, 3000, Some(&mut heard));
         heard == 1
     }
@@ -65,14 +80,22 @@ extern "system" fn hear(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         return unsafe { DefWindowProcW(h, m, w, l) };
     }
     // Windows has copied it here and keeps it until this returns.
-    let id = unsafe {
+    let (what, text) = unsafe {
         let d = &*(l.0 as *const COPYDATASTRUCT);
-        if d.dwData != PLAY || d.cbData != 16 || d.lpData.is_null() {
+        if d.lpData.is_null() || d.cbData > 1 << 20 {
             return LRESULT(0);
         }
-        String::from_utf8_lossy(std::slice::from_raw_parts(d.lpData as *const u8, 16)).into_owned()
+        (d.dwData, String::from_utf8_lossy(std::slice::from_raw_parts(d.lpData as *const u8, d.cbData as usize)).into_owned())
     };
-    let told = PLAYER.lock().ok().and_then(|p| p.as_ref().map(|p| p.send_event(Action::Play(id)).is_ok()));
+    let wish = match what {
+        PLAY if text.len() == 16 => Action::Play(text),
+        OPEN => match serde_json::from_str(&text) {
+            Ok(files) => Action::Open(files),
+            Err(_) => return LRESULT(0),
+        },
+        _ => return LRESULT(0),
+    };
+    let told = PLAYER.lock().ok().and_then(|p| p.as_ref().map(|p| p.send_event(wish).is_ok()));
     LRESULT((told == Some(true)) as isize)
 }
 

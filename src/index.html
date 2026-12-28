@@ -59,8 +59,9 @@
    <div class="cells">
    <label class="cell"><i class="tile" data-tile="picture" style="--c:#34c759"></i><span>Find covers</span><input id="online" type="checkbox" role="switch" aria-label="Find covers online"></label>
    <label class="cell"><i class="tile" data-tile="words" style="--c:#ffb800"></i><span>Find lyrics</span><input id="lyrics" type="checkbox" role="switch" aria-label="Find lyrics online"></label>
+   <label class="cell" id="scribeCell" hidden><i class="tile" data-tile="scribe" style="--c:#af52de"></i><span>Write missing lyrics (AI)</span><input id="scribe" type="checkbox" role="switch" aria-label="Write missing lyrics with AI"></label>
    </div>
-   <p>Covers send the names of songs without one to Deezer and YouTube, and for those they do not know a code made of their sound to AcoustID. Lyrics send the artist and title of the songs you play to LRCLIB.</p>
+   <p>Covers send the names of songs without one to Deezer and YouTube, and for those they do not know a code made of their sound to AcoustID. Lyrics send the artist and title of the songs you play to LRCLIB, and Arabic ones to Deezer for their other spelling. What AI writes stays on this PC.</p>
   </div>
   <div class="group">
    <h3>For you</h3>
@@ -88,10 +89,11 @@
    <h3>Program</h3>
    <div class="cells">
    <button class="cell go" id="pin"><i class="tile" data-tile="pin" style="--c:#0a84ff"></i><span>Pin to taskbar</span></button>
+   <label class="cell"><i class="tile" data-tile="stays" style="--c:#ff9500"></i><span>Keep playing when closed</span><input id="stays" type="checkbox" role="switch" aria-label="Keep playing when closed"></label>
    <label class="cell"><i class="tile" data-tile="bell" style="--c:#ff3b30"></i><span>Update automatically</span><input id="updates" type="checkbox" role="switch" aria-label="Update automatically"></label>
    <button class="cell go" id="updateNow"><i class="tile" data-tile="update" style="--c:#34c759"></i><span>Check for updates</span><small id="updateState"></small></button>
    </div>
-   <p>Asks GitHub for a new version when the player opens and every six hours. Nothing is installed before you say so.</p>
+   <p>Closed, the player goes on beside the clock; right-click its icon to quit. It asks GitHub for a new version when it opens and every six hours, and changes to it once nothing plays.</p>
   </div>
   <div class="group">
    <div class="cells">

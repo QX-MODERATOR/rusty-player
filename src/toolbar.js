@@ -158,6 +158,7 @@ const tiles = {
   drop: "M12 3q7 8 7 12a7 7 0 0 1-14 0q0-4 7-12Z",
   motion: icons.motion,
   picture: icons.image,
+  scribe: "M12 3l1.800 5.200L19 10l-5.200 1.800L12 17l-1.800-5.200L5 10l5.200-1.800ZM18 16v4M16 18h4",
   words: "M4 5h16v11h-8l-4 4v-4H4ZM8 9h8M8 12h5",
   star: "M12 3l2.500 6.500L21 12l-6.500 2.500L12 21l-2.500-6.500L3 12l6.500-2.500Z",
   search: icons.searchIcon,
@@ -166,6 +167,7 @@ const tiles = {
   layers: "M12 3l9 5-9 5-9-5ZM3 13l9 5 9-5",
   hand: "M5 3l14 7-6 2-2 6Z",
   pin: "M9 3h6l-1 6 3 4H7l3-4ZM12 13v8",
+  stays: "M4 5h16v11H4ZM9 20h6M10.500 8v5l4-2.500Z",
   bell: "M6 16v-5a6 6 0 0 1 12 0v5l2 2H4ZM10 21h4",
   update: "M12 4v11M7 11l5 5 5-5M5 20h14",
   record: "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 0 0 0-17ZM12 9.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 0 0 0-5Z",
@@ -424,7 +426,10 @@ media.addEventListener("timeupdate", () => {
   // Its words, but not for songs that are only skipped.
   if (!counting.sung && counting.time > 1.2 && media.duration > 30) {
     counting.sung = true;
-    if (prefs.lyrics !== "false" && !smoke && media.duration < 900 && !current.video && !alone(current)) send("lyrics:" + current.id + ":" + media.duration.toFixed(1));
+    if (!smoke && media.duration < 900 && !current.video && !alone(current)) {
+      if (prefs.lyrics !== "false") send("lyrics:" + current.id + ":" + media.duration.toFixed(1));
+      else askWhisper();
+    }
   }
   if (counting.done || counting.time < Math.min(30, media.duration / 2)) return;
   counting.done = true;
@@ -520,8 +525,21 @@ $("minimize").onclick = () => send("window:minimize");
 $("maximize").onclick = () => send("window:maximize");
 $("closeWindow").onclick = () => {
   if (sessionActive) keepPlace();
-  send("window:close");
+  // The first time it says where it has gone.
+  const tell = prefs.stays !== "false" && !prefs.told;
+  if (tell) prefs.told = "yes";
+  send(tell ? "window:close:tell" : "window:close");
 };
+window.quit = () => {
+  if (sessionActive) keepPlace();
+  send("window:quit");
+};
+$("stays").checked = prefs.stays !== "false";
+$("stays").onchange = () => {
+  prefs.stays = $("stays").checked;
+  send($("stays").checked ? "window:stays" : "window:goes");
+};
+if (prefs.stays === "false") send("window:goes");
 const header = document.querySelector("header");
 const draggable = (e) =>
   !e.target.closest("button, input, select, [popover], .edge") &&

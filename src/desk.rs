@@ -61,6 +61,8 @@ pub struct Desk {
     /// Whether it takes clicks there.
     hands: bool,
     out: bool,
+    /// Behind a window, and not in front of all.
+    under: bool,
     /// Not at the upper edge of the screen, if the page was told.
     away: Option<bool>,
     glide: Glide,
@@ -187,7 +189,7 @@ fn fills(r: &RECT, area: &RECT) -> bool {
     r.top <= area.top && r.bottom >= area.bottom
 }
 /// Every window whose buttons to close, maximize and minimize can be seen, and where these are.
-fn buttons(all: &[(HWND, RECT)], scale: f64) -> Vec<(RECT, RECT)> {
+fn buttons(all: &[(HWND, RECT)], scale: f64) -> Vec<(HWND, RECT, RECT)> {
     let corner = |(i, (h, r)): (usize, &(HWND, RECT))| {
         // Many programs draw their own, so it is at least the usual size.
         let mut b = RECT { left: r.right - (BUTTONS.0 * scale) as i32, bottom: r.top + (BUTTONS.1 * scale) as i32, ..*r };
@@ -198,7 +200,7 @@ fn buttons(all: &[(HWND, RECT)], scale: f64) -> Vec<(RECT, RECT)> {
                 b.bottom = b.bottom.max(whole.top + told.bottom);
             }
         }
-        (!all[..i].iter().any(|(_, f)| holds(f, &b))).then_some((*r, b))
+        (!all[..i].iter().any(|(_, f)| holds(f, &b))).then_some((*h, *r, b))
     };
     all.iter().enumerate().filter_map(corner).collect()
 }
@@ -270,6 +272,9 @@ struct Way {
 impl Glide {
     fn new(window: HWND) -> Glide {
         Glide { window: window.0 as _, to: Arc::default() }
+    }
+    fn alpha(&self) -> f64 {
+        self.to.lock().unwrap().alpha
     }
     fn stop(&self) {
         let mut way = self.to.lock().unwrap();
@@ -373,7 +378,7 @@ impl Desk {
                 let _ = DwmSetWindowAttribute(h, DWMWA_EXCLUDED_FROM_PEEK, &on as *const _ as _, 4);
             }
         }
-        let mut desk = Desk { view, window, input, scale: 0., boxes: vec![], seen: true, over, hands: hands || !over, out: false, away: None, glide: Glide::new(show) };
+        let mut desk = Desk { view, window, input, scale: 0., boxes: vec![], seen: true, over, hands: hands || !over, out: false, under: false, away: None, glide: Glide::new(show) };
         desk.look();
         Ok(desk)
     }
@@ -408,16 +413,28 @@ impl Desk {
             let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut area as *mut _ as _), Default::default());
             let (w, h) = ((SIZE.0 * scale).round() as i32, (SIZE.1 * scale).round() as i32);
             let corner = RECT { left: area.right - w, top: area.top, right: area.right, bottom: area.top + h };
+            let mut under = None;
             let place = if self.over {
                 let all = windows();
-                let (big, small): (Vec<_>, Vec<_>) = buttons(&all, scale).into_iter().partition(|(r, _)| fills(r, &area));
-                let taken: Vec<_> = big.into_iter().map(|(_, b)| b).collect();
-                // It makes way for the large ones. It would never rest if it did so for all of them, so it is gone while
-                // the buttons of a small one are there.
-                free(&area, w, h, (4. * scale) as i32, &taken).filter(|at| !film() && !small.iter().any(|(_, b)| meets(b, at)))
+                let (big, small): (Vec<_>, Vec<_>) = buttons(&all, scale).into_iter().partition(|(_, r, _)| fills(r, &area));
+                let taken: Vec<_> = big.into_iter().map(|(.., b)| b).collect();
+                let place = free(&area, w, h, (4. * scale) as i32, &taken).filter(|_| !film());
+                // It makes way for the large ones. It would never rest if it did so for all of them, so it goes behind
+                // a small one whose buttons are there.
+                under = place.and_then(|at| small.into_iter().rev().find(|(.., b)| meets(b, &at))).map(|(h, ..)| h);
+                place
             } else {
                 Some(corner)
             };
+            // From the front to the back, or the other way, it goes unseen.
+            let hidden = !IsWindowVisible(show).as_bool();
+            let turns = self.over && under.is_some() != self.under && !hidden && place.is_some();
+            if turns && self.glide.alpha() > 0. {
+                let _ = ShowWindow(self.input, SW_HIDE);
+                self.glide.to(None);
+                return None;
+            }
+            self.under = under.is_some();
             let Some(wanted) = place else {
                 if !std::mem::replace(&mut self.out, true) {
                     // Clicks belong to what is below at once.
@@ -458,7 +475,14 @@ impl Desk {
                     let _ = ShowWindow(o, SW_SHOWNOACTIVATE);
                 }
             }
-            if self.over {
+            if let Some(front) = under {
+                let below = |h: HWND| GetWindow(h, GW_HWNDNEXT).unwrap_or_default();
+                if below(front) != self.input || below(self.input) != show {
+                    let flags = flags | SWP_NOMOVE | SWP_NOSIZE;
+                    let _ = SetWindowPos(self.input, Some(front), 0, 0, 0, 0, flags);
+                    let _ = SetWindowPos(show, Some(self.input), 0, 0, 0, 0, flags);
+                }
+            } else if self.over {
                 for o in [show, self.input] {
                     if !WINDOW_EX_STYLE(GetWindowLongW(o, GWL_EXSTYLE) as u32).contains(WS_EX_TOPMOST) {
                         let _ = SetWindowPos(o, Some(HWND_TOPMOST), 0, 0, 0, 0, flags | SWP_NOMOVE | SWP_NOSIZE);
