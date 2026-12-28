@@ -51,11 +51,11 @@ There is no account and no telemetry. These are asked over the internet, and nob
 | --- | --- | --- |
 | [Deezer](https://www.deezer.com) | the names of songs without a cover | *Settings → Find covers* |
 | [LRCLIB](https://lrclib.net) | artist and title of songs you play | *Settings → Find lyrics* |
-| [AcoustID](https://acoustid.org) | a code made of the sound, and the length | off until you add a key |
+| [AcoustID](https://acoustid.org) | a code made of the sound and the length of songs Deezer does not know, never the sound itself | *Settings → Find covers* |
 
 What you played is counted on your computer only, for the suggestions. *Settings → Suggest songs* turns that off and forgets it. Everything is kept in `%LOCALAPPDATA%\Rusty Player`; delete that folder to remove it all.
 
-With a free [AcoustID key for applications](https://acoustid.org/new-application) as the only line of `%LOCALAPPDATA%\Rusty Player\acoustid.key`, *Listen and identify* in the menu of a song tells what a recording is from its sound.
+*Listen and identify* in the menu of a song asks AcoustID as well, whenever you click it.
 
 ## Building it
 
@@ -68,6 +68,8 @@ cargo run --release
 The program is then `target\release\rusty-music.exe`. `cargo test` and `cargo clippy --all-targets` check it. `cargo run -- --smoke one.wav two.wav` plays two files silently in a profile of its own and says whether that worked.
 
 Rust owns the window, the files and what goes over the internet; the page in `src` is drawn by WebView2, which also plays the sound. The logo is rendered by the small path tracer in [`assets/logo`](assets/logo).
+
+AcoustID needs a [key for applications](https://acoustid.org/new-application), which is free. The releases have one. For your own build, set `ACOUSTID_KEY` while building, or put the key in `%LOCALAPPDATA%\Rusty Player\acoustid.key`. Without a key nothing is asked there.
 
 ## Licence
 

@@ -6,6 +6,7 @@ The first public version of a small music player for Windows 11.
 
 - **Finds your music:** looks through your disks for songs and skips voice messages, games and recordings
 - **Album covers:** from the file, its folder or Deezer
+- **Recognises songs by their sound:** *Listen and identify* asks AcoustID what a recording is
 - **Lyrics:** line by line, if LRCLIB has them
 - **Suggestions:** three songs of your queue that could come next
 - **Easy listening:** blended songs, even loudness and a sleep timer
@@ -14,7 +15,7 @@ The first public version of a small music player for Windows 11.
 
 ### Privacy
 
-No account and no tracking. Finding covers sends song names to Deezer, and finding lyrics sends artist and title to LRCLIB. Both can be turned off in the settings.
+No account and no tracking. Finding covers sends song names to Deezer and, for songs it does not know, a code made of their sound to AcoustID. The sound itself never leaves your computer. Finding lyrics sends artist and title to LRCLIB. Both can be turned off in the settings.
 
 ### Install
 

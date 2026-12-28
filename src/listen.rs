@@ -1,5 +1,6 @@
 //! What a recording is, from its sound. A short code is made of the first two minutes and AcoustID is asked
-//! who knows it; the sound itself stays here. That needs a key, which is free: the only line of `acoustid.key`.
+//! who knows it; the sound itself stays here. That needs a key, which is free: the one
+//! the program was built with, or the only line of `acoustid.key`.
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use rusty_chromaprint::{Configuration, FingerprintCompressor, Fingerprinter};
 use serde_json::Value;
@@ -11,9 +12,12 @@ const SECONDS: u64 = 120;
 /// Of 1. Less may be another recording.
 const SURE: f64 = 0.8;
 
-/// The key, if there is one.
+/// The key, if there is one. That of the user comes first.
 pub fn key(dir: &Path) -> Option<String> {
-    let k = fs::read_to_string(dir.join("acoustid.key")).ok()?.trim_start_matches('\u{feff}').trim().to_owned();
+    fs::read_to_string(dir.join("acoustid.key")).ok().and_then(|k| valid(&k)).or_else(|| valid(option_env!("ACOUSTID_KEY")?))
+}
+fn valid(k: &str) -> Option<String> {
+    let k = k.trim_start_matches('\u{feff}').trim().to_owned();
     (!k.is_empty() && k.len() <= 64 && k.bytes().all(|b| b.is_ascii_alphanumeric())).then_some(k)
 }
 /// Title and artist of a recording that somebody knows. An error means that nobody could be asked.
@@ -103,11 +107,9 @@ mod tests {
     fn a_key_is_one_word() {
         let dir = std::env::temp_dir().join(format!("rusty-key-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        assert_eq!(key(&dir), None);
+        assert!(valid("").is_none() && valid("a&b=c").is_none());
         fs::write(dir.join("acoustid.key"), "\u{feff}abc123\r\n").unwrap();
         assert_eq!(key(&dir).as_deref(), Some("abc123"));
-        fs::write(dir.join("acoustid.key"), "a&b=c").unwrap();
-        assert_eq!(key(&dir), None);
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]
