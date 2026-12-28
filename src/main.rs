@@ -236,6 +236,8 @@ enum Action {
     Fetched(Result<(), String>),
     /// Whether the taskbar has a button for the player now.
     Pinned(bool),
+    /// Try to pin, with so many tries left.
+    Pin(u32),
     /// Another window came to the front.
     Look,
     /// What the pointer does to the record on the desktop, and how far the wheel was turned.
@@ -249,12 +251,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
+    // One that was out of the way stays there after an update.
+    let (mut small, mut behind) = (false, false);
     if args.first() == Some(&PathBuf::from("--updated")) {
+        small = args.iter().any(|a| a.as_os_str() == "small");
+        behind = args.iter().any(|a| a.as_os_str() == "behind");
         if let Some(pid) = args.get(1).and_then(|p| p.to_str()?.parse().ok()) {
             update::follow(pid);
         }
         args.clear();
     }
+    pin::name();
     update::clean();
     let check_window = cfg!(debug_assertions) && args.first() == Some(&PathBuf::from("--smoke-window"));
     let smoke = check_window || cfg!(debug_assertions) && args.first() == Some(&PathBuf::from("--smoke"));
@@ -315,7 +322,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_inner_size(if smoke { LogicalSize::new(440., 540.) } else { LogicalSize::new(960., 560.) })
         .with_min_inner_size(LogicalSize::new(440., 460.))
         .with_visible(check_window || !smoke)
+        .with_focused(!small && !behind)
         .build(&events)?;
+    if small {
+        window.set_minimized(true);
+    }
     // Glass behind the transparent page. Without it the page is solid, but has the same shape.
     let glass = glass::Glass::new(window.hwnd()).inspect_err(|e| eprintln!("No glass {e}")).ok();
     let fit = move |window: &tao::window::Window| {
@@ -382,8 +393,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The new version that was announced.
     let mut news: Option<update::Release> = None;
     let teller = events.create_proxy();
-    // The record on the desktop: whether it is wanted, and whether somebody else has one there.
-    let (mut wants_desk, mut taken) = (false, false);
+    // The record on the desktop: whether it is wanted.
+    let mut wants_desk = false;
     // Whether it is above the other windows, and takes clicks there.
     let (mut over, mut hands) = (false, true);
     let mut record: Option<desk::Desk> = None;
@@ -402,13 +413,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         if wants_desk && look_now {
-            if taken != desk::taken() {
-                taken = !taken;
-                let _ = view.evaluate_script(&format!("deskTaken({})", taken && !over));
-            }
-            if taken && !over {
-                record = None;
-            } else if record.is_none() {
+            if record.is_none() {
                 let made = desk::Desk::new(target, over, hands, |window| {
                     let (reacher, queue, pictures) = (reacher.clone(), queue.clone(), pictures.clone());
                     let builder = WebViewBuilder::new_with_web_context(&mut context);
@@ -438,7 +443,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             if let Some(d) = &mut record {
-                if let Some(seen) = d.look(taken) {
+                if let Some(seen) = d.look() {
                     let _ = d.view.evaluate_script(&format!("setSeen({seen})"));
                 }
             }
@@ -487,6 +492,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Ok(()) => view.evaluate_script("newsReady()"),
                     Err(e) => view.evaluate_script(&format!("newsFailed({})", json!(e))),
                 };
+                return;
+            }
+            Event::UserEvent(Action::Pin(tries)) => {
+                window.set_focus();
+                if !pin::ready() && tries > 0 {
+                    let again = teller.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(pin::PAUSE);
+                        let _ = again.send_event(Action::Pin(tries - 1));
+                    });
+                } else if let Err(e) = pin::ask(teller.clone()) {
+                    eprintln!("Not pinned {e}");
+                    let _ = view.evaluate_script("pinned(null)");
+                }
                 return;
             }
             Event::UserEvent(Action::Pinned(is)) => {
@@ -881,24 +900,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     return;
                 }
                 "update:restart" => {
-                    match update::restart() {
+                    match update::restart(window.is_minimized(), !window.is_focused()) {
                         Ok(()) => *flow = ControlFlow::Exit,
                         Err(e) => drop(view.evaluate_script(&format!("newsFailed({})", json!(e.to_string())))),
                     }
                     return;
                 }
                 "pin" => {
-                    if let Err(e) = pin::ask(teller.clone()) {
-                        eprintln!("Not pinned {e}");
-                        let _ = view.evaluate_script("pinned(null)");
+                    if let Err(e) = pin::enter() {
+                        eprintln!("Not in the start menu {e}");
                     }
+                    let _ = teller.send_event(Action::Pin(pin::TRIES));
                     return;
                 }
                 _ if s.starts_with("desk:") => {
                     wants_desk = s != "desk:off" && !smoke;
                     (over, hands) = (s.contains(":over"), s.ends_with(":hands"));
-                    // It is told again, if so.
-                    taken = false;
                     record = None;
                     look_at = Instant::now();
                     *flow = ControlFlow::WaitUntil(look_at);

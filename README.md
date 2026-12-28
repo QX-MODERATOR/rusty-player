@@ -14,7 +14,7 @@
 - **Sounds good.** Songs blend into each other and are equally loud, and a sleep timer ends the evening quietly. The files are not changed.
 - **Shows lyrics** that light up word by word, if [LRCLIB](https://lrclib.net) has them. Click a line to play from there.
 - **A record on your desktop**, behind your windows, that turns and glows with the music. Put the needle on to play and take it off to pause, turn the record to another part of the song, double-click to keep a moment, scroll to flick through what you played last. *Settings → Show on desktop* turns it off, and *Show over windows* lays it over other programs, clear of their buttons.
-- **Tells you about new versions** and installs them when you say so.
+- **Updates itself,** never in the middle of a song. You can turn that off.
 - **Suggests what could come next** from your queue: what fits, what you forgot and what you never played.
 - **Remembers your place**, to the second.
 - **Looks the way you like.** Light and dark, three accents, glass, and a toolbar you can arrange.

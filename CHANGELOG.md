@@ -1,11 +1,10 @@
-# Rusty Music 0.1.7 (beta)
+# Rusty Music 0.1.8 (beta)
 
-New: **updates and a record over your windows.**
+New: **updates by themselves, and a record that always shows.**
 
-- Rusty Music tells you when there is a new version, and installs it when you say so
-- *Show over windows* lays the record over other programs, with or without controls, and always clear of their close, maximize and minimize buttons
-- The needle only plays and pauses; turn the record to reach another part of the song
-- *Pin to taskbar* in the settings
+- The record and its lyrics now show whatever other programs lie on the wallpaper
+- New versions are installed by themselves, and open when nothing plays. *Update automatically* in the settings turns that off
+- *Pin to taskbar* now pins by itself; Windows only asks you to confirm
 
 ### Highlights
 

@@ -140,21 +140,6 @@ fn wallpaper() -> Option<HWND> {
         first
     }
 }
-/// Whether the shell called Smooth has its own record there. Two of them would be on top of each other.
-pub fn taken() -> bool {
-    let mut after = None;
-    unsafe {
-        while let Ok(h) = FindWindowExW(None, after, w!("SmoothShell"), None) {
-            // Everything else it shows is above the windows.
-            if WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32) & WS_EX_TOPMOST == WINDOW_EX_STYLE(0) {
-                return true;
-            }
-            after = Some(h);
-        }
-    }
-    false
-}
-
 /// What is visible of a window. Those that are only laid over others, like a taskbar or this record, are none.
 fn frame(h: HWND) -> Option<RECT> {
     unsafe {
@@ -278,7 +263,7 @@ impl Desk {
             }
         }
         let mut desk = Desk { view, window, input, scale: 0., boxes: vec![], seen: true, over, hands: hands || !over, out: false };
-        desk.look(false);
+        desk.look();
         Ok(desk)
     }
     pub fn scale(&self) -> f64 {
@@ -301,8 +286,8 @@ impl Desk {
     }
     /// Keep it in its corner and right above the wallpaper, wherever that is: at the bottom of everything, or in front
     /// of the windows while Windows shows the desktop. Or above the windows, but never on their buttons.
-    /// `waits`: somebody else has a record on the desktop. Says whether it can be seen, if that has changed.
-    pub fn look(&mut self, waits: bool) -> Option<bool> {
+    /// Says whether it can be seen, if that has changed.
+    pub fn look(&mut self) -> Option<bool> {
         let show = HWND(self.window.hwnd() as _);
         let scale = self.window.primary_monitor().map_or(1., |m| m.scale_factor());
         unsafe {
@@ -312,10 +297,7 @@ impl Desk {
             let corner = RECT { left: area.right - w, top: area.top, right: area.right, bottom: area.top + h };
             let place = if self.over {
                 let all = windows();
-                let (x, y) = (corner.left + (SPOTS[0].0 * scale) as i32, corner.top + (SPOTS[0].1 * scale) as i32);
-                let middle = RECT { left: x, top: y, right: x + 1, bottom: y + 1 };
-                let theirs = waits && !all.iter().any(|(_, r)| holds(r, &middle));
-                free(&area, w, h, (4. * scale) as i32, &buttons(&all, scale)).filter(|_| !theirs && !film())
+                free(&area, w, h, (4. * scale) as i32, &buttons(&all, scale)).filter(|_| !film())
             } else {
                 Some(corner)
             };
@@ -352,7 +334,12 @@ impl Desk {
                 }
             } else if let Some(desk) = wallpaper() {
                 let above = |h: HWND| GetWindow(h, GW_HWNDPREV).unwrap_or_default();
-                if above(desk) != show || above(show) != self.input {
+                // What others laid on the wallpaper may be below it, or both would push each other away for ever.
+                let mut next = above(desk);
+                while !next.is_invalid() && next != show && next != self.input && frame(next).is_none() {
+                    next = above(next);
+                }
+                if next != show || above(show) != self.input {
                     let mut under = above(desk);
                     while under == show || under == self.input {
                         under = above(under);

@@ -1,4 +1,4 @@
-//! New versions. GitHub is asked whether there is one; it is fetched and put in place only when somebody says so.
+//! New versions. GitHub is asked whether there is one; the page says when it is fetched, put in place and started.
 //! What arrives has to be what was published, and has to start, before anything is replaced.
 use crate::online;
 use serde_json::Value;
@@ -119,8 +119,11 @@ fn says(exe: &Path) -> Option<String> {
     Some(String::from_utf8_lossy(&p.wait_with_output().ok()?.stdout).trim().to_owned())
 }
 /// Start what is in the place of this program now. It waits until this one has ended.
-pub fn restart() -> io::Result<()> {
-    Command::new(std::env::current_exe().map(|e| if e.exists() { e } else { back(&e) })?).args(["--updated", &std::process::id().to_string()]).spawn().map(drop)
+/// `small`, `behind`: how the window of this one is, for the next.
+pub fn restart(small: bool, behind: bool) -> io::Result<()> {
+    let mut next = Command::new(std::env::current_exe().map(|e| if e.exists() { e } else { back(&e) })?);
+    next.args(["--updated", &std::process::id().to_string()]);
+    next.args(small.then_some("small")).args(behind.then_some("behind")).spawn().map(drop)
 }
 /// `music.old.exe` is `music.exe` again: Windows may tell a renamed program its new name.
 fn back(exe: &Path) -> PathBuf {

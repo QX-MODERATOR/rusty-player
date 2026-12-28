@@ -110,10 +110,4 @@ function askDesk() {
   deskOpen = false;
   if (!smoke) send("desk:" + (!mayDesk() ? "off" : !over ? "on" : $("deskHands").checked ? "on:over:hands" : "on:over"));
 }
-// The program says when somebody else has a record there.
-window.deskTaken = (taken) => {
-  $("deskNote").textContent = taken ? "Another program shows its record there, so this one waits." : deskNote;
-  if (taken) deskOpen = false;
-};
-const deskNote = $("deskNote").textContent;
 askDesk();
