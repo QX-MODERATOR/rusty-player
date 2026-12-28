@@ -19,13 +19,15 @@ const GLASS: [&str; 3] = ["frost", "clear", "solid"];
 const SLEEP: [(&str, u64); 7] = [("Off", 0), ("15 minutes", 15), ("30 minutes", 30), ("45 minutes", 45), ("1 hour", 60), ("1½ hours", 90), ("After this song", 0)];
 /// The last seconds get quieter.
 const DROWSY: f32 = 20.0;
-const KEYS: [(&str, &str); 13] = [
+const KEYS: [(&str, &str); 15] = [
+    ("Find a song", "Ctrl+K"),
     ("Play or pause", "Space / K"),
     ("Previous / next", "P / N"),
     ("Seek 5 seconds", "← / →"),
     ("Volume", "↓ / ↑"),
     ("Mute", "M"),
     ("Lyrics", "L"),
+    ("Lyrics sooner / later", "[ / ]"),
     ("Full screen video", "F"),
     ("Shuffle / repeat", "S / R"),
     ("Queue / search", "Q / Ctrl+F"),
@@ -67,6 +69,10 @@ pub(super) enum Do {
     News,
     Fetch,
     Get(Get),
+    /// A song of the search: in the queue, or found.
+    Own(usize),
+    Found(usize),
+    NoTune,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Act {
@@ -103,6 +109,9 @@ impl Field {
         let text: Vec<char> = s.chars().collect();
         Field { at: text.len(), text, all }
     }
+    pub(super) fn choose(&mut self) {
+        self.all = !self.text.is_empty();
+    }
     pub(super) fn draw(&self, g: &mut Painter, a: Rect, st: TextStyle, on: bool, accent: Color) {
         let at: usize = self.text[..self.at].iter().map(|c| c.len_utf16()).sum();
         g.field(&self.string(), a, st, on.then_some(at), (self.all && on).then_some(accent.alpha(0.35)));
@@ -125,7 +134,7 @@ impl Field {
             }
         }
     }
-    fn key(&mut self, key: &Key) {
+    pub(super) fn key(&mut self, key: &Key) {
         // Left is forwards in Arabic.
         let back = if leftwards(&self.string()) { Key::ArrowRight } else { Key::ArrowLeft };
         match key {
@@ -171,6 +180,8 @@ pub(super) enum What {
     /// The songs on this PC.
     Finder,
     Chrome,
+    /// The search at the top.
+    Tune,
     Pick {
         which: Which,
         by: Rect,
@@ -196,9 +207,16 @@ impl Card {
     pub(super) fn is_chrome(&self) -> bool {
         matches!(self.what, What::Chrome)
     }
+    pub(super) fn what(&self) -> &What {
+        &self.what
+    }
+    /// Turned so that this much of it, from there on, can be seen.
+    pub(super) fn reveal(&mut self, y: f32, high: f32) {
+        self.scroll = self.scroll.clamp((y + high + 8.0 - self.area.h).max(0.0), (y - TOP - 28.0).max(0.0).max(y + high + 8.0 - self.area.h));
+    }
     /// It has a head that stays when the rest is turned.
     fn has_top(&self) -> bool {
-        matches!(self.what, What::Settings | What::Buttons | What::Keys | What::Finder | What::Chrome)
+        matches!(self.what, What::Settings | What::Buttons | What::Keys | What::Finder | What::Chrome | What::Tune)
     }
 }
 
@@ -323,6 +341,7 @@ impl Player {
         let from = match &what {
             What::Song { at, .. } | What::Queue { at } => Some(*at),
             What::Pick { by, .. } => Some((by.right() - 24.0, by.cy())),
+            What::Tune => Some((self.tunes_room().0.cx(), 0.0)),
             _ => None,
         };
         let n = self.cards.len();
@@ -331,7 +350,7 @@ impl Player {
         let n = self.cards.len() - 1;
         self.draw_card(n);
         let c = &self.cards[n];
-        let grow = if from.is_some() { 0.6 } else { 0.95 };
+        let grow = if from.is_some() && !matches!(c.what, What::Tune) { 0.6 } else { 0.95 };
         let from = from.unwrap_or(if matches!(c.what, What::Settings) { (c.area.right(), c.area.y) } else { (c.area.cx(), c.area.cy()) });
         if self.live && matches!(c.what, What::Buttons | What::Keys) && n > 0 {
             // A page comes from the side.
@@ -420,9 +439,10 @@ impl Player {
         }
         let scroll = self.glide(Go::Card(n, 0), c.scroll, c.scroll, 62.0);
         let covers = if c.is_chrome() { self.chrome_covers(scroll, c.area.h) } else { HashMap::new() };
+        let own = if matches!(c.what, What::Tune) { self.tune_covers() } else { HashMap::new() };
         let (scale, p, a, mut spots) = (self.scale(), self.palette, c.area, vec![]);
         let round = match c.what {
-            What::Settings | What::Buttons | What::Keys | What::Finder | What::Chrome => 24.0,
+            What::Settings | What::Buttons | What::Keys | What::Finder | What::Chrome | What::Tune => 24.0,
             What::Song { .. } | What::Queue { .. } => 14.0,
             _ => 16.0,
         };
@@ -450,6 +470,7 @@ impl Player {
                 What::News => me.draw_news(g, a, y, &mut spots),
                 What::Finder => me.draw_finder(g, a, y, &mut spots),
                 What::Chrome => me.draw_chrome(g, a, y, &covers, &mut spots),
+                What::Tune => me.draw_tunes(g, a, y, &own, &mut spots),
                 What::Pick { which, .. } => me.draw_pick(g, a, y, *which, &mut spots),
             }
         });
@@ -491,6 +512,7 @@ impl Player {
             What::Clear => middle(320.0, 158.0),
             What::Finder => middle(400.0, self.finder_high()),
             What::Chrome => middle(420.0, self.chrome_high()),
+            What::Tune => self.tunes_room(),
             What::News => {
                 let (text, notes) = self.news_high(340f32.min(w - 32.0));
                 middle(340.0, 52.0 + text + notes + 72.0)
@@ -555,7 +577,7 @@ impl Player {
             Group {
                 title: "Online",
                 cells: vec![switch("image", 0x34c759, "Find covers", "online", on("online", true)), switch("tile-words", 0xffb800, "Find lyrics", "words", on("words", true))],
-                note: "Covers send the names of songs without one to Deezer and YouTube, and for those they do not know a code made of their sound to AcoustID. Lyrics send the artist and title of the songs you play to LRCLIB and YouTube Music, and Arabic ones to Deezer for their other spelling.",
+                note: "Covers send the names of songs without one to Deezer and YouTube, and for those they do not know a code made of their sound to AcoustID. Lyrics send the artist and title of the songs you play to LRCLIB and YouTube Music, and Arabic ones to Deezer for their other spelling. The search at the top sends what you write to YouTube Music, and to YouTube if little is found there.",
             },
             Group {
                 title: "For you",
@@ -573,7 +595,7 @@ impl Player {
             },
             Group {
                 title: "Toolbar",
-                cells: vec![value("tile-letters", 0x8e8e93, "Button size", Which::Size), switch("music", 0xfa2d48, "Now playing", "pill", on("pill", true)), go("tile-grid", 0x5856d6, "Buttons", Do::Buttons)],
+                cells: vec![value("tile-letters", 0x8e8e93, "Button size", Which::Size), switch("music", 0xfa2d48, "Search bar", "pill", on("pill", true)), go("tile-grid", 0x5856d6, "Buttons", Do::Buttons)],
                 note: "",
             },
             Group {
@@ -1145,6 +1167,9 @@ impl Player {
                 self.save();
             }
             Do::Song(act) => self.song(act),
+            Do::Own(i) => self.play_own(i),
+            Do::Found(i) => self.play_found(i),
+            Do::NoTune => self.clear_tunes(),
         }
         (self.dirty, self.fresh) = (true, true);
     }
@@ -1387,6 +1412,9 @@ impl Player {
         let foot = self.cards.last().map_or(0.0, |c| self.foot(c));
         let Some(c) = self.cards.last_mut() else { return };
         self.fresh = true;
+        if matches!(c.what, What::Tune) {
+            return self.tune_key(key);
+        }
         if c.is_chrome() {
             match key {
                 Key::Escape if self.library.empties() => return,
@@ -1439,8 +1467,10 @@ impl Player {
     pub(super) fn card_char(&mut self, c: char) {
         let own = self.window.hwnd();
         let over = self.over;
+        let tune = self.cards.last().is_some_and(|c| matches!(c.what, What::Tune));
         let field = match self.cards.last_mut().map(|c| &mut c.what) {
             Some(What::Rename { fields, on, .. }) => Some(&mut fields[*on]),
+            Some(What::Tune) => Some(&mut self.tunes.field),
             // The space bar presses what the arrows lead to, unless somebody is writing.
             Some(What::Chrome) if c != ' ' || self.library.on.is_some() => self.library.write(),
             _ => None,
@@ -1465,6 +1495,9 @@ impl Player {
             _ => return,
         }
         self.fresh = true;
+        if tune {
+            self.tune_written();
+        }
     }
 
     // What something is called, for those who wait with the pointer on it.
@@ -1479,6 +1512,7 @@ impl Player {
                 Act::Remove => "Remove from the queue",
                 _ => return None,
             },
+            Spot::Tune => "Find a song (Ctrl+K)",
             Spot::Settings => "Settings (Ctrl+,)",
             Spot::Add => "Add files (Ctrl+O)",
             Spot::Folder => "Select folder (Ctrl+Shift+O)",
@@ -1492,6 +1526,8 @@ impl Player {
             Spot::Close => "Close",
             Spot::Remove(_) => "Remove from the queue",
             Spot::Lyrics => "Lyrics (L)",
+            Spot::Sooner => "Lyrics sooner ([)",
+            Spot::Later => "Lyrics later (])",
             Spot::Full => "Full screen (F)",
             Spot::Shuffle => "Shuffle (S)",
             Spot::Prev => "Previous (P)",
@@ -1536,7 +1572,7 @@ impl Player {
 }
 /// These are not turned with the rest of a card.
 fn stays(s: Spot) -> bool {
-    matches!(s, Spot::Do(Do::Done | Do::Ask(Which::Person))) || matches!(s, Spot::Do(Do::Get(g)) if g.stays())
+    matches!(s, Spot::Do(Do::Done | Do::NoTune | Do::Ask(Which::Person))) || matches!(s, Spot::Do(Do::Get(g)) if g.stays())
 }
 fn menu_high(all: &[Option<Item>]) -> f32 {
     all.iter().map(|i| if i.is_some() { 29.0 } else { 11.0 }).sum()

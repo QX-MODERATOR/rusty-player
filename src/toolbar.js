@@ -77,7 +77,7 @@ function toolbar(save = true) {
   body.dataset.size = settings.size;
   $("size").value = settings.size;
   $("showNow").checked = settings.now;
-  $("now").hidden = !settings.now || !current;
+  $("tuneBox").hidden = !settings.now;
   settings.order.forEach((id, index) => {
     const button = $(id);
     button.hidden = settings.hidden.includes(id);
@@ -306,7 +306,9 @@ for (const [action, key] of Object.entries({
   Volume: "↓ / ↑",
   Mute: "M",
   Lyrics: "L",
+  "Lyrics sooner / later": "[ / ]",
   "Shuffle / repeat": "S / R",
+  "Find a song": "Ctrl+K",
   "Queue / search": "Q / Ctrl+F",
   "Add files": "Ctrl+O",
   "Select folder": "Ctrl+Shift+O",
@@ -333,7 +335,6 @@ function transport(cmd) {
     media.currentTime = 0;
   } else if (cmd === "next" || cmd === "prev") $(cmd).click();
 }
-$("now").onclick = () => $("play").click();
 let lastSession = 0,
   sessionActive = false;
 // Windows can select the embedded browser session as well as the native
@@ -364,25 +365,12 @@ function publish() {
   deskState();
   const playing = !media.paused && !media.ended && !media.error;
   if(browserSession) browserSession.playbackState = !current||media.error ? "none" : playing ? "playing" : "paused";
-  $("now").hidden = !current || !settings.now;
   if (!current || media.error) {
     if (sessionActive) send("session:null");
     sessionActive = false;
     return;
   }
   const [title, artist] = parts(current);
-  const caption = title;
-  if ($("caption").textContent !== caption) {
-    $("caption").textContent = caption;
-    animateIn($("caption"), { translate: "0 6px", opacity: 0 });
-  }
-  const action = playing ? "pause" : "play";
-  $("now").title = (playing ? "Pause · " : "Play · ") + current.name;
-  if ($("mini").dataset.action !== action) {
-    $("mini").dataset.action = action;
-    $("mini").innerHTML = icon(action);
-    animateIn($("mini"), { scale: 0.96, opacity: 0 });
-  }
   lastSession = performance.now();
   if (playing) sessionActive = true;
   if (!sessionActive || !Number.isFinite(media.duration)) return;
@@ -472,6 +460,7 @@ window.onkeydown = (e) => {
   if (e.ctrlKey) {
     if (key === "o") $(e.shiftKey ? "folder" : "add").click();
     else if (key === ",") $("panel").showPopover();
+    else if (key === "k" && settings.now) $("tune").focus();
     else if (key === "f") {
       queue(true);
       $("search").focus();
@@ -484,7 +473,8 @@ window.onkeydown = (e) => {
   else if (key === "f" && current?.video) {
     if (document.fullscreenElement) document.exitFullscreen();
     else $("full").click();
-  } else if (key.startsWith("arrow") && e.target.type !== "range") {
+  } else if (key === "[" || key === "]") moveLyrics(key === "[" ? -500 : 500);
+  else if (key.startsWith("arrow") && e.target.type !== "range") {
     if (key === "arrowup" || key === "arrowdown") {
       $("vol").value = media.volume * 100 + (key === "arrowup" ? 5 : -5);
       $("vol").oninput();

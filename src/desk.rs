@@ -22,7 +22,11 @@ use windows::{
         Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::{
             Dwm::{DwmFlush, DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_CLOAKED, DWMWA_EXCLUDED_FROM_PEEK, DWMWA_EXTENDED_FRAME_BOUNDS},
-            Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, GetMonitorInfoW, MonitorFromWindow, ScreenToClient, SetWindowRgn, MONITORINFO, MONITOR_DEFAULTTOPRIMARY, RGN_OR},
+            Gdi::{
+                CombineRgn, CreateCompatibleBitmap, CreateCompatibleDC, CreateRectRgn, CreateRoundRectRgn, DeleteDC, DeleteObject, GetDC, GetDIBits, GetMonitorInfoW, MonitorFromWindow, ReleaseDC,
+                ScreenToClient, SelectObject, SetStretchBltMode, SetWindowRgn, StretchBlt, BITMAPINFO, BITMAPINFOHEADER, COLORONCOLOR, DIB_RGB_COLORS, MONITORINFO, MONITOR_DEFAULTTOPRIMARY, RGN_OR,
+                SRCCOPY,
+            },
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
@@ -53,12 +57,17 @@ static INSIDE: AtomicBool = AtomicBool::new(false);
 pub trait Page {
     /// Whether it is away from the upper edge of the screen.
     fn away(&mut self, away: bool);
+    /// How bright it is behind it.
+    fn behind(&mut self, shades: &Shades);
     /// So many pixels are one unit now.
     fn scaled(&mut self, _scale: f64) {}
 }
 impl Page for WebView {
     fn away(&mut self, away: bool) {
         let _ = self.evaluate_script(&format!("window.setAway?.({away})"));
+    }
+    fn behind(&mut self, shades: &Shades) {
+        let _ = self.evaluate_script(&format!("window.setShades?.('{}')", shades.digits()));
     }
 }
 
@@ -78,7 +87,19 @@ pub struct Desk<P: Page> {
     under: bool,
     /// Not at the upper edge of the screen, if the page was told.
     away: Option<bool>,
+    /// In the left corner, where the icons do not begin.
+    left: bool,
+    behind: Arc<Behind>,
     glide: Glide,
+}
+/// What is known of the things behind it.
+#[derive(Default)]
+struct Behind {
+    shades: Mutex<Shades>,
+    /// Nobody looks at it now.
+    covered: AtomicBool,
+    over: AtomicBool,
+    end: AtomicBool,
 }
 
 fn tell(what: Action) {
@@ -191,6 +212,98 @@ fn windows() -> Vec<(HWND, RECT)> {
     }
     all
 }
+/// Whether Windows begins on the right, as in Arabic. Then the icons are where the record would be.
+pub fn left() -> bool {
+    if cfg!(debug_assertions) && std::env::var_os("RUSTY_LEFT").is_some() {
+        return true;
+    }
+    unsafe {
+        let icons = wallpaper().and_then(|h| FindWindowExW(Some(h), None, w!("SHELLDLL_DefView"), None).ok()).and_then(|v| FindWindowExW(Some(v), None, w!("SysListView32"), None).ok());
+        [icons, FindWindowW(w!("Shell_TrayWnd"), None).ok()].into_iter().flatten().any(mirrored)
+    }
+}
+fn mirrored(h: HWND) -> bool {
+    WINDOW_EX_STYLE(unsafe { GetWindowLongW(h, GWL_EXSTYLE) } as u32).contains(WS_EX_LAYOUTRTL)
+}
+/// How bright the screen is where the record is: one point for every five units, row by row, from 0 to 1.
+#[derive(Clone, Default)]
+pub struct Shades(Vec<f32>);
+impl Shades {
+    pub const EACH: f64 = 5.;
+    const W: usize = (SIZE.0 / Self::EACH) as usize;
+    const H: usize = (SIZE.1 / Self::EACH) as usize;
+    fn take(r: &RECT) -> Option<Shades> {
+        // To try it: how many columns are white, in a file; the others are black.
+        if let Some(n) = std::env::var_os("RUSTY_BEHIND").filter(|_| cfg!(debug_assertions)).and_then(|f| std::fs::read_to_string(f).ok()?.trim().parse::<usize>().ok()) {
+            return Some(Shades((0..Self::W * Self::H).map(|i| (i % Self::W < n) as u8 as f32).collect()));
+        }
+        let mut px = vec![[0u8; 4]; Self::W * Self::H];
+        let (w, h) = (Self::W as i32, Self::H as i32);
+        let read = unsafe {
+            let screen = GetDC(None);
+            let (dc, all) = (CreateCompatibleDC(Some(screen)), CreateCompatibleBitmap(screen, w, h));
+            let old = SelectObject(dc, all.into());
+            SetStretchBltMode(dc, COLORONCOLOR);
+            let done = StretchBlt(dc, 0, 0, w, h, Some(screen), r.left, r.top, r.right - r.left, r.bottom - r.top, SRCCOPY).as_bool();
+            SelectObject(dc, old);
+            let head = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() };
+            let mut info = BITMAPINFO { bmiHeader: head, ..Default::default() };
+            let lines = GetDIBits(dc, all, 0, h as u32, Some(px.as_mut_ptr() as _), &mut info, DIB_RGB_COLORS);
+            let _ = (DeleteObject(all.into()), DeleteDC(dc), ReleaseDC(None, screen));
+            done && lines == h
+        };
+        read.then(|| Shades(px.iter().map(|p| (p[0] as f32 * 0.07 + p[1] as f32 * 0.72 + p[2] as f32 * 0.21) / 255.).collect()))
+    }
+    /// Whether enough has changed to look at it anew.
+    fn other(&self, old: &Shades) -> bool {
+        old.0.is_empty() || self.0.iter().zip(&old.0).filter(|(a, b)| (**a - **b).abs() > 0.16).count() > 24
+    }
+    /// A digit for every point.
+    fn digits(&self) -> String {
+        self.0.iter().filter_map(|v| char::from_digit((v * 15.99) as u32, 16)).collect()
+    }
+    /// Whether something at this place is to be dark, because what is behind it is bright. It counts itself and the
+    /// shade around it as well, so it changes only if most of what is there says so; `sure`: nearly all of it.
+    pub fn light(&self, [x, y, w, h]: [f32; 4], now: bool, sure: bool) -> bool {
+        let of = |v: f32, max: usize| ((v / Self::EACH as f32).max(0.) as usize).min(max);
+        let (l, r, t, b) = (of(x - 8., Self::W - 1), of(x + w + 8., Self::W - 1), of(y - 6., Self::H - 1), of(y + h + 6., Self::H - 1));
+        let mut all: Vec<f32> = (t..=b).flat_map(|y| (l..=r).map(move |x| y * Self::W + x)).filter_map(|i| self.0.get(i).copied()).collect();
+        if all.is_empty() {
+            return now;
+        }
+        all.sort_by(f32::total_cmp);
+        let at = |part: f32| all[((all.len() - 1) as f32 * part) as usize];
+        if sure {
+            if now {
+                at(0.62) >= 0.45
+            } else {
+                at(0.38) > 0.55
+            }
+        } else if now {
+            !(at(0.3) < 0.45 && at(0.5) < 0.6)
+        } else {
+            at(0.7) > 0.55 && at(0.5) > 0.4
+        }
+    }
+}
+/// Look again and again what is behind it, until the record is gone.
+fn watch_behind(window: HWND, all: Arc<Behind>) {
+    let window = window.0 as isize;
+    std::thread::spawn(move || {
+        let window = HWND(window as _);
+        while !all.end.load(Relaxed) {
+            let mut r = RECT::default();
+            if !all.covered.load(Relaxed) && unsafe { IsWindowVisible(window).as_bool() && GetWindowRect(window, &mut r).is_ok() } {
+                let new = Shades::take(&r).filter(|s| s.other(&all.shades.lock().unwrap()));
+                if let Some(new) = new {
+                    *all.shades.lock().unwrap() = new;
+                    tell(Action::Shades);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(if all.over.load(Relaxed) { 300 } else { 1000 }));
+        }
+    });
+}
 fn holds(a: &RECT, b: &RECT) -> bool {
     a.left <= b.left && a.top <= b.top && a.right >= b.right && a.bottom >= b.bottom
 }
@@ -205,21 +318,25 @@ fn fills(r: &RECT, area: &RECT) -> bool {
 fn buttons(all: &[(HWND, RECT)], scale: f64) -> Vec<(HWND, RECT, RECT)> {
     let corner = |(i, (h, r)): (usize, &(HWND, RECT))| {
         // Many programs draw their own, so it is at least the usual size.
-        let mut b = RECT { left: r.right - (BUTTONS.0 * scale) as i32, bottom: r.top + (BUTTONS.1 * scale) as i32, ..*r };
+        let mut size = ((BUTTONS.0 * scale) as i32, (BUTTONS.1 * scale) as i32);
         let (mut told, mut whole) = (RECT::default(), RECT::default());
         unsafe {
             if DwmGetWindowAttribute(*h, DWMWA_CAPTION_BUTTON_BOUNDS, &mut told as *mut _ as _, size_of::<RECT>() as u32).is_ok() && told.right > told.left && GetWindowRect(*h, &mut whole).is_ok() {
-                b.left = b.left.min(whole.left + told.left);
-                b.bottom = b.bottom.max(whole.top + told.bottom);
+                // From the edge they are at to their other end; Windows counts from either side.
+                let wide = whole.right - whole.left;
+                size.0 = size.0.max(if told.left > wide / 2 { wide - told.left } else { told.right });
+                size.1 = size.1.max(whole.top + told.bottom - r.top);
             }
         }
+        // An Arabic window has them on the left.
+        let b = if mirrored(*h) { RECT { right: r.left + size.0, bottom: r.top + size.1, ..*r } } else { RECT { left: r.right - size.0, bottom: r.top + size.1, ..*r } };
         (!all[..i].iter().any(|(_, f)| holds(f, &b))).then_some((*h, *r, b))
     };
     all.iter().enumerate().filter_map(corner).collect()
 }
 /// The highest place in the area for something this large that touches none of these.
-fn free(area: &RECT, w: i32, h: i32, gap: i32, taken: &[RECT]) -> Option<RECT> {
-    let mut at = RECT { left: area.right - w, top: area.top, right: area.right, bottom: area.top + h };
+fn free(corner: RECT, area: &RECT, gap: i32, taken: &[RECT]) -> Option<RECT> {
+    let (mut at, h) = (corner, corner.bottom - corner.top);
     while let Some(b) = taken.iter().find(|b| meets(b, &at)) {
         at.top = b.bottom + gap;
         at.bottom = at.top + h;
@@ -396,7 +513,9 @@ impl<P: Page> Desk<P> {
                 let _ = DwmSetWindowAttribute(h, DWMWA_EXCLUDED_FROM_PEEK, &on as *const _ as _, 4);
             }
         }
-        let mut desk = Desk { view, window, input, scale: 0., boxes: vec![], seen: true, over, hands: hands || !over, out: false, under: false, away: None, glide: Glide::new(show) };
+        let (left, behind) = (left(), Arc::new(Behind { over: over.into(), ..Default::default() }));
+        watch_behind(show, behind.clone());
+        let mut desk = Desk { left, behind, view, window, input, scale: 0., boxes: vec![], seen: true, over, hands: hands || !over, out: false, under: false, away: None, glide: Glide::new(show) };
         desk.look();
         Ok(desk)
     }
@@ -420,6 +539,11 @@ impl<P: Page> Desk<P> {
             SetWindowRgn(self.input, Some(all), false);
         }
     }
+    /// Something else is behind it.
+    pub fn shades(&mut self) {
+        let now = self.behind.shades.lock().unwrap().clone();
+        self.view.behind(&now);
+    }
     /// Keep it in its corner and right above the wallpaper, wherever that is: at the bottom of everything, or in front
     /// of the windows while Windows shows the desktop. Or above the windows, but never on their buttons.
     /// Says whether it can be seen, if that has changed.
@@ -430,13 +554,14 @@ impl<P: Page> Desk<P> {
             let mut area = RECT::default();
             let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut area as *mut _ as _), Default::default());
             let (w, h) = ((SIZE.0 * scale).round() as i32, (SIZE.1 * scale).round() as i32);
-            let corner = RECT { left: area.right - w, top: area.top, right: area.right, bottom: area.top + h };
+            let from = if self.left { area.left } else { area.right - w };
+            let corner = RECT { left: from, top: area.top, right: from + w, bottom: area.top + h };
             let mut under = None;
             let place = if self.over {
                 let all = windows();
                 let (big, small): (Vec<_>, Vec<_>) = buttons(&all, scale).into_iter().partition(|(_, r, _)| fills(r, &area));
                 let taken: Vec<_> = big.into_iter().map(|(.., b)| b).collect();
-                let place = free(&area, w, h, (4. * scale) as i32, &taken).filter(|_| !film());
+                let place = free(corner, &area, (4. * scale) as i32, &taken).filter(|_| !film());
                 // It makes way for the large ones. It would never rest if it did so for all of them, so it goes behind
                 // a small one whose buttons are there.
                 under = place.and_then(|at| small.into_iter().rev().find(|(.., b)| meets(b, &at))).map(|(h, ..)| h);
@@ -482,6 +607,7 @@ impl<P: Page> Desk<P> {
             if self.away != Some(wanted.top > 0) {
                 self.away = Some(wanted.top > 0);
                 self.view.away(wanted.top > 0);
+                self.shades();
             }
             if scale != self.scale {
                 self.scale = scale;
@@ -524,9 +650,11 @@ impl<P: Page> Desk<P> {
                     let _ = SetWindowPos(show, Some(self.input), 0, 0, 0, 0, flags);
                 }
             }
-            let there = |(x, y): (f64, f64)| WindowFromPoint(POINT { x: wanted.left + (x * scale) as i32, y: wanted.top + (y * scale) as i32 }) == self.input;
+            let side = |x: f64| if self.left { SIZE.0 - x } else { x };
+            let there = |(x, y): (f64, f64)| WindowFromPoint(POINT { x: wanted.left + (side(x) * scale) as i32, y: wanted.top + (y * scale) as i32 }) == self.input;
             // Before it takes clicks nobody can tell.
             let seen = self.over || self.boxes.is_empty() || SPOTS.into_iter().any(there);
+            self.behind.covered.store(!seen, Relaxed);
             (std::mem::replace(&mut self.seen, seen) != seen).then_some(seen)
         }
     }
@@ -534,6 +662,7 @@ impl<P: Page> Desk<P> {
 impl<P: Page> Drop for Desk<P> {
     fn drop(&mut self) {
         self.glide.stop();
+        self.behind.end.store(true, Relaxed);
         let _ = unsafe { DestroyWindow(self.input) };
         INSIDE.store(false, Relaxed);
         MOVED.store(false, Relaxed);
@@ -568,6 +697,26 @@ mod tests {
         assert!(s.at > turned);
     }
     #[test]
+    fn what_is_written_is_dark_on_bright_things() {
+        // Every fourth point belongs to the letters.
+        let page = |back: f32, ink: f32| Shades((0..Shades::W * Shades::H).map(|i| if i % 4 == 0 { ink } else { back }).collect());
+        let word = [100., 140., 60., 23.];
+        for (now, sure) in [(false, false), (true, false), (false, true), (true, true)] {
+            assert!(page(1., !now as u8 as f32).light(word, now, sure) && !page(0.05, !now as u8 as f32).light(word, now, sure));
+            assert_eq!(page(0.5, 0.5).light(word, now, sure), now, "in between it stays as it is");
+            assert_eq!(Shades::default().light(word, now, sure), now, "nobody knows");
+        }
+        assert!(page(0., 0.).other(&page(1., 1.)) && !page(0.5, 0.).other(&page(0.55, 0.)));
+        assert_eq!(page(1., 0.).digits().len(), 92 * 54);
+    }
+    #[test]
+    #[ignore = "looks at the screen"]
+    fn how_long_a_look_takes() {
+        let at = Instant::now();
+        (0..20).for_each(|_| assert!(Shades::take(&RECT { left: 1200, top: 50, right: 1660, bottom: 320 }).is_some()));
+        println!("{:?} each", at.elapsed() / 20);
+    }
+    #[test]
     fn only_large_windows_move_it() {
         let r = |left, top, right, bottom| RECT { left, top, right, bottom };
         let area = r(0, 0, 1000, 800);
@@ -578,11 +727,13 @@ mod tests {
     fn it_is_never_on_the_buttons_of_a_window() {
         let r = |left, top, right, bottom| RECT { left, top, right, bottom };
         let area = r(0, 0, 1000, 800);
-        assert_eq!(free(&area, 400, 200, 4, &[]), Some(r(600, 0, 1000, 200)));
+        let corner = |h| r(600, 0, 1000, h);
+        assert_eq!(free(r(0, 0, 400, 200), &area, 4, &[r(0, 0, 160, 44)]), Some(r(0, 48, 400, 248)), "in Arabic");
+        assert_eq!(free(corner(200), &area, 4, &[]), Some(r(600, 0, 1000, 200)));
         // A window that fills the screen, and a smaller one whose buttons are right below that.
         let both = [r(700, 150, 860, 260), r(840, 0, 1000, 44)];
-        assert_eq!(free(&area, 400, 200, 4, &both), Some(r(600, 264, 1000, 464)));
-        assert_eq!(free(&area, 400, 200, 4, &[r(100, 0, 260, 44)]), Some(r(600, 0, 1000, 200)), "far away");
-        assert_eq!(free(&area, 400, 600, 4, &both), None, "no room left");
+        assert_eq!(free(corner(200), &area, 4, &both), Some(r(600, 264, 1000, 464)));
+        assert_eq!(free(corner(200), &area, 4, &[r(100, 0, 260, 44)]), Some(r(600, 0, 1000, 200)), "far away");
+        assert_eq!(free(corner(600), &area, 4, &both), None, "no room left");
     }
 }

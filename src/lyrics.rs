@@ -2,8 +2,9 @@
 //! the artist and the title and nothing else, and YouTube Music if it has none. Their times are only taken for a
 //! recording that is as long as this one, or every line would come at the wrong moment.
 use crate::{
+    music::{self, all, runs},
     name::clean,
-    online::{extra, get, noise, post_json, queries, said, words, Tried},
+    online::{extra, get, noise, queries, said, words, Tried},
     remote,
     song::escape,
     web,
@@ -29,8 +30,71 @@ const UNKNOWN: &[u8] = b"3";
 /// Without times it does not matter much how long a video goes on before and after the song.
 const FAR: f64 = 60.0;
 
-/// They are kept in this folder. Those without a time in front of the lines are only to be read.
+/// Whether they say that all of it is to come sooner, and by how many seconds.
+pub fn sooner(words: &str) -> f64 {
+    words.lines().filter_map(|l| l.trim().strip_prefix("[offset:")?.strip_suffix(']')?.trim().parse::<f64>().ok()).sum::<f64>() / 1000.0
+}
+/// How long it takes to sing a line, beside others.
+pub fn size(line: &str) -> f64 {
+    line.split_whitespace().map(|w| w.chars().filter(|c| c.is_alphanumeric()).count() as f64 + 1.5).sum()
+}
+/// When each line is sung, from when to when.
+pub fn spans(words: &str) -> Vec<(f64, f64)> {
+    let time = |t: &str| t.split_once(':').and_then(|(m, s)| Some(m.parse::<f64>().ok()? * 60.0 + s.parse::<f64>().ok()?));
+    let early = sooner(words);
+    let mut all: Vec<(f64, f64)> = vec![];
+    for line in words.lines() {
+        let (mut rest, mut at) = (line.trim(), vec![]);
+        while let Some((t, r)) = rest.strip_prefix('[').and_then(|r| r.split_once(']')) {
+            at.extend(time(t));
+            rest = r.trim();
+        }
+        all.extend(at.into_iter().map(|t| (t - early, size(rest))));
+    }
+    all.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let next = |i: usize| all.get(i + 1).map_or(all[i].0 + 5.0, |l| l.0);
+    let mut paces: Vec<f64> = (0..all.len()).filter(|i| all[*i].1 > 0.0).map(|i| (next(i) - all[i].0) * 0.92 / all[i].1).collect();
+    paces.sort_by(f64::total_cmp);
+    let pace = paces.get(paces.len() / 2).map_or(0.1, |p| (p * 1.1).max(0.1));
+    (0..all.len()).filter(|i| all[*i].1 > 0.0).map(|i| (all[i].0, next(i).min(all[i].0 + 0.5 + all[i].1 * pace))).collect()
+}
+/// By how many thousandths of a second they come later here, and for which words that was found.
+fn moved(dir: &Path, song: &Path) -> Option<(i64, usize)> {
+    let kept = fs::read_to_string(dir.join(remote::id(song) + ".shift")).ok()?;
+    let (by, of) = kept.trim().split_once(' ')?;
+    Some((by.parse().ok()?, of.parse().ok()?))
+}
+fn move_to(dir: &Path, song: &Path, by: i64, of: usize) -> std::io::Result<()> {
+    fs::create_dir_all(dir)?;
+    fs::write(dir.join(remote::id(song) + ".shift"), format!("{by} {of}"))
+}
+/// Somebody hears that they come too early or too late.
+pub fn nudge(dir: &Path, song: &Path, by: i64) {
+    let (now, of) = moved(dir, song).unwrap_or_default();
+    if let Err(e) = move_to(dir, song, (now + by).clamp(-60_000, 60_000), of) {
+        eprintln!("Cannot move the lyrics {e}");
+    }
+}
+/// They are kept in this folder. Those without a time in front of the lines are only to be read. If they were timed
+/// for a recording that begins at another moment, they are moved to where they belong in this one.
 pub fn bring(dir: &Path, song: &Path, seconds: f64) -> Tried<Option<String>> {
+    let Some(words) = fetch(dir, song, seconds)? else { return Ok(None) };
+    if !timed(&words) {
+        return Ok(Some(words));
+    }
+    let by = match moved(dir, song).filter(|m| m.1 == words.len()) {
+        Some(m) => m.0,
+        None => {
+            let file = web::of(song).is_none() && seconds < 1200.0;
+            let late = if file { crate::heed::late(song, &spans(&words)).unwrap_or(0.0) } else { 0.0 };
+            let by = (late * 1000.0) as i64;
+            move_to(dir, song, by, words.len())?;
+            by
+        }
+    };
+    Ok(Some(if by == 0 { words } else { format!("[offset:{}]\n{words}", -by) }))
+}
+fn fetch(dir: &Path, song: &Path, seconds: f64) -> Tried<Option<String>> {
     let tags = web::of(song).is_none().then(|| lofty::read_from_path(song).ok()).flatten();
     let tag = tags.as_ref().and_then(|t| t.primary_tag().or(t.first_tag()));
     let beside = web::of(song).is_none().then(|| fs::read_to_string(song.with_extension("lrc")).ok()).flatten();
@@ -51,7 +115,12 @@ pub fn bring(dir: &Path, song: &Path, seconds: f64) -> Tried<Option<String>> {
     }
     // The file may know better than its name whose song it is.
     let told = tag.and_then(|t| Some((t.artist()?, t.title()?))).filter(|(a, t)| !a.trim().is_empty() && !t.trim().is_empty()).map(|(a, t)| format!("{} - {}", a.trim(), t.trim()));
-    let found = look(&song.file_stem().unwrap_or_default().to_string_lossy(), told.as_deref(), seconds)?.or(kept);
+    // A song that was found at YouTube Music has its own lyrics there.
+    let same = web::of(song).filter(|w| w.0 == "youtube").and_then(|w| own(w.1).ok().flatten());
+    let found = match same {
+        Some(words) => Some(words),
+        None => look(&song.file_stem().unwrap_or_default().to_string_lossy(), told.as_deref(), seconds)?.or(kept),
+    };
     fs::create_dir_all(dir)?;
     let Some(words) = found else {
         fs::write(none, UNKNOWN)?;
@@ -174,51 +243,6 @@ const BESIDES: [&str; 22] = [
     "كلمات",
     "طرب",
 ];
-const MUSIC: &str = "https://music.youtube.com/youtubei/v1/";
-/// Only songs, not videos or albums.
-const SONGS: &str = "EgWKAQIIAWoMEA4QChADEAQQCRAF";
-/// One of its programs gets the lines with their times, the other one without.
-fn asks(phone: bool, more: Value) -> Value {
-    let (name, version) = if phone { ("ANDROID_MUSIC", "7.21.50") } else { ("WEB_REMIX", "1.20250101.01.00") };
-    let mut all = json!({"context": {"client": {"clientName": name, "clientVersion": version, "hl": "en"}}});
-    for (k, v) in more.as_object().into_iter().flatten() {
-        all[k] = v.clone();
-    }
-    all
-}
-/// Everything with this name, wherever it is.
-fn every<'a>(v: &'a Value, name: &str, out: &mut Vec<&'a Value>) {
-    match v {
-        Value::Object(all) => all.iter().for_each(|(k, v)| if k == name { out.push(v) } else { every(v, name, out) }),
-        Value::Array(all) => all.iter().for_each(|v| every(v, name, out)),
-        _ => (),
-    }
-}
-fn all<'a>(v: &'a Value, name: &str) -> Vec<&'a Value> {
-    let mut out = vec![];
-    every(v, name, &mut out);
-    out
-}
-fn runs(v: &Value) -> String {
-    v["runs"].as_array().into_iter().flatten().filter_map(|r| r["text"].as_str()).collect()
-}
-struct Known {
-    id: String,
-    title: String,
-    artist: String,
-    long: f64,
-}
-/// The songs on a page of results.
-fn known(page: &Value) -> Vec<Known> {
-    let one = |song: &&Value| {
-        let mut rows = song["flexColumns"].as_array()?.iter().map(|c| runs(&c["musicResponsiveListItemFlexColumnRenderer"]["text"]));
-        let (title, about) = (rows.next()?, rows.next()?);
-        let parts: Vec<&str> = about.split(" • ").collect();
-        let long = parts.last()?.split(':').try_fold(0.0, |all, p| Some(all * 60.0 + p.trim().parse::<f64>().ok()?))?;
-        Some(Known { id: all(song, "videoId").first()?.as_str()?.to_owned(), title, artist: parts[0].to_owned(), long })
-    };
-    all(page, "musicResponsiveListItemRenderer").iter().filter_map(one).take(8).collect()
-}
 /// What a song is called there says little in a messy name, but hardly another one with some of it is just as long.
 fn tube(stem: &str, told: Option<&str>, seconds: f64) -> Tried<Option<String>> {
     let (title, artist) = clean(stem);
@@ -235,8 +259,7 @@ fn tube(stem: &str, told: Option<&str>, seconds: f64) -> Tried<Option<String>> {
             if q.chars().filter(|c| c.is_alphabetic()).count() < 4 || !asked.insert(q.clone()) {
                 continue;
             }
-            let page = post_json(&format!("{MUSIC}search?prettyPrint=false"), &asks(false, json!({"query": q, "params": SONGS})))?;
-            let mut songs: Vec<_> = known(&page)
+            let mut songs: Vec<_> = music::songs(&q)?
                 .into_iter()
                 .filter_map(|k| {
                     let off = (k.long - seconds).abs();
@@ -256,11 +279,19 @@ fn tube(stem: &str, told: Option<&str>, seconds: f64) -> Tried<Option<String>> {
     }
     Ok(read)
 }
+/// With the times of this very recording. A video may go on longer than the song it shows, so it has to be the song.
+fn own(id: &str) -> Tried<Option<String>> {
+    let page = music::ask("next", false, json!({"videoId": id, "isAudioOnly": true}))?;
+    if !all(&page, "musicVideoType").iter().any(|t| t.as_str() == Some("MUSIC_VIDEO_TYPE_ATV")) {
+        return Ok(None);
+    }
+    Ok(sheet(id)?.filter(|w| timed(w)))
+}
 /// The words of one song there.
 fn sheet(id: &str) -> Tried<Option<String>> {
-    let page = post_json(&format!("{MUSIC}next?prettyPrint=false"), &asks(false, json!({"videoId": id, "isAudioOnly": true})))?;
+    let page = music::ask("next", false, json!({"videoId": id, "isAudioOnly": true}))?;
     let Some(place) = all(&page, "browseId").into_iter().filter_map(Value::as_str).find(|b| b.starts_with("MPLY")) else { return Ok(None) };
-    let browse = |phone: bool| post_json(&format!("{MUSIC}browse?prettyPrint=false"), &asks(phone, json!({"browseId": place})));
+    let browse = |phone: bool| music::ask("browse", phone, json!({"browseId": place}));
     // If the times are not to be had, the words still are.
     if let Some(found) = browse(true).ok().and_then(|p| lines(&p)) {
         return Ok(Some(found));
@@ -488,10 +519,6 @@ mod tests {
         let page = json!({"a": [{"timedLyricsData": [cue("0", "♪"), cue("8520", "One"), cue("61230", "Two"), cue("70000", "Three"), cue("80000", "Four")]}]});
         assert_eq!(lines(&page).unwrap(), "[00:00.00]\n[00:08.52]One\n[01:01.23]Two\n[01:10.00]Three\n[01:20.00]Four\n");
         assert_eq!(lines(&json!({})), None);
-        let col = |t: &str| json!({"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": t}]}}});
-        let page = json!([{"musicResponsiveListItemRenderer": {"flexColumns": [col("Demons"), col("Imagine Dragons • Night Visions • 2:58")], "x": {"videoId": "abc"}}}]);
-        let k = &known(&page)[0];
-        assert_eq!((&k.id[..], &k.title[..], &k.artist[..], k.long), ("abc", "Demons", "Imagine Dragons", 178.0));
     }
     #[test]
     fn words_without_times_are_better_than_none() {

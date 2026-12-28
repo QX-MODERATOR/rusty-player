@@ -228,11 +228,21 @@ fn clip(name: &str) -> Tried<Option<String>> {
     if q.is_empty() {
         return Ok(None);
     }
-    let page = String::from_utf8_lossy(&get(&format!("https://www.youtube.com/results?hl=en&search_query={}", escape(&q)))?).into_owned();
+    Ok(results(&q)?.into_iter().map(|(id, title)| (alike(name, &title), id)).filter(|c| c.0 >= 0.6).max_by(|a, b| a.0.total_cmp(&b.0)).map(|c| c.1))
+}
+fn results(q: &str) -> Tried<Vec<(String, String)>> {
+    let page = String::from_utf8_lossy(&get(&format!("https://www.youtube.com/results?hl=en&search_query={}", escape(q)))?).into_owned();
     if !page.contains("ytInitialData") {
         return Err("another page than expected".into());
     }
-    Ok(clips(&page).into_iter().map(|(id, title)| (alike(name, &title), id)).filter(|c| c.0 >= 0.6).max_by(|a, b| a.0.total_cmp(&b.0)).map(|c| c.1))
+    Ok(clips(&page))
+}
+/// The videos YouTube has for these words, the best one first.
+pub fn videos(q: &str) -> Tried<Vec<(String, String)>> {
+    results(q).map(|mut all| {
+        all.reverse();
+        all
+    })
 }
 /// Number and title of every video on a page of results. Of equal ones the first shall win, so they are turned around.
 fn clips(page: &str) -> Vec<(String, String)> {

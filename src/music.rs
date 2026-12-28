@@ -1,0 +1,100 @@
+//! YouTube Music, asked as its own programs do: songs by their name, and what is written about them. No key and no
+//! account is needed. It is not made for others, so everything here may fail one day.
+use crate::online::{self, get, post_json, Tried};
+use serde_json::{json, Value};
+
+const MUSIC: &str = "https://music.youtube.com/youtubei/v1/";
+/// Only songs, not videos or albums.
+const SONGS: &str = "EgWKAQIIAWoMEA4QChADEAQQCRAF";
+/// One of its programs gets the lines with their times, the other one without.
+pub fn ask(what: &str, phone: bool, more: Value) -> Tried<Value> {
+    let (name, version) = if phone { ("ANDROID_MUSIC", "7.21.50") } else { ("WEB_REMIX", "1.20250101.01.00") };
+    let mut all = json!({"context": {"client": {"clientName": name, "clientVersion": version, "hl": "en"}}});
+    for (k, v) in more.as_object().into_iter().flatten() {
+        all[k] = v.clone();
+    }
+    post_json(&format!("{MUSIC}{what}?prettyPrint=false"), &all)
+}
+/// Everything with this name, wherever it is.
+fn every<'a>(v: &'a Value, name: &str, out: &mut Vec<&'a Value>) {
+    match v {
+        Value::Object(all) => all.iter().for_each(|(k, v)| if k == name { out.push(v) } else { every(v, name, out) }),
+        Value::Array(all) => all.iter().for_each(|v| every(v, name, out)),
+        _ => (),
+    }
+}
+pub fn all<'a>(v: &'a Value, name: &str) -> Vec<&'a Value> {
+    let mut out = vec![];
+    every(v, name, &mut out);
+    out
+}
+pub fn runs(v: &Value) -> String {
+    v["runs"].as_array().into_iter().flatten().filter_map(|r| r["text"].as_str()).collect()
+}
+/// A song there: its number, and how many seconds it has. Videos do not say that.
+#[derive(Debug, Clone)]
+pub struct Known {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub long: f64,
+    pub art: Option<String>,
+}
+/// The songs on a page of results.
+fn known(page: &Value) -> Vec<Known> {
+    let one = |song: &&Value| {
+        let mut rows = song["flexColumns"].as_array()?.iter().map(|c| runs(&c["musicResponsiveListItemFlexColumnRenderer"]["text"]));
+        let (title, about) = (rows.next()?, rows.next()?);
+        let parts: Vec<&str> = about.split(" • ").collect();
+        let art = all(song, "url").iter().filter_map(|u| u.as_str()).find(|u| u.contains("=w")).and_then(|u| Some(format!("{}=w120-h120-l90-rj", u.rsplit_once('=')?.0)));
+        let long = parts.last()?.split(':').try_fold(0.0, |all, p| Some(all * 60.0 + p.trim().parse::<f64>().ok()?))?;
+        Some(Known { id: all(song, "videoId").first()?.as_str()?.to_owned(), title, artist: parts[0].to_owned(), long, art })
+    };
+    all(page, "musicResponsiveListItemRenderer").iter().filter_map(one).take(8).collect()
+}
+pub fn songs(q: &str) -> Tried<Vec<Known>> {
+    Ok(known(&ask("search", false, json!({"query": q, "params": SONGS}))?))
+}
+/// What somebody may mean who writes this. Songs that only exist as a video come after the others.
+pub fn find(q: &str) -> Tried<Vec<Known>> {
+    let mut found = songs(q);
+    let few = found.as_ref().map_or(0, Vec::len);
+    if few < 5 {
+        if let Ok(videos) = online::videos(q) {
+            let all = videos.into_iter().take(8 - few).map(|(id, title)| {
+                let art = Some(format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg"));
+                Known { id, title, artist: String::new(), long: 0.0, art }
+            });
+            found = Ok(found.unwrap_or_default().into_iter().chain(all).collect());
+        }
+    }
+    found
+}
+/// The small picture of one that was found, but only from where they are.
+pub fn art(k: &Known) -> Option<Vec<u8>> {
+    let url = k.art.as_deref()?;
+    let host = url.strip_prefix("https://")?.split('/').next()?;
+    [".googleusercontent.com", ".ytimg.com", ".ggpht.com"].iter().any(|h| host.ends_with(h)).then(|| get(url).ok()).flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn results_are_read() {
+        let col = |t: &str| json!({"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": t}]}}});
+        let page = json!([{"musicResponsiveListItemRenderer": {"flexColumns": [col("Demons"), col("Imagine Dragons • Night Visions • 2:58")], "x": {"videoId": "abc"}}}]);
+        let k = &known(&page)[0];
+        assert_eq!((&k.id[..], &k.title[..], &k.artist[..], k.long), ("abc", "Demons", "Imagine Dragons", 178.0));
+        assert!(art(&Known { art: Some("https://evil.example/a.ggpht.com".into()), ..k.clone() }).is_none());
+    }
+    #[test]
+    #[ignore = "asks YouTube Music"]
+    fn songs_are_found() {
+        for q in ["shape of you", "تملي معاك", "ber zer ker wateva", "شيلة زلزلة"] {
+            let all = find(q).unwrap();
+            println!("{q}: {:#?}", all.iter().map(|k| format!("{} | {} | {} | {}", k.id, k.artist, k.title, k.long)).collect::<Vec<_>>());
+            assert!(!all.is_empty() && art(&all[0]).is_some_and(|b| b.len() > 500));
+        }
+    }
+}

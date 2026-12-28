@@ -813,9 +813,31 @@ impl<'a> Painter<'a> {
         self.verse_from(words, a, size, weight, show, Align::Left)
     }
     /// The same from the right, whichever way it is read.
-    pub fn verse_right(&self, words: &[(&str, Color)], a: Rect, size: f32, weight: u16) -> f32 {
+    pub fn verse_at(&self, words: &[(&str, Color)], a: Rect, size: f32, weight: u16, left: bool) -> f32 {
         let own = words.iter().map(|w| w.0).collect::<Vec<_>>().join(" ");
-        self.verse_from(words, a, size, weight, true, if leftwards(&own) { Align::Left } else { Align::Right })
+        self.verse_from(words, a, size, weight, true, if leftwards(&own) == left { Align::Right } else { Align::Left })
+    }
+    /// Where each word of it is.
+    pub fn verse_boxes(&self, words: &[&str], a: Rect, size: f32, weight: u16, left: bool) -> Vec<Rect> {
+        let text = words.join(" ");
+        let utf: Vec<u16> = text.encode_utf16().collect();
+        let sh = &self.gfx.shared;
+        let align = if leftwards(&text) == left { Align::Right } else { Align::Left };
+        let Ok(l) = sh.format(size, weight, align, true).and_then(|f| unsafe { sh.dwrite.CreateTextLayout(&utf, &f, a.w, 1e4) }) else { return vec![] };
+        let mut at = 0;
+        words
+            .iter()
+            .map(|w| unsafe {
+                if leftwards(&text) {
+                    let _ = l.SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
+                }
+                let long = w.encode_utf16().count() as u32;
+                let (mut one, mut n) = ([DWRITE_HIT_TEST_METRICS::default(); 4], 0);
+                let _ = l.HitTestTextRange(at, long, a.x, a.y, Some(&mut one), &mut n);
+                at += long + 1;
+                rect(one[0].left, one[0].top, one[0].width, one[0].height)
+            })
+            .collect()
     }
     fn verse_from(&self, words: &[(&str, Color)], a: Rect, size: f32, weight: u16, show: bool, align: Align) -> f32 {
         let text = words.iter().map(|w| w.0).collect::<Vec<_>>().join(" ");

@@ -4,57 +4,78 @@
 <title>Rusty Music on the desktop</title>
 <style>
 /* The middle of the record is at 374, 86. */
-:root { --accent: #ffab69; --ink: color-mix(in srgb, #fff 84%, var(--accent)); --ease: cubic-bezier(.22, 1, .36, 1); }
+/* What is written, and what lies around it so that it can be read. Over something bright they change places. */
+@property --say { syntax: "<color>"; inherits: true; initial-value: #fff; }
+@property --cast { syntax: "<color>"; inherits: true; initial-value: #000; }
+:root { --accent: #ffab69; --say: #fff; --cast: #000; --ease: cubic-bezier(.22, 1, .36, 1); }
+.words :is(b, i, span), .verse i, #keys svg { --say: #fff; --cast: #000; }
+.words .light, .verse .light, #keys .light, #record .light { --say: #121216; --cast: #fff; }
 * { box-sizing: border-box; margin: 0; }
 html, body { width: 460px; height: 270px; overflow: hidden; background: transparent; user-select: none; cursor: default; }
-body { position: relative; font: 400 13px/19px "Segoe UI Variable", "Segoe UI", sans-serif; color: var(--ink); opacity: 0; transition: opacity .6s; }
+body { position: relative; font: 400 13px/19px "Segoe UI Variable", "Segoe UI", sans-serif; opacity: 0; transition: opacity .6s; }
 body.on { opacity: 1; }
 body > * , #glow > *, #glow > * > *, #plate > *, #plate > * > *, #record > * { position: absolute; }
 svg { overflow: visible; }
-#glow { left: 224px; top: -64px; width: 300px; height: 300px; opacity: .5; transition: opacity 1.4s; }
+#glow { left: 224px; top: -64px; width: 300px; height: 300px; opacity: .45; transition: opacity 1.6s; }
+#glow.playing { opacity: 1; }
 /* Away from the edge of the screen the light ends softly, not in a line. */
 @property --edge { syntax: "<length>"; inherits: false; initial-value: 0px; }
-#glow.edge { mask-image: linear-gradient(transparent 64px, #000 calc(64px + var(--edge))); transition: opacity 1.4s, --edge .6s; }
+#glow.edge { mask-image: linear-gradient(transparent 64px, #000 calc(64px + var(--edge))); transition: opacity 1.6s, --edge .6s; }
 #glow.edge.away { --edge: 96px; }
 #glow canvas { width: 100%; height: 100%; }
 #glow > div { inset: 0; }
-#glow .beam { opacity: 0; scale: .84; }
+#glow .beam { opacity: 0; }
 #glow.calm.playing { animation: breathe 7s ease-in-out infinite; }
-@keyframes breathe { 50% { opacity: .85; scale: 1.05; } }
+@keyframes breathe { 50% { opacity: .72; scale: 1.03; } }
 #record { left: 296px; top: 8px; width: 156px; height: 156px; }
 #base, #plate, #plate > *, #sheen { inset: 0; width: 156px; height: 156px; }
 #plate canvas { left: 18.64px; top: 18.64px; width: 118.72px; height: 118.72px; }
 #sheen { left: 18.64px; top: 18.64px; width: 118.72px; height: 118.72px; }
 #ring { left: 0; top: 0; width: 156px; height: 156px; fill: none; stroke-linecap: round; }
-#ring .value { stroke: color-mix(in srgb, #fff 25%, var(--accent)); stroke-width: 2.5; opacity: .8; transition: opacity .3s; }
+#ring .value { stroke: color-mix(in srgb, var(--say) 25%, var(--accent)); stroke-width: 2.5; opacity: .8; transition: opacity .3s, --say .7s; }
 #spots circle { fill: #ffcc6b; stroke: #0004; stroke-width: 1.4; }
-#arm { left: 0; top: 0; width: 156px; height: 156px; pointer-events: none; }
+#arm { left: 0; top: 0; width: 156px; height: 156px; pointer-events: none; transition: filter .8s; }
+#arm.light { filter: brightness(.6); }
 #swing { transform-origin: 140px 16px; transition: transform .75s var(--ease); }
 #swing.led { transition: none; }
 #shade { transition: transform .3s var(--ease); transform: translate(-.8px, 1.6px); }
 .led #shade { transform: translate(-3px, 5px); }
-.words { right: 182px; width: 278px; text-align: right; text-shadow: 0 1px 2px #0009, 0 1px 5px #0008, 0 0 12px #0006; }
+.words { right: 182px; width: 278px; text-align: right; }
+.words i { font-style: normal; }
+.words b, .words b > i, .words span { transition: --say .7s, --cast .7s; color: color-mix(in srgb, var(--say) 84%, var(--accent)); text-shadow: 0 1px 2px rgb(from var(--cast) r g b/.6), 0 1px 5px rgb(from var(--cast) r g b/.53), 0 0 12px rgb(from var(--cast) r g b/.4); }
 .words b { display: block; font-size: 18px; font-weight: 600; line-height: 25px; }
 .words b, .words span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 8px; }
 .words span { display: block; opacity: .88; }
 #keys { left: 171px; top: 92px; width: 108px; height: 36px; }
 #keys.low { top: 83px; }
-#keys svg { position: absolute; width: 36px; height: 36px; fill: currentColor; filter: drop-shadow(0 1px 1px #0009) drop-shadow(0 0 4px #0007); transition: scale .25s var(--ease), opacity .2s; opacity: .86; }
+#keys svg { position: absolute; width: 36px; height: 36px; fill: color-mix(in srgb, var(--say) 84%, var(--accent)); filter: drop-shadow(0 1px 1px rgb(from var(--cast) r g b/.6)) drop-shadow(0 0 4px rgb(from var(--cast) r g b/.47)); transition: scale .25s var(--ease), opacity .2s, --say .7s, --cast .7s; opacity: .86; }
 #keys svg:nth-child(2) { left: 36px; }
 #keys svg:nth-child(3) { left: 72px; }
 #keys svg.over { opacity: 1; scale: 1.14; }
 #keys svg.down { scale: .9; }
-.verse { right: 190px; top: 142px; width: 254px; text-align: right; font-size: 17px; font-weight: 600; line-height: 23px; color: #fff; text-shadow: 0 1px 2px #000a, 0 1px 6px #0009; transition: opacity .3s; }
+.verse { right: 190px; top: 142px; width: 254px; text-align: right; font-size: 17px; font-weight: 600; line-height: 23px; transition: transform .45s var(--ease); }
+.verse i { color: var(--say); text-shadow: 0 1px 2px rgb(from var(--cast) r g b/.67), 0 1px 6px rgb(from var(--cast) r g b/.6); }
 #keys.low ~ .verse { top: 133px; }
-.verse i { font-style: normal; opacity: .5; transition: opacity .25s, text-shadow .4s; }
-.verse i.sung { opacity: 1; text-shadow: 0 1px 2px #0009, 0 0 14px color-mix(in srgb, var(--accent) 80%, transparent); }
-.verse small { display: block; font-size: 13px; font-weight: 400; line-height: 19px; margin-top: 3px; opacity: .6; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.fan .verse { opacity: 0; }
+/* Every word has the colour that can be read where it is. */
+.verse i { font-style: normal; opacity: .55; transition: opacity .25s, color .4s, --say .6s, --cast .6s; }
+.verse i.sung { opacity: 1; color: color-mix(in oklab, var(--say) 74%, var(--accent)); text-shadow: 0 1px 2px rgb(from var(--cast) r g b/.6), 0 0 14px color-mix(in srgb, var(--accent) 80%, transparent); }
+.verse small i { opacity: 1; }
+.verse small { display: block; font-size: 13px; font-weight: 400; line-height: 19px; margin-top: 3px; opacity: .65; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* It makes room for the songs that could come next. */
+.fan .verse { transform: translateX(-14px); }
 #fan > * { position: absolute; width: 47px; height: 47px; margin: -23.5px; border-radius: 50%; background: #111 center/62% no-repeat; box-shadow: 0 0 0 1px #fff2, 0 3px 9px #0007; opacity: 0; scale: .5; transition: translate .45s var(--ease), scale .45s var(--ease), opacity .3s; }
 #fan > * > img { position: absolute; inset: 19%; width: 62%; height: 62%; object-fit: cover; border-radius: 50%; }
 #fan { left: 374px; top: 86px; }
 .fan #fan > * { opacity: 1; scale: 1; }
 .fan #fan > .over { scale: 1.12; }
+/* On the left, in Windows that begins on the right: everything but the record itself is on the other side. */
+.left #glow { left: -64px; }
+.left #record { left: 8px; }
+.left #fan { left: 86px; }
+.left .words { left: 182px; right: auto; text-align: left; }
+.left #keys { left: 181px; }
+.left .verse { left: 190px; right: auto; text-align: left; }
+.left .fan .verse { transform: translateX(14px); }
 .still *, .still { transition: none !important; animation: none !important; }
 .unseen * { animation-play-state: paused !important; }
 </style>

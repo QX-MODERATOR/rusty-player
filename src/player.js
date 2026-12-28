@@ -554,7 +554,7 @@ if (smoke) {
       )
         throw Error("Playback check failed");
       verifyMetadata("playing");
-      if ($("now").hidden || !$("caption").textContent) throw Error("Missing track pill");
+      if ($("tuneBox").hidden || !$("tune").offsetWidth) throw Error("Missing search bar");
       $("spectrum").click();
       if (body.dataset.display !== "spectrum") throw Error("Spectrum switch failed");
       $("live").click();

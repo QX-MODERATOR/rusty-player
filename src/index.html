@@ -7,7 +7,7 @@
 
 <header>
  <div class="brand"><img src="/toolbar.png" alt=""><span>Rusty Music</span></div>
-<button id="now" hidden><span id="mini"></span><span id="caption" dir="auto"></span></button>
+<div id="tuneBox" role="search"><span id="tuneGlass"></span><input id="tune" type="text" placeholder="Search songs" aria-label="Find a song and play it" aria-controls="tunes" autocomplete="off" spellcheck="false" maxlength="100" dir="auto"><button id="tuneClear" type="button" title="Clear" tabindex="-1"></button></div>
 <div class="tools">
 <button id="openTop" title="Add files (Ctrl+O)"></button>
 <button id="folder" title="Select folder (Ctrl+Shift+O)"></button>
@@ -61,7 +61,7 @@
    <label class="cell"><i class="tile" data-tile="words" style="--c:#ffb800"></i><span>Find lyrics</span><input id="lyrics" type="checkbox" role="switch" aria-label="Find lyrics online"></label>
    <label class="cell" id="scribeCell" hidden><i class="tile" data-tile="scribe" style="--c:#af52de"></i><span>Write missing lyrics (AI)</span><input id="scribe" type="checkbox" role="switch" aria-label="Write missing lyrics with AI"></label>
    </div>
-   <p>Covers send the names of songs without one to Deezer and YouTube, and for those they do not know a code made of their sound to AcoustID. Lyrics send the artist and title of the songs you play to LRCLIB and YouTube Music, and Arabic ones to Deezer for their other spelling. What AI writes stays on this PC.</p>
+   <p>Covers send the names of songs without one to Deezer and YouTube, and for those they do not know a code made of their sound to AcoustID. What you write in the search at the top goes to YouTube. Lyrics send the artist and title of the songs you play to LRCLIB and YouTube Music, and Arabic ones to Deezer for their other spelling. What AI writes stays on this PC.</p>
   </div>
   <div class="group">
    <h3>For you</h3>
@@ -81,7 +81,7 @@
    <h3>Toolbar</h3>
    <div class="cells">
    <label class="cell"><i class="tile" data-tile="letters" style="--c:#8e8e93"></i><span>Button size</span><select id="size" aria-label="Button size"><option>Compact</option><option>Regular</option><option>Large</option></select></label>
-   <label class="cell"><i class="tile" data-tile="note" style="--c:#fa2d48"></i><span>Now playing</span><input id="showNow" type="checkbox" role="switch" aria-label="Show now playing"></label>
+   <label class="cell"><i class="tile" data-tile="search" style="--c:#fa2d48"></i><span>Search bar</span><input id="showNow" type="checkbox" role="switch" aria-label="Show now playing"></label>
    <button class="cell go" id="openChoices"><i class="tile" data-tile="grid" style="--c:#5856d6"></i><span>Buttons</span></button>
    </div>
   </div>
@@ -117,6 +117,7 @@
  <h2 id="newsTitle"></h2><p id="newsText"></p><ul id="newsList"></ul><i class="wait"></i>
  <div class="two"><button id="newsLater">Later</button><button id="newsYes">Update</button></div>
 </dialog>
+<div id="tunes" popover="manual" role="listbox" aria-label="Songs"></div>
 <div id="menu" popover role="menu" tabindex="-1" aria-label="Song"></div>
 <div id="details" popover class="sheet" aria-label="Details">
  <div class="line"><h2>Details</h2><button popovertarget="details" title="Close">×</button></div>
@@ -171,7 +172,7 @@
   <div class="metadata">
    <div id="record" aria-hidden="true"><div class="vinyl"><span><i id="label"></i></span></div></div>
    <div class="info">
-   <div class="line heading"><span id="status" role="status">Local player</span><span id="format"></span><button id="singOpen" hidden title="Show the lyrics (L)" aria-pressed="false">Lyrics</button><button id="full" hidden title="Full screen video"></button></div>
+   <div class="line heading"><span id="status" role="status">Local player</span><span id="format"></span><span id="late" hidden role="group" aria-label="When the lyrics come"><button type="button" title="Lyrics sooner ([)" aria-label="Lyrics sooner">−</button><b></b><button type="button" title="Lyrics later (])" aria-label="Lyrics later">+</button></span><button id="singOpen" hidden title="Show the lyrics (L)" aria-pressed="false">Lyrics</button><button id="full" hidden title="Full screen video"></button></div>
    <h1 dir="auto" id="track">Open your music</h1>
    <div id="artist" dir="auto">Drop audio or video here</div>
   </div></div>

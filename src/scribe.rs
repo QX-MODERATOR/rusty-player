@@ -27,7 +27,7 @@ const ENGINE: &str = "whisper-cli.exe";
 /// The last bytes of the edition that brings it; before them is how long the list is, and before that the list.
 const END: &[u8; 8] = b"RUSTYAI1";
 /// What Whisper hears each second.
-const RATE: u32 = 16_000;
+pub const RATE: u32 = 16_000;
 /// Said by Whisper when nobody sings: it has learned from subtitles.
 const NOBODY: &[&str] = &["نانسي قنقر", "اشتركوا في القناة", "amara.org", "subtitles by", "thanks for watching", "thank you for watching", "sous-titr", "untertitel"];
 
@@ -235,14 +235,12 @@ fn time(s: &str) -> Option<f64> {
     s.trim().split(':').try_fold(0., |n, p| Some(n * 60. + p.parse::<f64>().ok()?))
 }
 
-/// The sound as Whisper wants it: one channel, 16000 times a second.
-fn listen(song: &Path, to: &Path) -> Tried<()> {
+/// Every moment of a song, one after the other: how many there are each second, and what each channel has.
+pub fn heard(song: &Path, mut each: impl FnMut(u32, &[f32])) -> Tried<()> {
     let source = MediaSourceStream::new(Box::new(File::open(song)?), Default::default());
     let mut file = symphonia::default::get_probe().format(&Hint::new(), source, &FormatOptions::default(), &MetadataOptions::default())?.format;
     let track = file.tracks().iter().find(|t| t.codec_params.sample_rate.is_some()).ok_or("no sound")?.clone();
     let mut decoder = crate::opus::CODECS.make(&track.codec_params, &DecoderOptions::default())?;
-    let mut thin: Option<Thin> = None;
-    let mut out: Vec<i16> = vec![];
     while let Ok(packet) = file.next_packet() {
         if packet.track_id() != track.id {
             continue;
@@ -251,11 +249,15 @@ fn listen(song: &Path, to: &Path) -> Tried<()> {
         let spec = *sound.spec();
         let mut samples = SampleBuffer::<f32>::new(sound.capacity() as u64, spec);
         samples.copy_interleaved_ref(sound);
-        let thin = thin.get_or_insert_with(|| Thin::new(spec.rate));
-        for all in samples.samples().chunks(spec.channels.count().max(1)) {
-            thin.add(all.iter().sum::<f32>() / all.len() as f32, &mut out);
-        }
+        samples.samples().chunks_exact(spec.channels.count().max(1)).for_each(|all| each(spec.rate, all));
     }
+    Ok(())
+}
+/// The sound as Whisper wants it: one channel, 16000 times a second.
+fn listen(song: &Path, to: &Path) -> Tried<()> {
+    let mut thin: Option<Thin> = None;
+    let mut out: Vec<i16> = vec![];
+    heard(song, |rate, all| thin.get_or_insert_with(|| Thin::new(rate)).add(all.iter().sum::<f32>() / all.len() as f32, &mut out))?;
     if out.len() < RATE as usize {
         return Err("no sound".into());
     }
@@ -274,17 +276,17 @@ fn listen(song: &Path, to: &Path) -> Tried<()> {
     Ok(f.flush()?)
 }
 /// Fewer samples each second. Each is the middle of those it stands for, so high sounds do not turn into others.
-struct Thin {
+pub struct Thin {
     step: f64,
     left: f64,
     sum: f64,
 }
 impl Thin {
-    fn new(rate: u32) -> Thin {
+    pub fn new(rate: u32) -> Thin {
         let step = rate as f64 / RATE as f64;
         Thin { step, left: step, sum: 0. }
     }
-    fn add(&mut self, s: f32, out: &mut Vec<i16>) {
+    pub fn add(&mut self, s: f32, out: &mut Vec<i16>) {
         let mut has = 1.;
         while has >= self.left {
             self.sum += s as f64 * self.left;

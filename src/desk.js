@@ -6,7 +6,10 @@ const tell = (what, value) => line.postMessage({ to: "player", what, value });
 const RADIUS = 56,
   RING = 63,
   LABEL = RADIUS * 0.62,
-  MID = { x: 374, y: 86 },
+  // On the left side of the screen, everything beside the record is on its other side.
+  LEFT = document.documentElement.classList.contains("left"),
+  MID = { x: LEFT ? 86 : 374, y: 86 },
+  KEYS = LEFT ? 181 : 171,
   TURNS = 14,
   OUTER = RADIUS - 2.6,
   PITCH = (OUTER - LABEL - 2.4) / TURNS,
@@ -200,25 +203,65 @@ function paintStill() {
   $("sheen").getContext("2d").drawImage(s, 0, 0);
 }
 
-// —— The light behind it, in the colours the cover has in the same direction.
-const SIZE = 72;
+// —— The light behind it: a ring of lamps under the edge of the record that shine on the wall, each in the colour
+// the cover has in its direction. How bright the wall is follows from how far away they are, as for real lamps, and
+// where it is very bright the colour turns white, as it does for the eye and for a camera.
+const SIZE = 100,
+  LAMPS = 48,
+  HALF = 150;
 let beams = [];
 function lightOf(c, accent) {
   const top = Math.max(...c),
     grey = (c[0] + c[1] + c[2]) / 3,
-    up = Math.max(0.78, top) / Math.max(0.05, top),
+    up = Math.max(0.85, top) / Math.max(0.05, top),
     own = smooth(top, 0.02, 0.16);
-  return c.map((v, i) => accent[i] + (clamp((grey + (v - grey) * 1.45) * up) - accent[i]) * own);
+  return c.map((v, i) => accent[i] + (clamp((grey + (v - grey) * 1.6) * up) - accent[i]) * own);
 }
-function beam(band, dx, dy) {
-  const d = Math.hypot(dx, dy),
-    far = (1 - smooth(d, (RADIUS / 150) * 0.85, 1)) ** 1.6;
-  if (!band) return far * 0.66;
-  // From the bottom to the top, the same on both sides.
-  const angle = (Math.atan2(Math.abs(dx), dy) * 180) / Math.PI,
-    middle = (band - 0.5) * 45,
-    near = (at) => Math.exp(-(((angle - at) / 21) ** 2) / 2);
-  return far * Math.min(1, near(middle) + near(-middle) + near(360 - middle));
+// How much of a lamp belongs to a part of the spectrum: the deep notes are below, the high ones above, and those
+// that are felt more than heard are everywhere.
+function share(band, a) {
+  if (!band) return 1;
+  const angle = (Math.atan2(Math.abs(Math.cos(a)), Math.sin(a)) * 180) / Math.PI,
+    near = (at) => Math.exp(-(((angle - at) / 23) ** 2) / 2),
+    middle = (band - 0.5) * 45;
+  return Math.min(1, near(middle) + near(-middle) + near(360 - middle));
+}
+// How far the lamps are from the wall, and how strong they are: always, for the beat, and for the other parts.
+const LIT = [[24, 0.3], [40, 0.5], [13, 0.75]];
+function wall(band, lamps) {
+  const [high, strong] = LIT[band === null ? 0 : band === 0 ? 1 : 2],
+    h2 = high * high,
+    on = lamps.map((c, i) => [i * (TAU / LAMPS), c]).map(([a, c]) => ({ x: Math.cos(a) * RADIUS * 0.93, y: Math.sin(a) * RADIUS * 0.93, c: c.map((v) => v * v * share(band, a)) })),
+    // As bright as all of them make the wall right beside the record.
+    full = on.reduce((n, l) => n + 1 / ((RADIUS * 1.12 - l.x) ** 2 + l.y ** 2 + h2) ** 2, 0),
+    c = canvas(SIZE),
+    g = c.getContext("2d"),
+    px = g.createImageData(SIZE, SIZE);
+  for (let i = 0; i < SIZE * SIZE; i++) {
+    const x = (((i % SIZE) + 0.5) / SIZE) * 2 * HALF - HALF,
+      y = ((Math.floor(i / SIZE) + 0.5) / SIZE) * 2 * HALF - HALF,
+      d = Math.hypot(x, y);
+    let r = 0,
+      gr = 0,
+      b = 0;
+    for (const l of on) {
+      const near = 1 / ((x - l.x) ** 2 + (y - l.y) ** 2 + h2) ** 2;
+      r += l.c[0] * near;
+      gr += l.c[1] * near;
+      b += l.c[2] * near;
+    }
+    // Little comes through the record, and nothing reaches the edge of the window.
+    const k = (strong / full) * (0.42 + 0.58 * smooth(d, RADIUS * 0.93, RADIUS * 1.01)) * (1 - smooth(d, HALF * 0.42, HALF * 0.98)),
+      white = (r + gr + b) * 0.07,
+      seen = [r, gr, b].map((v) => (1 - Math.exp(-(v + white) * k * 1.8)) ** 0.72),
+      a = Math.max(...seen);
+    if (a <= 0) continue;
+    for (let n = 0; n < 3; n++) px.data[i * 4 + n] = (seen[n] / a) * 255;
+    // A little noise, or there would be steps in what is nearly dark.
+    px.data[i * 4 + 3] = a * a * 0.35 * 255 + a * 0.65 * 255 + (drift(i * 7.3) - 0.5) * 0.6;
+  }
+  g.putImageData(px, 0, 0);
+  return c;
 }
 function shine(cover) {
   const small = canvas(5),
@@ -233,39 +276,24 @@ function shine(cover) {
   }
   const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").match(/[\da-f]{2}/gi)?.slice(0, 3).map((h) => parseInt(h, 16) / 255) || [1, 0.67, 0.41];
   if (from) s.drawImage(from, 0, 0, 5, 5);
-  const cells = from ? s.getImageData(0, 0, 5, 5).data : null,
-    colours = [],
-    at = (v) => ((v + 0.5) / SIZE) * 2 - 1;
-  for (let y = 0; y < SIZE; y++)
-    for (let x = 0; x < SIZE; x++) {
-      if (!cells) {
-        colours.push(accent);
-        continue;
-      }
-      const sum = [0, 0, 0];
-      let all = 1e-6;
-      for (let i = 0; i < 25; i++) {
-        const w = Math.exp(-((((i % 5) + 0.5) / 2.5 - 1 - at(x) * 1.2) ** 2 + ((Math.floor(i / 5) + 0.5) / 2.5 - 1 - at(y) * 1.2) ** 2) / 0.3);
-        for (let k = 0; k < 3; k++) sum[k] += (cells[i * 4 + k] / 255) * w;
-        all += w;
-      }
-      colours.push(lightOf(sum.map((v) => v / all), accent));
+  const cells = from ? s.getImageData(0, 0, 5, 5).data : null;
+  const lamps = Array.from({ length: LAMPS }, (_, n) => {
+    if (!cells) return accent;
+    const x = Math.cos((n * TAU) / LAMPS) * 0.7,
+      y = Math.sin((n * TAU) / LAMPS) * 0.7,
+      sum = [0, 0, 0];
+    let all = 1e-6;
+    for (let i = 0; i < 25; i++) {
+      const w = Math.exp(-((((i % 5) + 0.5) / 2.5 - 1 - x) ** 2 + ((Math.floor(i / 5) + 0.5) / 2.5 - 1 - y) ** 2) / 0.2);
+      for (let k = 0; k < 3; k++) sum[k] += (cells[i * 4 + k] / 255) * w;
+      all += w;
     }
-  const picture = (of) => {
-    const c = canvas(SIZE),
-      g = c.getContext("2d"),
-      px = g.createImageData(SIZE, SIZE);
-    colours.forEach((col, i) => {
-      for (let k = 0; k < 3; k++) px.data[i * 4 + k] = col[k] * 255;
-      px.data[i * 4 + 3] = clamp(of(at(i % SIZE), at(Math.floor(i / SIZE)))) * 255;
-    });
-    g.putImageData(px, 0, 0);
-    return c;
-  };
+    return lightOf(sum.map((v) => v / all), accent);
+  });
   const box = document.createElement("div");
-  box.append(picture((x, y) => (1 - smooth(Math.hypot(x, y), (RADIUS / 150) * 0.7, 1)) ** 1.5 * 0.62));
+  box.append(wall(null, lamps));
   beams = [0, 1, 2, 3, 4].map((i) => {
-    const b = picture((x, y) => beam(i, x, y));
+    const b = wall(i, lamps);
     b.className = "beam";
     box.append(b);
     return b;
@@ -276,9 +304,12 @@ function shine(cover) {
   box.animate({ opacity: [0, 1] }, 1400);
   for (const o of old) o.animate({ opacity: 0 }, { duration: 1400, fill: "forwards" }).onfinish = () => o.remove();
 }
-// How loud each part of the spectrum is: beats stand out, also when the song is quiet.
+// How loud each part of the spectrum is: beats stand out, also when the song is quiet. A lamp is bright at once and
+// takes a moment to go dark.
 let top_ = 0.35,
-  calmAt = 0;
+  calmAt = 0,
+  dancedAt = 0;
+const heat = [0, 0, 0, 0, 0];
 function dance(levels) {
   if (still || !seen) return;
   $("glow").classList.remove("calm");
@@ -288,11 +319,15 @@ function dance(levels) {
     $("glow").classList.add("calm");
     beams.forEach((b) => (b.style.opacity = b.style.scale = ""));
   }, 700);
+  const now = performance.now(),
+    time = Math.min(100, now - dancedAt);
+  dancedAt = now;
   top_ = Math.max(...levels, top_ * 0.997, 0.35);
   beams.forEach((b, i) => {
-    const v = clamp(levels[i] / top_) ** 1.9;
-    b.style.opacity = v.toFixed(3);
-    b.style.scale = (0.84 + 0.16 * v).toFixed(3);
+    const v = clamp(levels[i] / top_) ** 2.2;
+    heat[i] += (v - heat[i]) * (1 - Math.exp(-time / (v > heat[i] ? 22 : i ? 190 : 260)));
+    b.style.opacity = heat[i].toFixed(3);
+    if (!i) b.style.scale = (0.9 + 0.1 * heat[i]).toFixed(3);
   });
 }
 
@@ -349,7 +384,7 @@ function putDisc(disc, how) {
   if (still || !seen || !old || how === "same") return [...$("plate").children].forEach((c) => c !== tray && c.remove());
   const easing = "cubic-bezier(.4,0,.2,1)";
   if (how === "change") {
-    old.animate({ translate: ["0", "152px 0"], opacity: [1, 0] }, { duration: 400, delay: 140, easing, fill: "both" }).onfinish = () => old.remove();
+    old.animate({ translate: ["0", (LEFT ? "-152px" : "152px") + " 0"], opacity: [1, 0] }, { duration: 400, delay: 140, easing, fill: "both" }).onfinish = () => old.remove();
     tray.animate({ translate: ["0 -26px", "0"], scale: [1.12, 1], opacity: [0, 1] }, { duration: 460, delay: 420, easing: "cubic-bezier(.22,1,.36,1)", fill: "backwards" });
   } else {
     // From the crate: up or down.
@@ -398,13 +433,18 @@ function write(title, artist) {
   w.className = "words";
   w.dataset.is = title + "\n" + artist;
   w.innerHTML = '<b dir="auto"></b><span dir="auto"></span>';
-  w.firstChild.textContent = title;
+  for (const [k, part] of title.split(/\s+/).entries()) {
+    const one = document.createElement("i");
+    one.textContent = part;
+    w.firstChild.append(k ? " " : "", one);
+  }
   w.lastChild.textContent = artist;
   w.lastChild.hidden = !artist;
   w.style.top = (artist ? 43 : 52) + "px";
   const old = words;
   words = w;
   document.body.append(w);
+  toneWords(true);
   const time = saying ? 120 : 300;
   if (still || !seen) return old?.remove();
   w.animate({ opacity: [0, 1] }, time);
@@ -469,7 +509,6 @@ function sing() {
     const box = document.createElement("div");
     box.className = "verse";
     box.dir = "auto";
-    box.style.textAlign = "right";
     l.parts.forEach((p, k) => {
       const w = document.createElement("i");
       w.textContent = p.word;
@@ -477,17 +516,22 @@ function sing() {
     });
     const after = document.createElement("small");
     after.dir = "auto";
-    after.textContent = lyrics[i + 1]?.words || "";
+    for (const [k, part] of (lyrics[i + 1]?.words || "").split(/\s+/).entries()) {
+      const w = document.createElement("i");
+      w.textContent = part;
+      after.append(k ? " " : "", w);
+    }
     box.append(after);
     document.body.append(box);
+    verse = { line: l, box, parts: box.querySelectorAll(":scope > i") };
+    toneVerse(true);
     if (!still && seen) box.animate({ opacity: [0, 1], translate: ["0 14px", "0"] }, { duration: 340, easing: "cubic-bezier(.22,1,.36,1)" });
-    verse = { line: l, box, parts: box.querySelectorAll("i") };
   }
   l.parts.forEach((p, k) => verse.parts[k].classList.toggle("sung", p.from <= now));
 }
 
 // —— The songs that could come next, around the lower left of the record.
-const PLACES = [78, 108, 138].map((a) => [Math.cos(rad(a)) * 113, Math.sin(rad(a)) * 113]);
+const PLACES = [78, 108, 138].map((a) => [Math.cos(rad(a)) * (LEFT ? -113 : 113), Math.sin(rad(a)) * 113]);
 function fanOut() {
   $("fan").replaceChildren(
     ...next.map((s, i) => {
@@ -515,7 +559,7 @@ function reach() {
   if (song) {
     if (document.body.classList.contains("fan")) for (const [x, y] of PLACES.slice(0, next.length)) boxes.push([MID.x + x - 25.5, MID.y + y - 25.5, 51, 51, 25.5]);
     // The arm at rest, the ring, and the buttons.
-    boxes.push([MID.x + 42, 8, 36, 102, 6], [MID.x - 70, MID.y - 70, 140, 140, 70], [171, $("keys").offsetTop, 108, 36, 18]);
+    boxes.push([MID.x + 42, 8, 36, 102, 6], [MID.x - 70, MID.y - 70, 140, 140, 70], [KEYS, $("keys").offsetTop, 108, 36, 18]);
   }
   const text = JSON.stringify(boxes);
   if (text !== reached) window.ipc.postMessage("reach:" + (reached = text));
@@ -586,7 +630,7 @@ function at(x, y) {
   if (!past && holds(armAngle(), dx, dy)) return "needle";
   if (Math.hypot(dx, dy) <= RADIUS) return "record";
   const top = $("keys").offsetTop;
-  if (y >= top && y < top + 36 && x >= 171 && x < 279) return "key" + Math.floor((x - 171) / 36);
+  if (y >= top && y < top + 36 && x >= KEYS && x < KEYS + 108) return "key" + Math.floor((x - KEYS) / 36);
   return null;
 }
 function point(over) {
@@ -767,6 +811,71 @@ window.setAway = (value) => {
   // So that the change can be seen.
   $("glow").offsetWidth;
   light.toggle("away", value);
+};
+
+// How bright it is behind the page: a digit for every five units. Whatever is written there takes the colour that
+// can be read. It sees itself and its own shade as well, so it changes only if most of what is there says so.
+const EACH = 5,
+  ROW = 460 / EACH;
+let shades = "";
+function isLight(r, now, sure) {
+  const all = [],
+    of = (v, max) => Math.max(0, Math.min(max, Math.floor(v / EACH)));
+  for (let y = of(r.top - 6, 53), b = of(r.bottom + 6, 53); y <= b; y++)
+    for (let x = of(r.left - 8, ROW - 1), e = of(r.right + 8, ROW - 1); x <= e; x++) all.push(parseInt(shades[y * ROW + x], 16) / 15);
+  all.sort((a, b) => a - b);
+  const at = (part) => all[Math.floor((all.length - 1) * part)];
+  if (sure) return now ? at(0.62) >= 0.45 : at(0.38) > 0.55;
+  return now ? !(at(0.3) < 0.45 && at(0.5) < 0.6) : at(0.7) > 0.55 && at(0.5) > 0.4;
+}
+// What has turned back and forth has to be sure, if two things behind it are at odds.
+const turnsOf = new WeakMap();
+function tone(node, box, fresh) {
+  if (!shades) return;
+  const now = node.classList.contains("light"),
+    t = turnsOf.get(node) || { n: 0, at: -1e9 };
+  if (performance.now() - t.at > 20000) t.n = 0;
+  const light = isLight(box, now, t.n > 2);
+  if (light === now) return;
+  turnsOf.set(node, { n: t.n + 1, at: performance.now() });
+  node.classList.toggle("light", light);
+}
+// Letters fill only a part of their line.
+function inkOf(node) {
+  const r = document.createRange();
+  r.selectNodeContents(node);
+  return r.getBoundingClientRect();
+}
+function toneVerse(fresh) {
+  if (!verse) return;
+  for (const w of verse.parts) tone(w, w.getBoundingClientRect(), fresh);
+  for (const w of verse.box.lastChild.children) if (w.textContent) tone(w, inkOf(w), fresh);
+}
+function toneWords(fresh) {
+  if (!words) return;
+  const room = words.getBoundingClientRect(),
+    title = words.firstChild;
+  // The points where the title is cut.
+  if (title.scrollWidth > title.clientWidth) tone(title, { left: room.right - 26, right: room.right - 10, top: room.top, bottom: room.top + 25 }, fresh);
+  for (const w of [...words.firstChild.children, words.lastChild]) {
+    const b = inkOf(w);
+    // What does not fit is not seen.
+    if (w.textContent && b.left < room.right && b.right > room.left) tone(w, b, fresh);
+  }
+}
+function toneAll() {
+  toneWords();
+  toneVerse();
+  const top = $("keys").offsetTop;
+  [...$("keys").children].forEach((k, i) => tone(k, { left: KEYS + i * 36 + 6, right: KEYS + i * 36 + 30, top: top + 6, bottom: top + 30 }));
+  // Beside the record, where only the arm is.
+  const box = { left: MID.x + 74, right: MID.x + 86, top: 4, bottom: 150 };
+  tone($("arm"), box);
+  tone(document.querySelector("#ring .value"), box);
+}
+window.setShades = (value) => {
+  shades = value;
+  toneAll();
 };
 
 // —— What the player says.

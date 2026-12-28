@@ -20,6 +20,7 @@ const webDo = {
   rate: () => tube("setPlaybackRate", media.playbackRate),
 };
 function hearTube(m) {
+  if (m.event === "onError" && !web.other && tracks.find((t) => t.id === web.song)?.ext === "youtube") return otherVideo();
   if (m.event === "onError") return webFailed([101, 150, 153].includes(m.info) ? "YouTube does not allow this one in other apps" : "This video is not available");
   const i = m.info;
   if (!i || typeof i !== "object") return;
@@ -134,7 +135,7 @@ function load(item, on) {
   $("stage").hidden = false;
   body.dataset.web = "";
   webArt(item);
-  if (item.ext === "youtube") return showVideo(item.web);
+  if (item.ext === "youtube") return showVideo(videos()[item.web] || item.web);
   const known = videos()[item.web];
   if (known) showVideo(known);
   else ask("whole", item);
@@ -147,6 +148,7 @@ function webArt(item) {
 const videos = () => JSON.parse(prefs.videos || "{}");
 function wholeSong(id, video) {
   const item = tracks.find((t) => t.id === id);
+  if (video && video === item?.web) return web?.song === id && !web.frame && webFailed("YouTube does not allow this one in other apps");
   if (item && video) prefs.videos = JSON.stringify({ ...videos(), [item.web]: video });
   if (web?.song !== id || web.frame) return;
   if (video) showVideo(video);
@@ -166,6 +168,13 @@ function showVideo(id) {
     if (!web.ready) tellWeb({ event: "listening" });
     else if (!web.paused) fire("timeupdate");
   }, 250);
+}
+// Some may only be watched at YouTube. Mostly there is another one with the same song.
+function otherVideo() {
+  clearInterval(web.timer);
+  web.frame.remove();
+  Object.assign(web, { frame: null, ready: false, begun: false, other: true });
+  ask("whole", tracks.find((t) => t.id === web.song));
 }
 function closeWeb() {
   if (!web) return;

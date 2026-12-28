@@ -15,8 +15,9 @@ use windows::{
 const RADIUS: f32 = 56.0;
 const RING: f32 = 63.0;
 const LABEL: f32 = RADIUS * 0.62;
-/// The middle of the record in its window.
+/// The middle of the record in its window, and on the other side of the screen.
 const MID: (f32, f32) = (374.0, 86.0);
+const WIDE: f32 = 460.0;
 const TURNS: f32 = 14.0;
 const OUTER: f32 = RADIUS - 2.6;
 const PITCH: f32 = (OUTER - LABEL - 2.4) / TURNS;
@@ -27,7 +28,9 @@ const DISC: f32 = RADIUS * REACH * 2.0;
 const BOX: f32 = 156.0;
 const LIGHT: f32 = 300.0;
 /// So many pixels make up the light, which has nothing sharp in it.
-const CELLS: usize = 72;
+const CELLS: usize = 100;
+/// The lamps behind the record.
+const LAMPS: usize = 48;
 /// Degrees in a second.
 const ROUND: f64 = 110.0;
 const PIVOT: (f32, f32) = (62.0, -62.0);
@@ -35,6 +38,12 @@ const LENGTH: f32 = 78.0;
 const REST: f32 = 84.0;
 const KEY: f32 = 36.0;
 const KEYS_AT: f32 = 171.0;
+/// The room for the line that is sung.
+const VERSE: Rect = Rect { x: 0.0, y: 0.0, w: 254.0, h: 126.0 };
+/// The room for the title.
+const TALK: f32 = 278.0;
+/// How long something takes to become dark or bright.
+const TURNS_IN: f32 = 0.6;
 const FAN: [f32; 3] = [78.0, 108.0, 138.0];
 /// The bands of the window that make up each of the five parts of the light.
 const PARTS: [usize; 6] = [0, 14, 25, 38, 50, 60];
@@ -144,10 +153,10 @@ fn spot_at(part: f32) -> (f32, f32) {
     let (q, (sin, cos)) = (OUTER - s * PITCH, (s.fract() * TAU).sin_cos());
     (-sin * q, -cos * q)
 }
-/// The colours of the light: those the cover has in the same direction, but never dull.
+/// The colours of the lamps: those the cover has in the same direction, but never dull.
 fn colours(cover: Option<&Bitmap>, accent: Color) -> Vec<[f32; 3]> {
     let own = [accent.r, accent.g, accent.b];
-    let Some(b) = cover else { return vec![own; CELLS * CELLS] };
+    let Some(b) = cover else { return vec![own; LAMPS] };
     // The mean of each of 5 by 5 fields, red first.
     let mut fields = [[0f32; 4]; 25];
     for (i, p) in b.bgra.as_chunks::<4>().0.iter().enumerate() {
@@ -155,35 +164,74 @@ fn colours(cover: Option<&Bitmap>, accent: Color) -> Vec<[f32; 3]> {
         let f = &mut fields[y * 5 + x];
         (f[0], f[1], f[2], f[3]) = (f[0] + p[2] as f32, f[1] + p[1] as f32, f[2] + p[0] as f32, f[3] + 255.0);
     }
-    let at = |v: usize| ((v as f32 + 0.5) / CELLS as f32 * 2.0 - 1.0) * 1.2;
     let field = |i: usize| (i as f32 + 0.5) / 2.5 - 1.0;
     let one = |n: usize| {
-        let (x, y) = (at(n % CELLS), at(n / CELLS));
+        let (y, x) = (n as f32 * TAU / LAMPS as f32).sin_cos();
         let (mut sum, mut all) = ([0f32; 3], 1e-6);
         for (i, f) in fields.iter().enumerate() {
-            let w = (-((field(i % 5) - x).powi(2) + (field(i / 5) - y).powi(2)) / 0.3).exp();
+            let w = (-((field(i % 5) - x * 0.7).powi(2) + (field(i / 5) - y * 0.7).powi(2)) / 0.2).exp();
             (0..3).for_each(|k| sum[k] += f[k] / f[3].max(1.0) * w);
             all += w;
         }
         let c = sum.map(|v| v / all);
         let (top, grey) = (c[0].max(c[1]).max(c[2]), (c[0] + c[1] + c[2]) / 3.0);
-        let (up, much) = (top.max(0.78) / top.max(0.05), smooth(top, 0.02, 0.16));
-        std::array::from_fn(|k| own[k] + (((grey + (c[k] - grey) * 1.45) * up).clamp(0.0, 1.0) - own[k]) * much)
+        let (up, much) = (top.max(0.85) / top.max(0.05), smooth(top, 0.02, 0.16));
+        std::array::from_fn(|k| own[k] + (((grey + (c[k] - grey) * 1.6) * up).clamp(0.0, 1.0) - own[k]) * much)
     };
-    (0..CELLS * CELLS).map(one).collect()
+    (0..LAMPS).map(one).collect()
 }
-/// How strong a part of the light is there. The deep notes are below the record, the high ones above it, the same
-/// on both sides. Without a part: what is always there.
-fn beam(band: Option<usize>, x: f32, y: f32) -> f32 {
-    let (d, edge) = (x.hypot(y), RADIUS / 150.0);
-    let Some(band) = band else { return (1.0 - smooth(d, edge * 0.7, 1.0)).powf(1.5) * 0.62 };
-    let far = (1.0 - smooth(d, edge * 0.85, 1.0)).powf(1.6);
+/// How much of a lamp belongs to a part of the spectrum: the deep notes are below, the high ones above, and those
+/// that are felt more than heard are everywhere.
+fn share(band: usize, x: f32, y: f32) -> f32 {
     if band == 0 {
-        return far * 0.66;
+        return 1.0;
     }
     let (angle, middle) = (x.abs().atan2(y).to_degrees(), (band as f32 - 0.5) * 45.0);
-    let near = |at: f32| (-((angle - at) / 21.0).powi(2) / 2.0).exp();
-    far * (near(middle) + near(-middle) + near(360.0 - middle)).min(1.0)
+    let near = |at: f32| (-((angle - at) / 23.0).powi(2) / 2.0).exp();
+    (near(middle) + near(-middle) + near(360.0 - middle)).min(1.0)
+}
+/// What a ring of lamps under the edge of the record makes of the wall. How bright it is follows from how far away
+/// they are, as for real lamps, and where it is very bright the colour turns white, as it does for the eye. Without
+/// a part of the spectrum: what is always there.
+fn wall(band: Option<usize>, lamps: &[[f32; 3]]) -> Vec<[f32; 4]> {
+    let (high, strong): (f32, f32) = match band {
+        None => (24.0, 0.3),
+        Some(0) => (40.0, 0.5),
+        _ => (13.0, 0.75),
+    };
+    let on: Vec<(f32, f32, [f32; 3])> = lamps
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let (y, x) = (i as f32 * TAU / LAMPS as f32).sin_cos();
+            let much = share(band.unwrap_or(0), x, y);
+            (x * RADIUS * 0.93, y * RADIUS * 0.93, c.map(|v| v * v * much))
+        })
+        .collect();
+    let near = |x: f32, y: f32| 1.0 / (x * x + y * y + high * high).powi(2);
+    // As bright as all of them make the wall right beside the record.
+    let full: f32 = on.iter().map(|l| near(RADIUS * 1.12 - l.0, l.1)).sum();
+    let half = LIGHT / 2.0;
+    let at = |v: usize| (v as f32 + 0.5) / CELLS as f32 * LIGHT - half;
+    let one = |i: usize| {
+        let (x, y) = (at(i % CELLS), at(i / CELLS));
+        let (d, mut sum) = (x.hypot(y), [0f32; 3]);
+        for l in &on {
+            let n = near(x - l.0, y - l.1);
+            (0..3).for_each(|k| sum[k] += l.2[k] * n);
+        }
+        // Little comes through the record, and nothing reaches the edge of the window.
+        let k = strong / full * (0.42 + 0.58 * smooth(d, RADIUS * 0.93, RADIUS * 1.01)) * (1.0 - smooth(d, half * 0.42, half * 0.98));
+        let white = sum.iter().sum::<f32>() * 0.07;
+        let seen = sum.map(|v| (1.0 - (-(v + white) * k * 1.8).exp()).powf(0.72));
+        let a = seen[0].max(seen[1]).max(seen[2]);
+        let much = a * a * 0.35 + a * 0.65;
+        // A little noise, or there would be steps in what is nearly dark.
+        let noise = if much > 0.002 { (drift(i as f64 * 7.3) - 0.5) * 0.6 / 255.0 } else { 0.0 };
+        let [r, g, b] = seen.map(|v| v / a.max(1e-6));
+        [r, g, b, (much + noise).clamp(0.0, 1.0)]
+    };
+    (0..CELLS * CELLS).map(one).collect()
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -286,12 +334,55 @@ struct Lit {
     all: ContainerVisual,
     beams: Vec<Layer>,
 }
+/// The line that is sung. What is pale and what is dark have layers of their own, for each has its own shade.
 struct Sung {
     line: usize,
     all: ContainerVisual,
-    words: Layer,
-    bright: Layer,
+    words: [Layer; 2],
+    bright: [Layer; 2],
     parts: Vec<u8>,
+    /// Where each word is, and last the line that comes next.
+    boxes: Vec<Rect>,
+    tones: Vec<Tone>,
+}
+/// Whether something is dark, because what is behind it is bright, and how far it has come to that.
+#[derive(Clone, Copy, Default, Debug)]
+struct Tone {
+    light: bool,
+    now: f32,
+    turns: i32,
+    since: Option<Instant>,
+}
+impl Tone {
+    fn look(&mut self, shades: &desk::Shades, r: Rect, fresh: bool) {
+        // What has turned back and forth has to be sure, if two things behind it are at odds.
+        if self.since.is_none_or(|s| s.elapsed().as_secs() > 20) {
+            self.turns = 0;
+        }
+        let light = shades.light([r.x, r.y, r.w, r.h], self.light, self.turns > 2);
+        if light == self.light {
+            return;
+        }
+        if fresh {
+            self.now = light as u8 as f32;
+        }
+        *self = Tone { light, now: self.now, turns: self.turns + 1, since: Some(Instant::now()) };
+    }
+    fn moves(&self) -> bool {
+        self.now != self.light as u8 as f32
+    }
+    /// Says whether it looks different now.
+    fn go(&mut self, by: f32) -> bool {
+        let was = self.now;
+        self.now = if self.light { (was + by).min(1.0) } else { (was - by).max(0.0) };
+        was != self.now
+    }
+    fn say(&self) -> Color {
+        Color::WHITE.mix(rgb(0x121216), self.now)
+    }
+    fn cast(&self) -> Color {
+        Color::BLACK.mix(Color::WHITE, self.now)
+    }
 }
 /// From where, or none for where it is; to where; for how long, and after how long.
 type Soft = CompositionEasingFunction;
@@ -299,6 +390,13 @@ type Soft = CompositionEasingFunction;
 pub(super) struct Disc {
     gfx: Rc<Gfx>,
     scale: f32,
+    /// In the left corner of the screen, and the middle of the record there.
+    left: bool,
+    mid: f32,
+    shades: desk::Shades,
+    /// Those of the title, of the keys, and of the arm with the ring.
+    tones: [Tone; 5],
+    toned: Instant,
     away: bool,
     calm: bool,
     seen: bool,
@@ -320,7 +418,7 @@ pub(super) struct Disc {
     light: Option<Lit>,
     tray: Option<Tray>,
     fan: Vec<Layer>,
-    words: Option<(String, String, Layer)>,
+    words: Option<(String, String, Layer, Rect)>,
     sung: Option<Sung>,
     leaving: Vec<(ContainerVisual, Visual, Instant)>,
 
@@ -344,6 +442,8 @@ pub(super) struct Disc {
     swings: Instant,
     ringed: f32,
     loudest: f32,
+    heat: [f32; 5],
+    danced: Instant,
     saying: Option<(String, Option<Instant>)>,
     past: Option<(Vec<Song>, usize, Instant)>,
     hand: Option<Hand>,
@@ -364,6 +464,10 @@ impl Page for Disc {
             self.shine(600);
         }
     }
+    fn behind(&mut self, shades: &desk::Shades) {
+        self.shades = shades.clone();
+        self.tone_all(false);
+    }
     fn scaled(&mut self, scale: f64) {
         self.scale = scale as f32;
         self.lay();
@@ -379,8 +483,14 @@ impl Disc {
         target.SetRoot(&root)?;
         let loved = fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let now = Instant::now();
+        let left = desk::left();
         let d = Disc {
             scale: 1.0,
+            left,
+            mid: if left { WIDE - MID.0 } else { MID.0 },
+            shades: Default::default(),
+            tones: Default::default(),
+            toned: now,
             away: false,
             calm: false,
             seen: true,
@@ -421,6 +531,8 @@ impl Disc {
             swings: now,
             ringed: -1.0,
             loudest: 0.35,
+            heat: [0.0; 5],
+            danced: now,
             saying: None,
             past: None,
             hand: None,
@@ -457,9 +569,75 @@ impl Disc {
         all.InsertAtTop(&d.talk)?;
         all.InsertAtTop(&d.lines)?;
         d.root.SetOpacity(0.0)?;
-        d.glow.SetOpacity(0.5)?;
+        d.glow.SetOpacity(0.45)?;
         d.arm.SetBorderMode(CompositionBorderMode::Soft)?;
         Ok(d)
+    }
+
+    fn keys_at(&self) -> f32 {
+        if self.left {
+            WIDE - KEYS_AT - KEY * 3.0
+        } else {
+            KEYS_AT
+        }
+    }
+    /// Beside the record: the words are on its other side.
+    fn beside(&self, s: &str, st: TextStyle) -> TextStyle {
+        if crate::draw::leftwards(s) == self.left {
+            st.right()
+        } else {
+            st
+        }
+    }
+
+    // What is written is pale over dark things and dark over bright ones.
+    fn tone_all(&mut self, fresh: bool) {
+        let shades = std::mem::take(&mut self.shades);
+        if let Some(w) = &self.words {
+            self.tones[0].look(&shades, w.3, fresh);
+        }
+        let (x, top) = (self.keys_at(), self.keys_top());
+        for (i, t) in self.tones[1..4].iter_mut().enumerate() {
+            t.look(&shades, rect(x + i as f32 * KEY + 6.0, top + 6.0, 24.0, 24.0), fresh);
+        }
+        self.tones[4].look(&shades, rect(self.mid + 74.0, 4.0, 12.0, 146.0), fresh);
+        let at = (self.verse_x(), self.verse_top());
+        if let Some(s) = &mut self.sung {
+            for (t, b) in s.tones.iter_mut().zip(&s.boxes) {
+                t.look(&shades, b.offset(at.0, at.1), fresh);
+            }
+        }
+        self.shades = shades;
+        if !self.turning() {
+            self.toned = Instant::now();
+        }
+    }
+    fn turning(&self) -> bool {
+        self.tones.iter().chain(self.sung.iter().flat_map(|s| &s.tones)).any(Tone::moves)
+    }
+    /// One step further, for everything that changes its colour.
+    fn turn_tones(&mut self) {
+        if !self.turning() {
+            return;
+        }
+        let by = if self.still() { 1.0 } else { (std::mem::replace(&mut self.toned, Instant::now()).elapsed().as_secs_f32() / TURNS_IN).min(0.1) };
+        let went = self.tones.each_mut().map(|t| t.go(by));
+        if went[0] {
+            self.draw_words();
+        }
+        if went[1..4].contains(&true) {
+            self.draw_keys();
+        }
+        if went[4] {
+            self.draw_stick();
+            self.ringed = -1.0;
+            self.draw_ring();
+        }
+        if let Some(s) = &mut self.sung {
+            if s.tones.iter_mut().fold(false, |all, t| t.go(by) | all) {
+                self.draw_sung(true);
+            }
+        }
     }
 
     // Movement.
@@ -600,11 +778,11 @@ impl Disc {
     /// Everything in its place, for this many pixels.
     fn lay(&mut self) {
         let s = self.scale;
-        let corner = self.px(MID.0 - BOX / 2.0, MID.1 - BOX / 2.0);
+        let corner = self.px(self.mid - BOX / 2.0, MID.1 - BOX / 2.0);
         let middle = self.px(BOX / 2.0, BOX / 2.0);
-        let inner = self.px(MID.0 - DISC / 2.0, MID.1 - DISC / 2.0);
+        let inner = self.px(self.mid - DISC / 2.0, MID.1 - DISC / 2.0);
         let put = || -> Win<()> {
-            self.glow.SetOffset(self.px(MID.0 - LIGHT / 2.0, MID.1 - LIGHT / 2.0))?;
+            self.glow.SetOffset(self.px(self.mid - LIGHT / 2.0, MID.1 - LIGHT / 2.0))?;
             for l in [&self.base, &self.ring, &self.marks] {
                 l.visual.SetOffset(corner)?;
             }
@@ -614,10 +792,9 @@ impl Disc {
             self.arm.SetCenterPoint(self.px(140.0, 16.0))?;
             self.arm.SetRotationAngleInDegrees(self.angle - 90.0)?;
             self.shade.visual.SetOffset(self.px(-0.8, 1.6))?;
-            self.fan_box.SetOffset(self.px(MID.0, MID.1))?;
+            self.fan_box.SetOffset(self.px(self.mid, MID.1))?;
             for k in &self.keys {
                 k.visual.SetCenterPoint(self.px(KEY / 2.0, KEY / 2.0))?;
-                k.shadow(5.0 * s, Color::BLACK.alpha(0.6), s)?;
             }
             Ok(())
         };
@@ -640,20 +817,7 @@ impl Disc {
             b(135.9, 76.2, 8.2, 16.6, 2.6);
             g.circle(140.0, 16.0, 9.6, Color::BLACK.alpha(0.16));
         });
-        let _ = self.stick.paint(BOX, BOX, s, |g| {
-            let b = |x, y, w, h, q, col: u32, a: f32| g.fill(rect(x, y, w, h), q, rgb(col).alpha(a));
-            b(136.75, 2.0, 6.5, 8.0, 2.0, 0x858689, 0.88);
-            b(138.7, 8.0, 2.6, 70.0, 1.3, 0xcccdd2, 0.88);
-            b(136.7, 77.0, 6.6, 15.0, 1.8, 0xa8a9ad, 0.88);
-            b(136.7, 77.0, 6.6, 3.0, 1.4, 0xdbdce2, 0.88);
-            b(143.0, 85.0, 4.4, 1.6, 0.8, 0xcccdd2, 0.88);
-            b(139.3, 10.0, 0.7, 66.0, 0.3, 0xffffff, 0.48);
-            b(139.2, 91.0, 1.6, 4.0, 0.8, 0xf2f3fa, 0.88);
-            g.circle(140.0, 16.0, 8.4, rgb(0x212126).alpha(0.72));
-            ring_at(g, 140.0, 16.0, 7.6, 0.8, Color::WHITE.alpha(0.22));
-            g.circle(140.0, 16.0, 4.6, rgb(0xbdbec3));
-            g.circle(140.0, 16.0, 1.5, Color::BLACK.alpha(0.5));
-        });
+        self.draw_stick();
         self.ringed = -1.0;
         if self.song.is_some() {
             self.repaint();
@@ -666,6 +830,23 @@ impl Disc {
             self.hush();
             self.set_fan();
         }
+    }
+    fn draw_stick(&self) {
+        let dark = 0.4 * self.tones[4].now;
+        let _ = self.stick.paint(BOX, BOX, self.scale, |g| {
+            let b = |x, y, w, h, q, col: u32, a: f32| g.fill(rect(x, y, w, h), q, rgb(col).mix(Color::BLACK, dark).alpha(a));
+            b(136.75, 2.0, 6.5, 8.0, 2.0, 0x858689, 0.88);
+            b(138.7, 8.0, 2.6, 70.0, 1.3, 0xcccdd2, 0.88);
+            b(136.7, 77.0, 6.6, 15.0, 1.8, 0xa8a9ad, 0.88);
+            b(136.7, 77.0, 6.6, 3.0, 1.4, 0xdbdce2, 0.88);
+            b(143.0, 85.0, 4.4, 1.6, 0.8, 0xcccdd2, 0.88);
+            b(139.3, 10.0, 0.7, 66.0, 0.3, 0xffffff, 0.48);
+            b(139.2, 91.0, 1.6, 4.0, 0.8, 0xf2f3fa, 0.88);
+            g.circle(140.0, 16.0, 8.4, rgb(0x212126).alpha(0.72));
+            ring_at(g, 140.0, 16.0, 7.6, 0.8, Color::WHITE.alpha(0.22));
+            g.circle(140.0, 16.0, 4.6, rgb(0xbdbec3));
+            g.circle(140.0, 16.0, 1.5, Color::BLACK.alpha(0.5));
+        });
     }
     /// The song that lies on the plate.
     fn shown(&self) -> Option<&Song> {
@@ -728,7 +909,7 @@ impl Disc {
         let turn = || self.curve((0.4, 0.0), (0.2, 1.0));
         match by {
             None => {
-                self.glide(&v, h!("Offset"), None, self.px(152.0, 0.0), (400, 140), turn());
+                self.glide(&v, h!("Offset"), None, self.px(if self.left { -152.0 } else { 152.0 }, 0.0), (400, 140), turn());
                 self.fade(&v, None, 0.0, 400, 140);
                 self.glide(&new, h!("Offset"), Some(self.px(0.0, -26.0)), zero, (460, 420), self.soft());
                 self.glide(&new, h!("Scale"), Some(one(1.12)), one(1.0), (460, 420), self.soft());
@@ -767,7 +948,7 @@ impl Disc {
             return;
         }
         self.ringed = part;
-        let col = Color::WHITE.mix(self.accent, 0.75).alpha(0.8);
+        let col = self.tones[4].say().mix(self.accent, 0.75).alpha(0.8);
         let _ = self.ring.paint(BOX, BOX, self.scale, |g| {
             if part > 0.0 {
                 g.arc(BOX / 2.0, BOX / 2.0, RING, part, 2.5, col);
@@ -785,12 +966,13 @@ impl Disc {
         let pause = self.playing && self.past.is_none();
         for (i, k) in self.keys.iter().enumerate() {
             let shape = if i == 1 && pause { 3 } else { i };
-            let _ = k.paint(KEY, KEY, self.scale, |g| g.shape(SHAPES[shape], self.ink()));
-            let _ = k.visual.SetOffset(self.px(KEYS_AT + i as f32 * KEY, self.keys_top()));
+            let _ = k.paint(KEY, KEY, self.scale, |g| g.shape(SHAPES[shape], self.ink(self.tones[i + 1])));
+            let _ = k.shadow(5.0 * self.scale, self.tones[i + 1].cast().alpha(0.6), self.scale);
+            let _ = k.visual.SetOffset(self.px(self.keys_at() + i as f32 * KEY, self.keys_top()));
         }
     }
-    fn ink(&self) -> Color {
-        Color::WHITE.mix(self.accent, 0.16)
+    fn ink(&self, tone: Tone) -> Color {
+        tone.say().mix(self.accent, 0.16)
     }
     /// A key gets larger under the pointer, and smaller when it is pressed.
     fn feel_keys(&self) {
@@ -821,11 +1003,10 @@ impl Disc {
             let all = self.gfx.compositor.CreateContainerVisual()?;
             let mut beams = vec![];
             for band in [None, Some(0), Some(1), Some(2), Some(3), Some(4)] {
-                let at = |v: usize| (v as f32 + 0.5) / CELLS as f32 * 2.0 - 1.0;
                 let mut px = Vec::with_capacity(CELLS * CELLS * 4);
-                for (i, c) in self.colours.iter().enumerate() {
+                for (i, c) in wall(band, &self.colours).iter().enumerate() {
                     let soft = if self.away { (((i / CELLS) as f32 / CELLS as f32 * LIGHT - 64.0) / 96.0).clamp(0.0, 1.0) } else { 1.0 };
-                    let a = beam(band, at(i % CELLS), at(i / CELLS)).clamp(0.0, 1.0) * soft * 255.0;
+                    let a = c[3] * soft * 255.0;
                     px.extend([(c[2] * a) as u8, (c[1] * a) as u8, (c[0] * a) as u8, a as u8]);
                 }
                 let (l, b) = (self.gfx.layer()?, Bitmap::new(CELLS as u32, CELLS as u32, px));
@@ -864,11 +1045,19 @@ impl Disc {
         }
         let of: [f32; 5] = std::array::from_fn(|i| bands[PARTS[i]..PARTS[i + 1]].iter().sum::<f32>() / (PARTS[i + 1] - PARTS[i]) as f32);
         self.loudest = of.iter().fold((self.loudest * 0.997).max(0.35), |m, v| m.max(*v));
-        let k = LIGHT * self.scale / CELLS as f32;
-        for (l, v) in self.light.iter().flat_map(|l| &l.beams[1..]).zip(of) {
-            let v = (v / self.loudest).clamp(0.0, 1.0).powf(1.9);
-            let by = k * (0.84 + 0.16 * v);
-            let _ = l.visual.SetOpacity(v).and_then(|()| l.visual.SetScale(Vector3 { X: by, Y: by, Z: 1.0 }));
+        // A lamp is bright at once and takes a moment to go dark.
+        let time = std::mem::replace(&mut self.danced, Instant::now()).elapsed().as_secs_f32().min(0.1);
+        for (i, v) in of.into_iter().enumerate() {
+            let v = (v / self.loudest).clamp(0.0, 1.0).powf(2.2);
+            let pace = if v > self.heat[i] { 0.022 } else { 0.19 + if i == 0 { 0.07 } else { 0.0 } };
+            self.heat[i] += (v - self.heat[i]) * (1.0 - (-time / pace).exp());
+        }
+        let k = LIGHT * self.scale / CELLS as f32 * (0.9 + 0.1 * self.heat[0]);
+        for (i, l) in self.light.iter().flat_map(|l| &l.beams[1..]).enumerate() {
+            let _ = l.visual.SetOpacity(self.heat[i]);
+            if i == 0 {
+                let _ = l.visual.SetScale(Vector3 { X: k, Y: k, Z: 1.0 });
+            }
         }
     }
     fn dim(&self) {
@@ -883,24 +1072,32 @@ impl Disc {
             return;
         }
         let Ok(l) = self.gfx.layer() else { return };
-        let (ink, wide) = (self.ink(), 278.0);
-        let _ = l.paint(wide, 46.0, self.scale, |g| {
-            let of = |s: &str, st: TextStyle| if crate::draw::leftwards(s) { st } else { st.right() };
-            g.text(&title, rect(8.0, 0.0, wide - 16.0, 25.0), of(&title, style(18.0, 600, ink)));
-            g.text(&artist, rect(8.0, 25.0, wide - 16.0, 19.0), of(&artist, style(13.0, 400, ink.alpha(0.88))));
-        });
-        let _ = l.shadow(6.0 * self.scale, Color::BLACK.alpha(0.75), self.scale);
-        let _ = l.visual.SetOffset(self.px(0.0, if artist.is_empty() { 52.0 } else { 43.0 }));
+        let top = if artist.is_empty() { 52.0 } else { 43.0 };
+        let mut long = 0.0;
+        let _ = l.paint(TALK, 46.0, self.scale, |g| long = g.measure(&title, 18.0, 600).max(g.measure(&artist, 13.0, 400)).min(TALK - 16.0));
+        let _ = l.visual.SetOffset(self.px(if self.left { WIDE - TALK } else { 0.0 }, top));
+        let room = rect(if self.left { WIDE - TALK + 8.0 } else { TALK - 8.0 - long }, top, long, if artist.is_empty() { 25.0 } else { 44.0 });
         let _ = self.talk.Children().and_then(|c| c.InsertAtTop(&l.visual));
         let ms = if self.saying.is_some() { 120 } else { 300 };
         if let Ok(v) = l.visual.cast::<Visual>() {
             self.fade(&v, Some(0.0), 1.0, ms, 0);
         }
-        if let Some(v) = self.words.replace((title, artist, l)).and_then(|w| w.2.visual.cast::<Visual>().ok()) {
+        if let Some(v) = self.words.replace((title, artist, l, room)).and_then(|w| w.2.visual.cast::<Visual>().ok()) {
             self.fade(&v, None, 0.0, ms, 0);
             let talk = self.talk.clone();
             self.leave(&talk, v, ms);
         }
+        self.tones[0].look(&self.shades, room, true);
+        self.draw_words();
+    }
+    fn draw_words(&self) {
+        let Some((title, artist, l, _)) = &self.words else { return };
+        let ink = self.ink(self.tones[0]);
+        let _ = l.paint(TALK, 46.0, self.scale, |g| {
+            g.text(title, rect(8.0, 0.0, TALK - 16.0, 25.0), self.beside(title, style(18.0, 600, ink)));
+            g.text(artist, rect(8.0, 25.0, TALK - 16.0, 19.0), self.beside(artist, style(13.0, 400, ink.alpha(0.88))));
+        });
+        let _ = l.shadow(6.0 * self.scale, self.tones[0].cast().alpha(0.75), self.scale);
     }
     fn write_words(&mut self) {
         let idea = match self.hover {
@@ -926,9 +1123,16 @@ impl Disc {
     fn hush(&mut self) {
         let Some(v) = self.sung.take().and_then(|s| s.all.cast::<Visual>().ok()) else { return };
         self.fade(&v, None, 0.0, 280, 0);
-        self.glide(&v, h!("Offset"), None, self.px(16.0, self.verse_top() - 14.0), (280, 0), self.soft());
+        self.glide(&v, h!("Offset"), None, self.px(self.verse_x(), self.verse_top() - 14.0), (280, 0), self.soft());
         let lines = self.lines.clone();
         self.leave(&lines, v, 280);
+    }
+    fn verse_x(&self) -> f32 {
+        if self.left {
+            WIDE - 16.0 - VERSE.w
+        } else {
+            16.0
+        }
     }
     fn verse_top(&self) -> f32 {
         self.keys_top() + 50.0
@@ -943,11 +1147,15 @@ impl Disc {
         let fresh = self.sung.as_ref().is_none_or(|s| s.line != i);
         if fresh {
             self.hush();
+            let (n, c) = (all[i].words.len() + 1, &self.gfx.compositor);
             let make = || -> Win<Sung> {
-                let s = Sung { line: i, all: self.gfx.compositor.CreateContainerVisual()?, words: self.gfx.layer()?, bright: self.gfx.layer()?, parts: vec![] };
-                s.words.shadow(6.0 * self.scale, Color::BLACK.alpha(0.8), self.scale)?;
-                s.bright.shadow(14.0 * self.scale, self.accent.alpha(0.8), 0.0)?;
-                for l in [&s.words, &s.bright] {
+                let two = || -> Win<[Layer; 2]> { Ok([self.gfx.layer()?, self.gfx.layer()?]) };
+                let s = Sung { line: i, all: c.CreateContainerVisual()?, words: two()?, bright: two()?, parts: vec![], boxes: vec![], tones: vec![Tone::default(); n] };
+                for (k, cast) in [Color::BLACK, Color::WHITE].into_iter().enumerate() {
+                    s.words[k].shadow(6.0 * self.scale, cast.alpha(0.8), self.scale)?;
+                    s.bright[k].shadow(14.0 * self.scale, self.accent.alpha(0.8), 0.0)?;
+                }
+                for l in s.words.iter().chain(&s.bright) {
                     s.all.Children()?.InsertAtTop(&l.visual)?;
                 }
                 self.lines.Children()?.InsertAtTop(&s.all)?;
@@ -955,32 +1163,71 @@ impl Disc {
             };
             self.sung = make().ok();
         }
-        let (scale, room) = (self.scale, rect(0.0, 0.0, 254.0, 126.0));
-        let Some(s) = self.sung.as_mut().filter(|s| s.parts != parts) else { return };
-        let words = |of: &dyn Fn(u8) -> f32| -> Vec<(&str, Color)> { all[i].words.iter().zip(&parts).map(|(w, p)| (w.0.as_str(), Color::WHITE.alpha(of(*p)))).collect() };
-        if fresh {
-            let next: String = all.get(i + 1).map(|v| v.words.iter().map(|w| w.0.as_str()).collect::<Vec<_>>().join(" ")).unwrap_or_default();
-            let _ = s.words.paint(room.w, room.h, scale, |g| {
-                let y = g.verse_right(&words(&|_| 0.5), room, 17.0, 600) + 3.0;
-                let st = style(13.0, 400, Color::WHITE.alpha(0.6));
-                g.text(&next, rect(0.0, y, room.w, 19.0), if crate::draw::leftwards(&next) { st } else { st.right() });
-            });
+        if self.sung.as_ref().is_none_or(|s| s.parts == parts) {
+            return;
         }
-        let _ = s.bright.paint(room.w, room.h, scale, |g| {
-            g.verse_right(&words(&|p| p as f32 / 8.0), room, 17.0, 600);
-        });
-        s.parts = parts;
+        if let Some(s) = &mut self.sung {
+            s.parts = parts;
+        }
+        if fresh {
+            self.place_sung();
+        }
+        self.draw_sung(fresh);
         if let (true, Some(v)) = (fresh, self.sung.as_ref().and_then(|s| s.all.cast::<Visual>().ok())) {
-            let y = self.verse_top();
+            let (x, y) = (self.verse_x(), self.verse_top());
             self.fade(&v, Some(0.0), 1.0, 340, 0);
-            self.glide(&v, h!("Offset"), Some(self.px(16.0, y + 14.0)), self.px(16.0, y), (340, 0), self.soft());
+            self.glide(&v, h!("Offset"), Some(self.px(x, y + 14.0)), self.px(x, y), (340, 0), self.soft());
+        }
+    }
+    /// The words of the line, and those of the next one.
+    fn lines_of(&self, i: usize) -> (Vec<String>, String) {
+        let of = |i: usize| self.lyrics.as_ref().and_then(|l| l.get(i)).map(|v| v.words.iter().map(|w| w.0.clone()).collect::<Vec<_>>()).unwrap_or_default();
+        (of(i), of(i + 1).join(" "))
+    }
+    /// Where its words are, and which colour each begins with.
+    fn place_sung(&mut self) {
+        let Some(mut s) = self.sung.take() else { return };
+        let (words, next) = self.lines_of(s.line);
+        let _ = s.words[0].paint(VERSE.w, VERSE.h, self.scale, |g| {
+            let all: Vec<&str> = words.iter().map(String::as_str).collect();
+            s.boxes = g.verse_boxes(&all, VERSE, 17.0, 600, self.left);
+            let y = s.boxes.last().map_or(0.0, |b| b.bottom()) + 3.0;
+            let long = g.measure(&next, 13.0, 400).min(VERSE.w);
+            s.boxes.push(rect(if self.left { 0.0 } else { VERSE.w - long }, y, long, if next.is_empty() { 0.0 } else { 19.0 }));
+        });
+        let (x, y) = (self.verse_x(), self.verse_top());
+        for (t, b) in s.tones.iter_mut().zip(&s.boxes) {
+            t.look(&self.shades, b.offset(x, y), true);
+        }
+        self.sung = Some(s);
+    }
+    /// `both`: also what does not change while it is sung.
+    fn draw_sung(&self, both: bool) {
+        let Some(s) = &self.sung else { return };
+        let (words, next) = self.lines_of(s.line);
+        // Each word is on both layers, as strong as it is dark or pale.
+        for k in 0..2 {
+            let much = |t: &Tone| if k == 1 { t.now } else { 1.0 - t.now };
+            let col = Color::WHITE.mix(rgb(0x121216), k as f32);
+            let row = |of: &dyn Fn(usize) -> Color| -> Vec<(&str, Color)> { words.iter().enumerate().map(|(i, w)| (w.as_str(), of(i))).collect() };
+            if both {
+                let _ = s.words[k].paint(VERSE.w, VERSE.h, self.scale, |g| {
+                    let y = g.verse_at(&row(&|i| col.alpha(0.55 * much(&s.tones[i]))), VERSE, 17.0, 600, self.left) + 3.0;
+                    let st = style(13.0, 400, col.alpha(0.65 * s.tones.last().map_or(0.0, much)));
+                    g.text(&next, rect(0.0, y, VERSE.w, 19.0), self.beside(&next, st));
+                });
+            }
+            let sung = col.mix(self.accent, 0.26);
+            let _ = s.bright[k].paint(VERSE.w, VERSE.h, self.scale, |g| {
+                g.verse_at(&row(&|i| sung.alpha(s.parts.get(i).map_or(0.0, |p| *p as f32 / 8.0) * much(&s.tones[i]))), VERSE, 17.0, 600, self.left);
+            });
         }
     }
 
     // The songs that could come next, around the lower left of the record.
-    fn place(i: usize) -> (f32, f32) {
+    fn place(&self, i: usize) -> (f32, f32) {
         let (s, c) = FAN[i].to_radians().sin_cos();
-        (c * 113.0, s * 113.0)
+        (if self.left { -c } else { c } * 113.0, s * 113.0)
     }
     pub fn offer(&mut self, ideas: Vec<(Song, String)>) {
         self.ideas = ideas;
@@ -1016,7 +1263,7 @@ impl Disc {
         let open = self.near.is_some() && self.past.is_none() && !moved && !self.fan.is_empty();
         let turned = std::mem::replace(&mut self.open, open) != open;
         for (i, v) in self.fan.iter().enumerate().filter_map(|(i, l)| Some((i, l.visual.cast::<Visual>().ok()?))) {
-            let (x, y) = if open { Self::place(i) } else { (0.0, 0.0) };
+            let (x, y) = if open { self.place(i) } else { (0.0, 0.0) };
             let k = if !open {
                 0.5
             } else if self.hover == Some(Thing::Idea(i)) {
@@ -1030,7 +1277,9 @@ impl Disc {
             self.fade(&v, None, open as u8 as f32, 300, wait);
         }
         if let (true, Ok(v)) = (turned, self.lines.cast::<Visual>()) {
-            self.fade(&v, None, 1.0 - open as u8 as f32, 300, 0);
+            // The words make room for them.
+            let by = if self.left { 14.0 } else { -14.0 };
+            self.glide(&v, h!("Offset"), None, self.px(if open { by } else { 0.0 }, 0.0), (450, 0), self.soft());
         }
         self.reach();
     }
@@ -1039,10 +1288,10 @@ impl Disc {
         let mut all = vec![];
         if self.song.is_some() {
             if self.open {
-                all.extend((0..self.fan.len()).map(Self::place).map(|(x, y)| [MID.0 + x - 25.5, MID.1 + y - 25.5, 51.0, 51.0, 25.5]));
+                all.extend((0..self.fan.len()).map(|i| self.place(i)).map(|(x, y)| [self.mid + x - 25.5, MID.1 + y - 25.5, 51.0, 51.0, 25.5]));
             }
             // The arm at rest, the ring, and the buttons.
-            all.extend([[MID.0 + 42.0, 8.0, 36.0, 102.0, 6.0], [MID.0 - 70.0, MID.1 - 70.0, 140.0, 140.0, 70.0], [KEYS_AT, self.keys_top(), KEY * 3.0, KEY, KEY / 2.0]]);
+            all.extend([[self.mid + 42.0, 8.0, 36.0, 102.0, 6.0], [self.mid - 70.0, MID.1 - 70.0, 140.0, 140.0, 70.0], [self.keys_at(), self.keys_top(), KEY * 3.0, KEY, KEY / 2.0]]);
         }
         let all: Vec<[f64; 5]> = all.into_iter().map(|b| b.map(|v| v as f64)).collect();
         if all != self.reached {
@@ -1137,6 +1386,9 @@ impl Disc {
             if !self.playing || self.calm {
                 self.dim();
             }
+            if let Ok(v) = self.glow.cast::<Visual>() {
+                self.fade(&v, None, if self.playing { 1.0 } else { 0.45 }, 1600, 0);
+            }
         }
         if !matches!(self.hand, Some(Hand { grip: Grip::Turns { .. } | Grip::Leads { .. }, .. })) {
             if self.past.is_none() {
@@ -1188,10 +1440,12 @@ impl Disc {
     /// When it has something to do by itself.
     pub fn due(&self) -> Option<Instant> {
         let times = [self.saying.as_ref().and_then(|s| s.1), self.past.as_ref().map(|p| p.2), self.click.map(|c| c.1), self.near.flatten()];
-        times.into_iter().flatten().chain(self.leaving.iter().map(|l| l.2)).min()
+        let times = times.into_iter().chain([self.turning().then(Instant::now)]);
+        times.flatten().chain(self.leaving.iter().map(|l| l.2)).min()
     }
     pub fn run(&mut self) {
         let now = Instant::now();
+        self.turn_tones();
         let gone = |t: Option<Instant>| t.is_some_and(|t| t <= now);
         self.leaving.retain(|(from, v, until)| {
             let stays = *until > now;
@@ -1219,9 +1473,9 @@ impl Disc {
     // The hand.
     /// What is under a point of the window.
     fn thing(&self, x: f32, y: f32) -> Option<Thing> {
-        let (dx, dy) = (x - MID.0, y - MID.1);
+        let (dx, dy) = (x - self.mid, y - MID.1);
         if self.open {
-            if let Some(i) = (0..self.fan.len()).find(|i| (dx - Self::place(*i).0).hypot(dy - Self::place(*i).1) <= 25.5) {
+            if let Some(i) = (0..self.fan.len()).find(|i| (dx - self.place(*i).0).hypot(dy - self.place(*i).1) <= 25.5) {
                 return Some(Thing::Idea(i));
             }
         }
@@ -1238,8 +1492,8 @@ impl Disc {
         if dx.hypot(dy) <= RADIUS {
             return Some(Thing::Record);
         }
-        let key = rect(KEYS_AT, self.keys_top(), KEY * 3.0, KEY).contains(x, y);
-        key.then(|| Thing::Key((((x - KEYS_AT) / KEY) as usize).min(2)))
+        let key = rect(self.keys_at(), self.keys_top(), KEY * 3.0, KEY).contains(x, y);
+        key.then(|| Thing::Key((((x - self.keys_at()) / KEY) as usize).min(2)))
     }
     fn point(&mut self, over: Option<Thing>) {
         if over == self.hover {
@@ -1259,8 +1513,8 @@ impl Disc {
         self.near = if over.is_some() { Some(None) } else { self.near.map(|_| Some(Instant::now() + Duration::from_millis(700))) };
         self.set_fan();
     }
-    fn turned_to(x: f32, y: f32) -> Option<f64> {
-        let (dx, dy) = (x - MID.0, y - MID.1);
+    fn turned_to(&self, x: f32, y: f32) -> Option<f64> {
+        let (dx, dy) = (x - self.mid, y - MID.1);
         (dx.hypot(dy) > 6.0).then(|| dy.atan2(dx).to_degrees() as f64)
     }
     fn seek(&mut self, to: f64) {
@@ -1288,11 +1542,11 @@ impl Disc {
             } else if self.length > 1.0 {
                 let record = self.spin.at(Instant::now()).0;
                 self.hold(record);
-                grip = Grip::Turns { from: self.at, turned: 0.0, angle: Self::turned_to(x, y), record, to: self.at };
+                grip = Grip::Turns { from: self.at, turned: 0.0, angle: self.turned_to(x, y), record, to: self.at };
             }
         } else if what == Some(Thing::Needle) && self.length > 1.0 {
             let angle = self.arm_angle();
-            grip = Grip::Leads { resting: !self.playing, angle, off: angle - lead(x - MID.0, y - MID.1) };
+            grip = Grip::Leads { resting: !self.playing, angle, off: angle - lead(x - self.mid, y - MID.1) };
         }
         self.hand = Some(Hand { what, at: (x, y), moved: false, grip });
         if matches!(what, Some(Thing::Key(_))) {
@@ -1311,7 +1565,7 @@ impl Disc {
         let mut arm = None;
         match &mut h.grip {
             Grip::Leads { resting, angle, off } => {
-                *angle = (lead(x - MID.0, y - MID.1) + *off).clamp(REST, angle_at(1.0));
+                *angle = (lead(x - self.mid, y - MID.1) + *off).clamp(REST, angle_at(1.0));
                 arm = Some(*angle);
                 // It only starts the music and stops it. Turning the record is what leads to another place.
                 said = match (on_record(*angle), *resting) {
@@ -1324,7 +1578,7 @@ impl Disc {
                 }
             }
             Grip::Turns { from, turned, angle, record, to } => {
-                let a = Self::turned_to(x, y);
+                let a = self.turned_to(x, y);
                 if let (Some(a), Some(b)) = (a, *angle) {
                     *turned += (a - b + 180.0).rem_euclid(360.0) - 180.0;
                 }
@@ -1694,7 +1948,11 @@ mod tests {
         // A red cover on the left makes red light on the left.
         let px: Vec<u8> = (0..100 * 100).flat_map(|i| if i % 100 < 50 { [0, 0, 255, 255] } else { [255, 0, 0, 255] }).collect();
         let c = colours(Some(&Bitmap::new(100, 100, px)), Color::WHITE);
-        assert!(c[36 * CELLS][0] > c[36 * CELLS][2] && c[36 * CELLS + 71][2] > c[36 * CELLS + 71][0]);
-        assert!(beam(Some(1), 0.0, 0.6) > beam(Some(4), 0.0, 0.6) && beam(Some(4), 0.0, -0.6) > beam(Some(1), 0.0, -0.6));
+        assert!(c[LAMPS / 2][0] > c[LAMPS / 2][2] && c[0][2] > c[0][0]);
+        // The deep notes light the wall below, the high ones that above, and it gets darker further away.
+        let at = |w: &[[f32; 4]], x: usize, y: usize| w[y * CELLS + x][3];
+        let (low, high, all) = (wall(Some(1), &c), wall(Some(4), &c), wall(None, &c));
+        assert!(at(&low, 50, 72) > at(&high, 50, 72) && at(&high, 50, 27) > at(&low, 50, 27));
+        assert!(at(&all, 72, 50) > at(&all, 80, 50) && at(&all, 80, 50) > at(&all, 90, 50) && at(&all, 99, 50) < 0.01);
     }
 }

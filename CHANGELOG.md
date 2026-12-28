@@ -1,11 +1,14 @@
-# Rusty Music 0.1.12 (beta)
+# Rusty Music 0.1.13 (beta)
 
-New: **lyrics for many more songs.**
+New: **find any song, and a desktop record that looks real.**
 
-- Looks inside the song file, in an `.lrc` file beside it, at LRCLIB and now at YouTube Music as well
-- Understands the messy names of downloaded songs, and uses the artist and title saved in the file
-- Songs that had no lyrics are looked for again the next time you play them
-- If only another version of a song has lyrics, they are shown without following the music
+- **A search bar at the top:** write the name of a song, press Enter, and it plays in the program. `Ctrl+K` gets you there, and links from YouTube and Spotify work as well
+- **Readable everywhere:** the record on the desktop looks at what is behind it. Title, buttons and every single word of the lyrics turn dark on white and light on dark, softly
+- **A real glow:** the light behind the record falls on your wallpaper like that of lamps, in the colours of the cover, and beats with the music
+- **Arabic Windows:** if your desktop begins on the right, the record moves to the left by itself
+- **Lyrics that keep time:** the program listens to your file, and if its lyrics were timed for another recording, it moves them to where the singing is. Words no longer run ahead in slow songs. If it is not sure, use − and + beside *Lyrics*, or the keys `[` and `]`
+- The lyrics stay when you point at the record; they only step aside for the suggestions
+- If YouTube does not let a song play here, the same song is looked for in another video
 
 **The next player, written in Rust alone**, is still there to try: copy `rusty-music.exe`, name the copy `Rusty Music Native.exe` and open it. It does not need WebView2, and does not write lyrics with AI yet.
 

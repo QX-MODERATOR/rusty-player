@@ -4,9 +4,11 @@ mod cover;
 mod desk;
 mod draw;
 mod glass;
+mod heed;
 mod history;
 mod listen;
 mod lyrics;
+mod music;
 mod name;
 mod native;
 mod online;
@@ -118,6 +120,8 @@ fn page(smoke: bool) -> String {
                 "\n",
                 include_str!("toolbar.js"),
                 "\n",
+                include_str!("tune.js"),
+                "\n",
                 include_str!("desktop.js"),
                 "\n",
                 include_str!("news.js")
@@ -127,7 +131,26 @@ fn page(smoke: bool) -> String {
 }
 /// The page with the record on the desktop.
 fn desk_page() -> String {
-    include_str!("desk.html").replace("/*script*/", include_str!("desk.js"))
+    let page = include_str!("desk.html").replace("/*script*/", include_str!("desk.js"));
+    if desk::left() {
+        page.replace("<html lang=\"en\">", "<html lang=\"en\" class=\"left\">")
+    } else {
+        page
+    }
+}
+/// Look for songs, then for their pictures. Whoever asked knows by the number whether it is still wanted.
+fn look_for(tell: tao::event_loop::EventLoopProxy<Action>, turn: u32, words: String) {
+    std::thread::spawn(move || {
+        let all = music::find(&words).unwrap_or_else(|e| {
+            eprintln!("Cannot look for songs {e}");
+            vec![]
+        });
+        let _ = tell.send_event(Action::Tunes(turn, all.clone()));
+        for (i, k) in all.into_iter().enumerate() {
+            let tell = tell.clone();
+            std::thread::spawn(move || music::art(&k).map(|b| tell.send_event(Action::TuneArt(turn, i, b))));
+        }
+    });
 }
 /// The cover of one song of the queue, by its address.
 fn cover_at(route: &str, files: &Mutex<Vec<PathBuf>>, covers: &Covers) -> Option<Reply> {
@@ -261,10 +284,16 @@ enum Action {
     Fetched(Result<(), String>),
     /// Whether the taskbar has a button for the player now.
     Pinned(bool),
+    /// What was found for the words somebody wrote, and which time that was.
+    Tunes(u32, Vec<music::Known>),
+    /// The picture of one of them.
+    TuneArt(u32, usize, Vec<u8>),
     /// Try to pin, with so many tries left.
     Pin(u32),
     /// Another window came to the front.
     Look,
+    /// Something else is behind the record.
+    Shades,
     /// What the pointer does to the record on the desktop, and how far the wheel was turned.
     Hand(&'static str, i32),
     /// Where that record can be touched.
@@ -589,6 +618,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 *flow = ControlFlow::WaitUntil(look_at);
                 return;
             }
+            Event::UserEvent(Action::Shades) => {
+                if let Some(d) = &mut record {
+                    d.shades();
+                }
+                return;
+            }
             Event::UserEvent(Action::Hand(what, by)) => {
                 if let Some(d) = &record {
                     let ((x, y), k) = (desk::pointer(), d.scale());
@@ -717,6 +752,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             Event::UserEvent(Action::Whole(id, video)) => {
                 let _ = view.evaluate_script(&format!("wholeSong({id},{})", json!(video)));
+                return;
+            }
+            Event::UserEvent(Action::Tunes(turn, all)) => {
+                let all: Vec<_> = all.iter().map(|k| json!({"id":k.id,"title":k.title,"artist":k.artist,"long":k.long})).collect();
+                let _ = view.evaluate_script(&format!("tunesCame({turn},{})", json!(all)));
+                return;
+            }
+            Event::UserEvent(Action::TuneArt(turn, i, bytes)) => {
+                use base64::Engine;
+                let _ = view.evaluate_script(&format!("tuneArt({turn},{i},\"{}\")", base64::prelude::BASE64_STANDARD.encode(bytes)));
                 return;
             }
             Event::UserEvent(Action::Linked(song)) => {
@@ -954,12 +999,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     return;
                 }
-                _ if s.starts_with("lyrics:") => {
-                    let mut parts = s[7..].splitn(2, ':');
+                _ if s.starts_with("lyrics:") || s.starts_with("late:") => {
+                    // The lines come at the wrong moment here: by how many thousandths of a second to move them.
+                    let (by, rest) = match s.strip_prefix("late:").and_then(|r| r.split_once(':')) {
+                        Some((by, rest)) => (by.parse::<i64>().ok(), rest),
+                        None => (None, s.strip_prefix("lyrics:").unwrap_or_default()),
+                    };
+                    let mut parts = rest.splitn(2, ':');
                     let song = parts.next().and_then(|n| n.parse::<usize>().ok()).and_then(|id| files.lock().unwrap().get(id).cloned());
                     let long = parts.next().and_then(|d| d.parse::<f64>().ok());
                     if let (false, Some(song), Some(long)) = (smoke, song, long) {
                         let (sheets, singer) = (sheets.clone(), singer.clone());
+                        if let Some(by) = by {
+                            lyrics::nudge(&sheets, &song, by);
+                        }
                         std::thread::spawn(move || match lyrics::bring(&sheets, &song, long) {
                             Ok(words) => drop(singer.send_event(Action::Words(song, words))),
                             Err(e) => {
@@ -1164,6 +1217,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if added.is_empty() {
                         return;
                     }
+                }
+                _ if s.starts_with("find-tune:") => {
+                    if let Some((turn, words)) = s[10..].split_once(':').and_then(|(n, w)| Some((n.parse().ok()?, w.to_owned()))).filter(|_| !smoke) {
+                        look_for(scanner.clone(), turn, words);
+                    }
+                    return;
+                }
+                _ if s.starts_with("tune:") => {
+                    // Its number and its name.
+                    let song = s[5..].split_once(':').map(|(id, name)| web::path(web::YOUTUBE, id, name)).filter(|p| web::of(p).is_some());
+                    let _ = scanner.send_event(Action::Linked(song));
+                    return;
                 }
                 _ if s.starts_with("link:") => {
                     let song = match web::place(&s[5..]) {

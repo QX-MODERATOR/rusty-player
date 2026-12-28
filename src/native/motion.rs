@@ -40,7 +40,6 @@ pub(super) enum Go {
     Sign,
     Seek,
     Loud,
-    Pill,
     Glass(u8),
     Stage,
     /// Where a card is, and how far it is turned.
@@ -102,7 +101,7 @@ impl Player {
         }
         g.now += (goal - g.now) * nearer(since(g.at), pace);
         g.at = Instant::now();
-        let near = if matches!(key, Go::Scroll | Go::Leaf | Go::Mark | Go::Card(..) | Go::Seek | Go::Pill) { 0.25 } else { 0.005 };
+        let near = if matches!(key, Go::Scroll | Go::Leaf | Go::Mark | Go::Card(..) | Go::Seek) { 0.25 } else { 0.005 };
         if !self.live || (goal - g.now).abs() < near {
             g.now = goal;
             if goal == 0.0 && matches!(key, Go::Hot(_) | Go::Press(_)) {
