@@ -479,6 +479,18 @@ impl Layer {
     pub fn paint_part(&self, a: Rect, scale: f32, draw: impl FnOnce(&mut Painter)) -> Result<()> {
         self.paint_only(a, None, scale, draw)
     }
+    /// A brush with the part of it that begins there, in pixels.
+    pub fn cut(&self, x: f32, y: f32) -> Result<CompositionSurfaceBrush> {
+        let b = self.gfx.compositor.CreateSurfaceBrush()?;
+        if let Some(s) = self.surface.borrow().as_ref() {
+            b.SetSurface(s)?;
+        }
+        b.SetStretch(CompositionStretch::None)?;
+        b.SetHorizontalAlignmentRatio(0.0)?;
+        b.SetVerticalAlignmentRatio(0.0)?;
+        b.SetOffset(Vector2 { X: -x, Y: -y })?;
+        Ok(b)
+    }
     /// Whether what was painted is still there.
     pub fn lasts(&self) -> bool {
         self.surface.borrow().is_some() && self.painted.get() == self.gfx.generation()
@@ -864,25 +876,38 @@ impl<'a> Painter<'a> {
     }
     /// Where each word of it is.
     pub fn verse_boxes(&self, words: &[&str], a: Rect, size: f32, weight: u16, left: bool) -> Vec<Rect> {
-        let text = words.join(" ");
+        let mut at = 0;
+        let ends = words.iter().map(|w| {
+            let long = w.encode_utf16().count() as u32;
+            at += long + 1;
+            (at - long - 1, long)
+        });
+        self.parts_of(&words.join(" "), &ends.collect::<Vec<_>>(), a, size, weight, left)
+    }
+    /// Where each letter of one word of it is.
+    pub fn verse_letters(&self, words: &[&str], which: usize, a: Rect, size: f32, weight: u16, left: bool) -> Vec<Rect> {
+        let mut at: u32 = words[..which].iter().map(|w| w.encode_utf16().count() as u32 + 1).sum();
+        let each = words[which].chars().map(|c| {
+            let long = c.len_utf16() as u32;
+            at += long;
+            (at - long, long)
+        });
+        self.parts_of(&words.join(" "), &each.collect::<Vec<_>>(), a, size, weight, left)
+    }
+    fn parts_of(&self, text: &str, parts: &[(u32, u32)], a: Rect, size: f32, weight: u16, left: bool) -> Vec<Rect> {
         let utf: Vec<u16> = text.encode_utf16().collect();
         let sh = &self.gfx.shared;
-        let align = if leftwards(&text) == left { Align::Right } else { Align::Left };
+        let align = if leftwards(text) == left { Align::Right } else { Align::Left };
         let Ok(l) = sh.format(size, weight, align, true).and_then(|f| unsafe { sh.dwrite.CreateTextLayout(&utf, &f, a.w, 1e4) }) else { return vec![] };
-        let mut at = 0;
-        words
-            .iter()
-            .map(|w| unsafe {
-                if leftwards(&text) {
-                    let _ = l.SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
-                }
-                let long = w.encode_utf16().count() as u32;
-                let (mut one, mut n) = ([DWRITE_HIT_TEST_METRICS::default(); 4], 0);
-                let _ = l.HitTestTextRange(at, long, a.x, a.y, Some(&mut one), &mut n);
-                at += long + 1;
-                rect(one[0].left, one[0].top, one[0].width, one[0].height)
-            })
-            .collect()
+        if leftwards(text) {
+            let _ = unsafe { l.SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT) };
+        }
+        let one = |(at, long): &(u32, u32)| {
+            let (mut one, mut n) = ([DWRITE_HIT_TEST_METRICS::default(); 4], 0);
+            let _ = unsafe { l.HitTestTextRange(*at, *long, a.x, a.y, Some(&mut one), &mut n) };
+            rect(one[0].left, one[0].top, one[0].width, one[0].height)
+        };
+        parts.iter().map(one).collect()
     }
     fn verse_from(&self, words: &[(&str, Color)], a: Rect, size: f32, weight: u16, show: bool, align: Align) -> f32 {
         let text = words.iter().map(|w| w.0).collect::<Vec<_>>().join(" ");

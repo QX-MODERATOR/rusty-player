@@ -1,6 +1,16 @@
-# Rusty Music 0.1.17 (beta)
+# Rusty Music 0.1.18 (beta)
 
-**Favourites, playlists, and your phone as the remote.**
+**Lyrics that sing along.**
+
+- **Words jump with the voice:** the player listens for the singer, and the louder a word is, the higher it jumps. Very loud ones shine
+- **In the colours of the cover:** the colour runs through each word as it is sung, and words that are over keep it
+- **Held notes make a wave** through the letters of the word. Arabic words move as a whole, as their letters are joined
+- **A light behind the words** swells with the singer, and each loud moment sends a wave of light out from the word that is sung
+- **Touch a word** and it lifts; click it and the song goes on from there
+- *Settings → Lyrics* makes all of it softer, stronger, or turns it off
+- **Fixed: a letter in place of the logo** in some taskbars. The player is in the start menu now before its window opens
+
+Since 0.1.17: **favourites, playlists, and your phone as the remote.**
 
 - **A heart on every song:** in the list, beside the title, in the menu of a song, or with the key `H`
 - **Your own playlists:** right-click a song and choose *Add to a playlist*. Click *Queue* above the list to see them all. They play from beginning to end or shuffled, and your queue stays as it is

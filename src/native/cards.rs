@@ -42,6 +42,7 @@ const KEYS: [(&str, &str); 16] = [
 pub(super) enum Which {
     Sleep,
     Glass,
+    Sway,
     Size,
     /// Whose Chrome.
     Person,
@@ -629,6 +630,11 @@ impl Player {
                 note: "",
             },
             Group {
+                title: "Lyrics",
+                cells: vec![value("tile-words", 0xff375f, "Moving words", Which::Sway), switch("tile-sun", 0xff9500, "Light behind the words", "wordLight", on("wordLight", true))],
+                note: "Words jump as high as the voice is loud, in the colours of the cover. Click a word to play the song from there.",
+            },
+            Group {
                 title: "Desktop",
                 cells: {
                     let (desk, over) = (on("desk", true), on("deskOver", false));
@@ -713,6 +719,7 @@ impl Player {
         match which {
             Which::Sleep => (own(&SLEEP.map(|s| s.0)), self.sleep_kind),
             Which::Glass => (own(&["Frosted", "Clear", "Solid"]), self.glass()),
+            Which::Sway => (own(&["Off", "Soft", "Strong"]), self.sways()),
             Which::Size => (own(&["Compact", "Regular", "Large"]), (self.prefs.number("size", 1.0) as usize).min(2)),
             Which::Person => (self.library.people.iter().map(|p| p.1.clone()).collect(), self.library.people.iter().position(|p| p.0 == self.library.who).unwrap_or(0)),
         }
@@ -1239,6 +1246,7 @@ impl Player {
                 self.close();
                 match which {
                     Which::Glass => self.prefs.set("glass", GLASS[i]),
+                    Which::Sway => self.prefs.set("sway", i),
                     Which::Size => self.prefs.set("size", i),
                     Which::Person => {
                         if let Some(who) = self.library.people.get(i).map(|p| p.0.clone()) {

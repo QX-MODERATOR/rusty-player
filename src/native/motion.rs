@@ -64,7 +64,7 @@ fn soft(part: f32) -> f32 {
     1.0 - (1.0 - part.clamp(0.0, 1.0)).powi(3)
 }
 /// How much closer something comes within `ms`.
-fn nearer(ms: f32, pace: f32) -> f32 {
+pub(super) fn nearer(ms: f32, pace: f32) -> f32 {
     1.0 - (-ms / pace).exp()
 }
 /// A pause does not count, or things would jump after it.

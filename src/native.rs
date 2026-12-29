@@ -1,6 +1,7 @@
 //! The player without a page: its window is drawn by `draw`, its songs are played by `sound`.
 mod afar;
 mod cards;
+mod chant;
 mod disc;
 mod film;
 mod library;
@@ -307,7 +308,7 @@ impl Prefs {
 }
 
 /// The song, the line, how far it is scrolled, the size and the colour of the words.
-type Sung = (u64, Option<usize>, f32, Rect, f32, Color);
+type Sung = (u64, Option<usize>, f32, Rect, f32, Color, Vec<usize>, Color);
 
 struct Player {
     window: Window,
@@ -377,6 +378,9 @@ struct Player {
     highs: RefCell<(u64, u32, Vec<f32>)>,
     /// What the words were painted for, how much of the line was sung, and where it is.
     sung: Option<(Sung, f32, Rect)>,
+    /// The line that is sung, whose words move, and how far the lines are scrolled just now.
+    chant: Option<chant::Chant>,
+    leaf_now: Cell<f32>,
     turning: Option<AnimationController>,
     dir: PathBuf,
     /// The queue, and after it what is only in a playlist.
@@ -1075,6 +1079,7 @@ impl Player {
         }
         let k = self.scale();
         let size = |a: Rect| (a.w * k, a.h * k);
+        self.show_light(now.2 && self.chants(), l.scope, l.song);
         if was.2 != now.2 {
             for (i, on) in [(SCOPE, !now.2), (WAVE, !now.2), (WORDS, now.2)] {
                 let Ok(v) = self.layers[i].visual.cast::<Visual>() else { continue };
@@ -1613,7 +1618,7 @@ impl Player {
         if self.lyrics_on() {
             self.spots[WAVE].clear();
             // A colour that changes softly needs fewer pictures than what moves.
-            if live && self.sang.elapsed().as_secs_f32() * 1000.0 < PICTURE * 0.7 {
+            if live && !self.chants() && self.sang.elapsed().as_secs_f32() * 1000.0 < PICTURE * 0.7 {
                 return;
             }
             self.sang = Instant::now();
@@ -1661,6 +1666,7 @@ impl Player {
     }
     fn sing(&mut self, time: f64) {
         self.part.set(WORDS);
+        let heard = time;
         let (scale, (p, _), a) = (self.scale(), self.tone(), self.places().scope);
         let free = self.leafed.is_none_or(|l| l.elapsed().as_secs() >= 4);
         let time = time + 0.3;
@@ -1678,13 +1684,27 @@ impl Player {
             now = all.iter().rposition(|v| v.at <= time);
             done = now.map_or(0.0, |i| all[i].words.iter().map(|(_, from, to)| ((time - from) / (to - from).max(0.05)).clamp(0.0, 1.0) as f32).sum());
         }
-        let state: Sung = (self.turn, now, leaf, a, scale, p.text);
+        // Whose words move is no part of what is painted here.
+        me.leaf_now.set(leaf);
+        drop(highs);
+        let chants = self.chants();
+        if chants {
+            self.chant_on(now, heard, a);
+            done = 0.0;
+        } else {
+            self.chant_off();
+        }
+        let me = &*self;
+        let mut highs = self.highs.borrow_mut();
+        let chant = me.chant.as_ref().filter(|_| chants);
+        let own = chant.map_or(vec![], |c| c.own());
+        let state: Sung = (self.turn, now, leaf, a, scale, p.text, own.clone(), chant.map_or(p.text, |c| c.tint(0, 0)));
         // Most of the time only the line that is sung changes, or nothing.
         let same = me.sung.as_ref().filter(|s| s.0 == state && me.layers[WORDS].lasts());
         if same.is_some_and(|s| s.1 == done) {
             return;
         }
-        let some = same.map(|s| s.2).filter(|r| r.h > 0.0);
+        let some = same.map(|s| s.2).filter(|r| r.h > 0.0 && !chants);
         let _ = self.layers[WORDS].paint_only(rect(0.0, 0.0, a.w, a.h), some, scale, |g| {
             match &me.sheet {
                 Sheet::Timed(all) => {
@@ -1693,8 +1713,8 @@ impl Player {
                     for (i, v) in all.iter().enumerate() {
                         let far = on.map_or(i as f32 + 1.0, |o| (i as f32 - o as f32).abs());
                         // Near the edges they fade away.
-                        let edge = ((y + 14.0).min(a.h - y - 14.0) / 46.0).clamp(0.0, 1.0);
-                        let quiet = p.text.alpha(edge * (0.5 - 0.07 * far).max(0.16));
+                        let edge = chant::edge_of(y, a.h);
+                        let quiet = p.text.alpha(edge * chant::quiet_of(far));
                         if let Some(high) = highs.2.get(i).filter(|h| y > a.h || y + **h < 0.0 || some.is_some() && on != Some(i)) {
                             // Nobody sees it.
                             if on == Some(i) {
@@ -1706,12 +1726,17 @@ impl Player {
                         let words: Vec<(&str, Color)> = v
                             .words
                             .iter()
-                            .map(|(w, from, to)| {
+                            .enumerate()
+                            .map(|(j, (w, from, to))| {
+                                // What is over keeps its colour.
+                                if let Some(c) = chant.filter(|_| on.is_some_and(|o| i < o)) {
+                                    return (w.as_str(), c.tint(i, j).alpha(quiet.a));
+                                }
                                 let part = if on == Some(i) { ((time - from) / (to - from).max(0.05)).clamp(0.0, 1.0) as f32 } else { 0.0 };
                                 (w.as_str(), quiet.mix(p.text.alpha(edge), part))
                             })
                             .collect();
-                        let high = if words.is_empty() { 26.0 } else { g.verse(&words, rect(12.0, y, wide, 0.0), 20.0, 600, true) };
+                        let high = if words.is_empty() { 26.0 } else { g.verse(&words, rect(12.0, y, wide, 0.0), 20.0, 600, !own.contains(&i)) };
                         if highs.2.len() == i {
                             highs.2.push(high);
                         }
@@ -1938,8 +1963,20 @@ impl Player {
                 self.publish();
             }
             Spot::Line(i) => {
+                // A quick finger was not on it before, and its words are not known yet.
+                if self.chants() && !self.covered() {
+                    self.over = Some(spot);
+                    let time = self.even_time();
+                    self.sing(time);
+                }
                 if let Sheet::Timed(all) = &self.sheet {
-                    let to = all[i].at;
+                    // Where the pointer is, if its words are known.
+                    let a = self.places().scope;
+                    let highs = self.highs.borrow();
+                    let y = a.y + a.h * 0.4 - self.leaf_now.get() + highs.2.iter().take(i).map(|h| h + 15.0).sum::<f32>();
+                    let word = self.chant.as_ref().filter(|_| self.chants()).and_then(|c| c.word_at(i, self.pointer.0 - a.x, self.pointer.1 - y));
+                    drop(highs);
+                    let to = word.unwrap_or(all[i].at);
                     self.seek(to);
                 }
             }
@@ -2380,6 +2417,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
     all.Children()?.InsertAtTop(&toast.visual)?;
     all.Children()?.InsertAtTop(&tip.visual)?;
     all.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
+    let chant = chant::Chant::new(&gfx, &deck, &layers[SCOPE].visual).map_err(|e| eprintln!("The words do not move {e}")).ok();
     let wave = wave::Wave::new(&gfx, &layers[WAVE].visual, &bars.visual, &layers[STRIP].visual).map_err(|e| eprintln!("Nothing moves with the sound {e}")).ok();
     let covers: Covers = Arc::new((dir.join("covers"), Default::default()));
     let (teller, theirs) = (proxy.clone(), covers.clone());
@@ -2472,6 +2510,8 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
         sang: Instant::now(),
         highs: RefCell::default(),
         sung: None,
+        chant,
+        leaf_now: Cell::new(0.0),
         turning: None,
         files: vec![],
         queued: 0,
@@ -2863,9 +2903,11 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                     frame = Instant::now() + Duration::from_millis(250);
                     p.step();
                 }
-                {
-                    p.feed_desk(ripe);
+                if ripe && !live && p.chant_moves() && p.lyrics_on() && !p.covered() {
+                    let time = p.even_time();
+                    p.sing(time);
                 }
+                p.feed_desk(ripe);
                 p.run_film();
                 p.run_rest();
                 {

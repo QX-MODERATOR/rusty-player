@@ -160,7 +160,7 @@ fn spot_at(part: f32) -> (f32, f32) {
     (-sin * q, -cos * q)
 }
 /// The colours of the lamps: those the cover has in the same direction, but never dull.
-fn colours(cover: Option<&Bitmap>, accent: Color) -> Vec<[f32; 3]> {
+pub(super) fn colours(cover: Option<&Bitmap>, accent: Color) -> Vec<[f32; 3]> {
     let own = [accent.r, accent.g, accent.b];
     let Some(b) = cover else { return vec![own; LAMPS] };
     // The mean of each of 5 by 5 fields, red first.
@@ -1973,7 +1973,7 @@ impl Player {
     }
     /// Every which turn of the screen something moves by itself; 0 if nothing does. `live`: what moves with the sound.
     pub(super) fn turns(&self, live: bool) -> u32 {
-        let deep = self.desk.as_ref().is_some_and(|d| d.view.lives()) || self.sight && self.inside.as_ref().is_some_and(|i| i.lives());
+        let deep = self.desk.as_ref().is_some_and(|d| d.view.lives()) || self.sight && self.inside.as_ref().is_some_and(|i| i.lives()) || self.chant_moves();
         if !live && !deep {
             return 0;
         }
