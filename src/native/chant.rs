@@ -607,10 +607,10 @@ fn goals_of(cover: Option<&Bitmap>, accent: Color) -> [Color; TINTS] {
         lively(Color { r, g, b, a: 1.0 }, 0.62 * (i as f32 * std::f32::consts::TAU * 2.0 / TINTS as f32).sin())
     })
 }
-/// Those of its light and those of its words, for what is always dark.
-pub(super) fn dark_tints(cover: Option<&Bitmap>, accent: Color) -> [[Color; TINTS]; 2] {
+/// Those of its light and those of its words, for a phone.
+pub(super) fn all_tints(cover: Option<&Bitmap>, accent: Color, dark: bool) -> [[Color; TINTS]; 2] {
     let all = goals_of(cover, accent);
-    [all, all.map(|c| legible(c, 1.0))]
+    [all, all.map(|c| legible(c, dark as u8 as f32))]
 }
 fn tint_of(tints: &[Color; TINTS], line: usize, word: usize) -> Color {
     let at = (line as f32 * 2.6 + word as f32 * 0.55) % TINTS as f32;

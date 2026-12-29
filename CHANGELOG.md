@@ -1,6 +1,13 @@
-# Rusty Music 0.1.20 (beta)
+# Rusty Music 0.1.21 (beta)
 
-**An equalizer, a button for your headphones, and a whole app on your phone.**
+**Hear it from your phone.**
+
+- **The phone as a speaker:** press the button with the phone at the top of the remote, and the music comes from the phone too. Choose *This phone*, *PC*, or both; together they play at the same moment. The button left of the search on the PC shows it and can switch it as well. If the phone goes away while only it plays, the music waits instead of becoming loud on the PC
+- **One theme for both:** the phone is light or dark as the PC is, and changes with it
+- **The record on the desktop makes way** while Rusty Music itself fills the screen
+- **Fixed on the phone:** the bar at the bottom stayed away after the search was cleared
+
+Since 0.1.20: **an equalizer, a button for your headphones, and a whole app on your phone.**
 
 - **Equalizer (E):** eight ready sounds, among them *Bass*, *Voice* and *Night*, and ten sliders for a sound of your own. Songs only change their colour: they do not get louder, and nothing is distorted. Each pair of headphones or speakers keeps its own sound. It is in *Settings → Playback* too
 - **Headphones and speakers:** the button left of the search shows what you hear with. Click it to send the music somewhere else, while everything else on the PC stays where it is

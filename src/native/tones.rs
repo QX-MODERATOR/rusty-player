@@ -124,7 +124,7 @@ impl Player {
     /// What a phone is told of it all.
     pub(super) fn tones_told(&self) -> Value {
         let t = &self.tones;
-        json!({"on": t.on, "pick": t.pick, "name": t.name(), "gains": t.gains(), "out": self.out_name(), "kind": icon_of(t.device.kind)})
+        json!({"on": t.on, "pick": t.pick, "name": t.name(), "gains": t.gains(), "out": self.device_name(), "kind": icon_of(t.device.kind), "here": self.sound.far().0})
     }
     pub(super) fn tones_there(&mut self) -> Value {
         self.look_for_outs();
@@ -151,7 +151,15 @@ impl Player {
     pub(super) fn out_wide(&self, g: &Painter) -> f32 {
         (g.measure(&self.out_name(), 13.5, 500) + 50.0).min(190.0)
     }
-    pub(super) fn out_name(&self) -> String {
+    /// The button names all that is heard.
+    fn out_name(&self) -> String {
+        match self.sound.far() {
+            (true, 0) => self.device_name(),
+            (true, _) => format!("Phone + {}", self.device_name()),
+            _ => "Phone".into(),
+        }
+    }
+    fn device_name(&self) -> String {
         match &self.tones.device.name[..] {
             "" => "Sound".into(),
             name => short(name),
@@ -164,7 +172,8 @@ impl Player {
         g.fill(a, 17.0, p.text.alpha(0.07 + 0.04 * warm).mix(p.accent.alpha(0.2 + 0.1 * warm), lit));
         g.stroke(a, 17.0, 1.0, p.text.alpha(0.05 + 0.05 * warm));
         let (ink, size) = (p.text.alpha(0.82 + 0.18 * warm).mix(p.accent, lit), 17.0 * self.size_of(spot));
-        g.icon(icon_of(self.tones.device.kind), rect(a.x + 8.5, a.y, 17.0, a.h).center(size, size), ink, false);
+        let icon = if self.sound.far().1 > 0 { "phone" } else { icon_of(self.tones.device.kind) };
+        g.icon(icon, rect(a.x + 8.5, a.y, 17.0, a.h).center(size, size), ink, false);
         if a.w > 40.0 {
             g.text(&self.out_name(), rect(a.x + 33.0, a.y, a.w - 45.0, a.h), style(13.5, 500, ink));
         }
@@ -177,7 +186,11 @@ impl Player {
     }
     pub(super) fn outs_menu(&self) -> Vec<Option<Item>> {
         let wanted = self.wanted_out();
-        let mut all = vec![Some(Item { on: wanted.is_none(), ..Item::new("tile-loud", "Same as Windows", Do::Out(None)) }), None];
+        let mut all = vec![];
+        if let (here, 1..) = self.sound.far() {
+            all.extend([Some(Item { on: true, ..Item::new("phone", "Phone", Do::Far) }), Some(Item { on: here, ..Item::new("screen", "This PC", Do::Here) }), None]);
+        }
+        all.extend([Some(Item { on: wanted.is_none(), ..Item::new("tile-loud", "Same as Windows", Do::Out(None)) }), None]);
         let names: Vec<String> = self.tones.outs.iter().map(|o| short(&o.name)).collect();
         for (i, o) in self.tones.outs.iter().enumerate() {
             // Two with the same name are told apart by what they are.
@@ -200,7 +213,18 @@ impl Player {
         self.prefs.set("out", out.as_ref().map_or(Value::Null, |o| json!({"id": o.id, "name": o.name})));
         self.send_out();
         self.look_for_outs();
+        self.sound.here(true);
         self.say(&format!("You hear it with {}", self.out_name()));
+    }
+    /// Phone and PC are switched on and off, but one of them stays.
+    pub(super) fn switch_here(&mut self) {
+        self.sound.here(!self.sound.far().0);
+        self.fresh = true;
+    }
+    pub(super) fn leave_phone(&mut self) {
+        self.close();
+        self.sound.alone();
+        self.say(&format!("You hear it with {}", self.device_name()));
     }
     pub(super) fn switch_tones(&mut self) {
         self.tones.on = !self.tones.on;

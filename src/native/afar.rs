@@ -13,8 +13,8 @@ use qrcodegen::{QrCode, QrCodeEcc};
 /// The side of the code on the screen.
 const CODE: f32 = 208.0;
 
-/// The song, its words with times, how many lines without, how they move, whether there is light, and the covers so far.
-type Told = (u64, Option<Rc<Vec<Verse>>>, usize, usize, bool, u32);
+/// The song, its words with times, how many lines without, how they move, whether there is light and the theme is dark, and the covers so far.
+type Told = (u64, Option<Rc<Vec<Verse>>>, usize, usize, (bool, bool), u32);
 
 #[derive(Default)]
 pub(super) struct Afar {
@@ -36,6 +36,7 @@ impl Player {
         let a = &mut self.afar;
         (a.phone, a.code, a.why, a.told) = (None, None, None, Value::Null);
         if !self.prefs.on("phone", false) {
+            self.sound.alone();
             return;
         }
         if self.prefs.all["phoneKey"].as_str().is_none_or(|k| k.len() != 32) {
@@ -79,15 +80,14 @@ impl Player {
         let Some(p) = &self.afar.phone else { return };
         let (at, length) = self.sound.at();
         let on = self.track();
-        // The phone is always dark.
-        let hue = self.hue();
+        let hue = self.palette.accent;
         let part = |v: f32| (v.clamp(0.0, 1.0) * 255.0) as u8;
         let what = json!({
             "song": on.map(|t| remote::id(&t.path)), "title": on.map(|t| &t.title), "artist": on.map(|t| &t.artist),
             "length": length, "playing": self.playing && self.ready, "speed": self.speed, "volume": if self.muted { 0.0 } else { self.volume },
             "shuffled": self.shuffled, "repeat": self.repeat, "loved": self.now.is_some_and(|i| self.loves(i)), "from": self.shelf_name(self.from),
             "set": self.phone_settings(), "next": self.comes_next(),
-            "art": self.afar.arts, "lists": self.afar.lists, "words": if matches!(self.sheet, Sheet::None) { 0 } else { self.afar.words }, "accent": format!("#{:02x}{:02x}{:02x}", part(hue.r), part(hue.g), part(hue.b))
+            "dark": self.dark, "art": self.afar.arts, "lists": self.afar.lists, "words": if matches!(self.sheet, Sheet::None) { 0 } else { self.afar.words }, "accent": format!("#{:02x}{:02x}{:02x}", part(hue.r), part(hue.g), part(hue.b))
         });
         if what != self.afar.told || (p.believes() - at).abs() > 1.2 {
             p.tell(State { what: what.clone(), playing: self.playing && self.ready, at, speed: self.speed });
@@ -123,7 +123,7 @@ impl Player {
             Sheet::Plain(v) => (None, v.len()),
             Sheet::None => (None, 0),
         };
-        let new = (self.turn, timed, plain, self.phone_sway(), self.wants_light(), self.afar.arts);
+        let new = (self.turn, timed, plain, self.phone_sway(), (self.wants_light(), self.dark), self.afar.arts);
         let same = self.afar.sheet.as_ref().is_some_and(|o| {
             let alike = match (&o.1, &new.1) {
                 (Some(a), Some(b)) => Rc::ptr_eq(a, b),
@@ -147,7 +147,7 @@ impl Player {
     fn words_for_phone(&mut self) -> Value {
         let path = self.track().map(|t| t.path.clone());
         let cover = path.as_ref().and_then(|p| self.picture(p, 72));
-        let [light, tints] = chant::dark_tints(cover.as_deref(), self.palette.accent);
+        let [light, tints] = chant::all_tints(cover.as_deref(), self.palette.accent, self.dark);
         let part = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
         let names = |all: [Color; 12]| all.map(|c| [part(c.r), part(c.g), part(c.b)]);
         let round = |t: f64| (t * 1000.0).round() / 1000.0;
@@ -172,6 +172,21 @@ impl Player {
                     self.close_all();
                 }
                 self.say("Your phone is connected");
+            }
+            Order::Sound(true) => {
+                self.say("You hear it on your phone");
+                self.fresh = true;
+            }
+            Order::Sound(false) => {
+                // The phone is gone. The PC does not become loud by itself.
+                if self.sound.far() == (false, 0) {
+                    self.sound.here(true);
+                    if self.playing {
+                        self.play(false);
+                        self.say("The phone is gone, so the music waits");
+                    }
+                }
+                (self.fresh, self.dirty) = (true, true);
             }
             Order::Lists(to) => {
                 let one = |s: Shelf| {
@@ -303,6 +318,13 @@ impl Player {
                 let link = v["to"].as_str().unwrap_or_default().to_owned();
                 if !self.follow(&link) {
                     self.say("That is no link to YouTube or Spotify");
+                }
+            }
+            "pc" => {
+                // Somebody has to be heard.
+                if let Some(on) = on.filter(|on| *on || self.sound.far().1 > 0) {
+                    self.sound.here(on);
+                    self.fresh = true;
                 }
             }
             "out" => self.choose_out_by(v["to"].as_str()),

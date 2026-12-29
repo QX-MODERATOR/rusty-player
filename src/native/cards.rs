@@ -104,6 +104,9 @@ pub(super) enum Do {
     /// What it can be heard with, and one of them.
     Outs,
     Out(Option<usize>),
+    /// No phone any more, and whether this PC is heard beside one.
+    Far,
+    Here,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Act {
@@ -1399,6 +1402,8 @@ impl Player {
                 self.copy_line(i);
             }
             Do::Outs => self.open_outs(),
+            Do::Far => self.leave_phone(),
+            Do::Here => self.switch_here(),
             Do::Out(i) => self.choose_out(i),
             Do::Tones => {
                 if matches!(self.cards.last(), Some(Card { what: What::Outs { .. }, .. })) {

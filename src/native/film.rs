@@ -193,7 +193,7 @@ impl Player {
         if !cfg!(debug_assertions) || std::env::var_os("RUSTY_SMALL").is_none() {
             self.window.set_fullscreen(full.then_some(Fullscreen::Borderless(None)));
         }
-        self.moved = Instant::now();
+        (self.moved, self.look_at) = (Instant::now(), Instant::now());
         self.dirty = true;
         self.draw_record();
         self.rest();

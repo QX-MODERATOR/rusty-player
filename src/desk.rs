@@ -85,6 +85,8 @@ pub struct Desk<P: Page> {
     out: bool,
     /// Behind a window, and not in front of all.
     under: bool,
+    /// The player itself fills the screen.
+    pub aside: bool,
     /// It fades away to come back in front of others, or behind them.
     turns: bool,
     /// Not at the upper edge of the screen, if the page was told.
@@ -553,8 +555,24 @@ impl<P: Page> Desk<P> {
         }
         let (left, behind) = (left(), Arc::new(Behind { over: over.into(), ..Default::default() }));
         watch_behind(show, behind.clone());
-        let mut desk =
-            Desk { left, behind, view, window, input, scale: 0., boxes: vec![], seen: true, over, hands: hands || !over, out: false, under: false, turns: false, away: None, glide: Glide::new(show) };
+        let mut desk = Desk {
+            left,
+            behind,
+            view,
+            window,
+            input,
+            scale: 0.,
+            boxes: vec![],
+            seen: true,
+            over,
+            hands: hands || !over,
+            out: false,
+            under: false,
+            aside: false,
+            turns: false,
+            away: None,
+            glide: Glide::new(show),
+        };
         desk.look();
         watch_windows(desk.behind.clone());
         Ok(desk)
@@ -600,7 +618,9 @@ impl<P: Page> Desk<P> {
             let from = if self.left { area.left } else { area.right - w };
             let corner = RECT { left: from, top: area.top, right: from + w, bottom: area.top + h };
             let mut under = None;
-            let place = if self.over {
+            let place = if self.aside {
+                None
+            } else if self.over {
                 let same = self.behind.scale.swap((scale * 1000.) as u32, Relaxed) == (scale * 1000.) as u32;
                 let all = self.behind.windows.lock().unwrap().clone().filter(|_| same).unwrap_or_else(|| find(scale));
                 let (big, small): (Vec<_>, Vec<_>) = all.into_iter().partition(|(_, r, _)| fills(r, &area));

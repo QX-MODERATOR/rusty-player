@@ -4,6 +4,7 @@
 use crate::{
     cover, draw,
     ear::Ear,
+    far,
     music::{self, Known},
     online,
     sound::Tap,
@@ -16,7 +17,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
-        mpsc::{channel, Sender},
+        mpsc::{channel, RecvTimeoutError, Sender},
         Arc, Condvar, Mutex,
     },
     thread,
@@ -44,6 +45,8 @@ pub enum Order {
     /// One is there that was not there before.
     Hello,
     Do(Value),
+    /// One makes the music be heard, or does not any more.
+    Sound(bool),
     /// The lists, or the songs of one.
     Lists(Sender<Value>),
     Songs(String, Sender<Value>),
@@ -267,6 +270,7 @@ impl Shared {
         guest.set_write_timeout(Some(Duration::from_secs(10)))?;
         let Answer(how, kind, body) = match read(&guest) {
             Ok(asked) if asked.path == "/voice" && asked.what == "GET" && self.knows(&asked) => return self.voice(guest),
+            Ok(asked) if asked.path == "/sound" && asked.what == "GET" && self.knows(&asked) => return self.sound(guest),
             Ok(asked) => self.answer(&asked),
             Err(_) => no("400 Bad Request"),
         };
@@ -301,6 +305,37 @@ impl Shared {
         }
         Ok(())
     }
+    /// The music itself, each part with the time at which it is to be heard.
+    fn sound(&self, mut guest: TcpStream) -> io::Result<()> {
+        guest.set_nodelay(true)?;
+        guest.set_write_timeout(Some(Duration::from_secs(3)))?;
+        write!(guest, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n")?;
+        let there = self.tap.join();
+        self.send(Order::Sound(true));
+        let nothing = far::pack(std::iter::empty(), 0.0);
+        let gone = loop {
+            if self.over.load(Relaxed) {
+                break Ok(());
+            }
+            let sent = match there.from.recv_timeout(Duration::from_secs(1)) {
+                Ok(b) => guest.write_all(&b),
+                // To notice when the phone has gone.
+                Err(RecvTimeoutError::Timeout) => guest.write_all(&nothing),
+                Err(RecvTimeoutError::Disconnected) => break Ok(()),
+            };
+            if sent.is_err() {
+                break sent;
+            }
+        };
+        drop(there);
+        drop(guest);
+        // It may have stumbled only, and come again.
+        if gone.is_err() {
+            thread::sleep(Duration::from_millis(2500));
+        }
+        self.send(Order::Sound(false));
+        gone
+    }
     fn answer(&self, a: &Asked) -> Answer {
         match (&a.what[..], &a.path[..]) {
             ("GET", "/") => return Answer("200 OK", "text/html; charset=utf-8", PAGE.into()),
@@ -313,6 +348,7 @@ impl Shared {
         let gone = || no("404 Not Found");
         match (&a.what[..], &a.path[..]) {
             ("GET", "/state") => self.state(a.get("since").parse().unwrap_or(0)),
+            ("GET", "/clock") => json!(far::clock(Instant::now())).into(),
             ("GET", "/lists") => self.ask(Order::Lists).map_or_else(gone, Answer::from),
             ("GET", "/songs") => self.ask(|to| Order::Songs(a.get("list").into(), to)).map_or_else(gone, Answer::from),
             ("GET", "/own") => self.ask(|to| Order::Find(a.get("q").into(), to)).map_or_else(gone, Answer::from),

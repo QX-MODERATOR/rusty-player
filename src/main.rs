@@ -5,6 +5,7 @@ mod desk;
 mod diary;
 mod draw;
 mod ear;
+mod far;
 mod glass;
 mod heed;
 mod history;

@@ -1,6 +1,7 @@
 //! What is heard. Every song is a `Voice`: a thread decodes it, brings it to the rate of the output and to
 //! the speed that was asked for, and keeps half a second ready. One more thread mixes the voices for Windows.
 use crate::{
+    far::{self, Far},
     hush::Hush,
     opus,
     timbre::{Gains, Timbre},
@@ -422,21 +423,15 @@ struct Mix {
     timbre: Timbre,
     /// What it is to be heard with, unless that is what Windows says, and how often that was changed.
     out: (Option<String>, u32),
+    /// Phones that hear it too.
+    far: Far,
 }
 impl Mix {
-    /// Fills `out`, and says which songs ended.
-    fn fill(&mut self, out: &mut [Pair]) -> Vec<u64> {
-        let goal = if self.playing { self.volume * (self.sleep * FRAC_PI_2).sin() } else { 0.0 };
+    /// More of the songs, and which of them ended.
+    fn pull(&mut self, out: &mut [Pair]) -> Vec<u64> {
         let mut ended = vec![];
-        out.fill([0.0; 2]);
-        // A hundredth of a second to be silent, so nothing clicks.
-        let slope = 1.0 / (RATE as f32 * 0.012);
-        let first = self.now;
         let last = self.voices.len().wrapping_sub(1);
         for (n, v) in self.voices.iter_mut().enumerate() {
-            if !self.playing && first == 0.0 {
-                break;
-            }
             let mut f = lock(&v.flow.0);
             if f.seek.is_some() {
                 continue;
@@ -459,12 +454,51 @@ impl Mix {
             }
             v.flow.1.notify_all();
         }
-        while self.seen.len() > SEEN {
+        while self.seen.len() > SEEN + self.far.line.len() + out.len() {
             self.seen.pop_front();
         }
-        if self.playing || first > 0.0 {
-            self.hush.run(out);
+        self.hush.run(out);
+        ended
+    }
+    /// How much could be had at once.
+    fn there(&self) -> usize {
+        let of = |v: &Voice| Some(lock(&v.flow.0)).filter(|f| f.seek.is_none()).map_or(0, |f| f.ready.len());
+        self.voices.iter().map(of).max().unwrap_or(0)
+    }
+    /// The last that was heard; what waits was not.
+    fn seen(&self) -> impl ExactSizeIterator<Item = &Pair> {
+        let end = self.seen.len().saturating_sub(self.far.line.len());
+        self.seen.range(end.saturating_sub(SEEN)..end)
+    }
+    /// The second of the song that is heard, and its length.
+    fn at(&self) -> (f64, f64) {
+        let Some(v) = self.voices.last() else { return (0.0, 0.0) };
+        let f = lock(&v.flow.0);
+        (if f.seek.is_some() { f.at() } else { (f.at() - self.far.line.len() as f64 / RATE as f64 * f.speed).max(0.0) }, f.length)
+    }
+    /// Fills `out`, and says which songs ended.
+    fn fill(&mut self, out: &mut [Pair]) -> Vec<u64> {
+        let goal = if self.playing { self.volume * (self.sleep * FRAC_PI_2).sin() } else { 0.0 };
+        let mut ended = vec![];
+        out.fill([0.0; 2]);
+        // A hundredth of a second to be silent, so nothing clicks.
+        let slope = 1.0 / (RATE as f32 * 0.012);
+        if self.playing || self.now > 0.0 {
+            match self.far.wants(out.len()) {
+                None => ended = self.pull(out),
+                Some(n) => {
+                    // What is not there yet is not waited for, or a new song would begin late.
+                    let mut new = vec![[0.0; 2]; if self.playing { n.min(self.there()) } else { 0 }];
+                    ended = self.pull(&mut new);
+                    if self.playing {
+                        let sleep = (self.sleep * FRAC_PI_2).sin();
+                        self.far.push(&new.iter().map(|s| s.map(|s| soft(s * sleep))).collect::<Vec<_>>());
+                    }
+                    self.far.pull(out);
+                }
+            }
             self.timbre.run(out);
+            self.far.mute(out);
         }
         for o in out.iter_mut() {
             self.now += (goal - self.now).clamp(-slope, slope);
@@ -498,7 +532,8 @@ pub struct Sound {
 }
 impl Sound {
     pub fn new(tell: impl Fn(Heard) + Send + Sync + 'static) -> Sound {
-        let mix = Mix { voices: vec![], playing: false, volume: 0.75, now: 0.0, sleep: 1.0, seen: VecDeque::new(), hush: Hush::new(RATE as f32), timbre: Timbre::new(), out: (None, 0) };
+        let mix =
+            Mix { voices: vec![], playing: false, volume: 0.75, now: 0.0, sleep: 1.0, seen: VecDeque::new(), hush: Hush::new(RATE as f32), timbre: Timbre::new(), out: (None, 0), far: Far::new() };
         let sound = Sound { mix: Arc::new((Mutex::new(mix), Condvar::new())), tell: Arc::new(tell), speed: 1.0, quit: Default::default() };
         let (mix, tell, quit) = (sound.mix.clone(), sound.tell.clone(), sound.quit.clone());
         thread::spawn(move || {
@@ -541,7 +576,13 @@ impl Sound {
         self.with(|m| {
             match blend {
                 Some(s) => m.voices.iter_mut().for_each(|v| v.step = -per(s)),
-                None => m.voices.clear(),
+                None => {
+                    // The end of the one before is still heard, but not of one that was left.
+                    if !m.voices.last().is_some_and(|v| lock(&v.flow.0).told) {
+                        m.far.cut();
+                    }
+                    m.voices.clear();
+                }
             }
             // Twice as fast in as out, or there would be a hole.
             m.voices.push(Voice { id, flow, fade: if blend.is_some() { 0.0 } else { 1.0 }, step: blend.map_or(0.0, |s| per(s / 2.0)), loud, goal: loud });
@@ -552,10 +593,16 @@ impl Sound {
         self.with(|m| {
             m.playing = false;
             m.voices.clear();
+            m.far.cut();
         });
     }
     pub fn play(&self, on: bool) {
-        self.with(|m| m.playing = on);
+        self.with(|m| {
+            if m.playing && !on {
+                m.far.rest();
+            }
+            m.playing = on;
+        });
     }
     pub fn volume(&self, v: f32) {
         self.with(|m| m.volume = v.clamp(0.0, 1.0));
@@ -575,6 +622,18 @@ impl Sound {
             }
         });
     }
+    /// Whether the PC is heard as well as a phone, and how many of those there are.
+    pub fn here(&self, on: bool) {
+        self.with(|m| m.far.here = on);
+    }
+    pub fn far(&self) -> (bool, usize) {
+        let m = lock(&self.mix.0);
+        (m.far.here, m.far.guests())
+    }
+    /// Only the PC again.
+    pub fn alone(&self) {
+        self.with(|m| m.far.part());
+    }
     /// How much louder each band is, in decibels.
     pub fn tint(&self, gains: Gains) {
         self.with(|m| m.timbre.set(gains));
@@ -588,17 +647,20 @@ impl Sound {
     }
     pub fn seek(&self, to: f64) {
         self.flow(|f| f.seek = Some(to.max(0.0)));
+        self.with(|m| m.far.cut());
     }
     pub fn speed(&mut self, by: f64) {
         self.speed = by;
+        let at = self.at().0;
         self.flow(|f| {
-            f.seek = Some(f.at());
+            f.seek = Some(at);
             f.speed = by;
         });
+        self.with(|m| m.far.cut());
     }
     /// Where the song is, and how long it is, in seconds.
     pub fn at(&self) -> (f64, f64) {
-        self.flow(|f| (f.at(), f.length)).unwrap_or_default()
+        lock(&self.mix.0).at()
     }
     pub fn tap(&self) -> Tap {
         Tap(self.mix.clone())
@@ -606,8 +668,8 @@ impl Sound {
     /// What was heard last, for the pictures.
     pub fn seen(&self) -> Vec<Pair> {
         let m = lock(&self.mix.0);
-        let mut all = vec![[0.0; 2]; SEEN - m.seen.len().min(SEEN)];
-        all.extend(&m.seen);
+        let mut all = vec![[0.0; 2]; SEEN - m.seen().len()];
+        all.extend(m.seen());
         all
     }
 }
@@ -618,10 +680,11 @@ impl Tap {
     /// Whether it plays, where it is, and what was heard last.
     pub fn now(&self) -> (bool, f64, Vec<Pair>) {
         let m = lock(&self.0 .0);
-        let (playing, seen) = (m.playing, m.seen.iter().copied().collect());
-        let flow = m.voices.last().map(|v| v.flow.clone());
-        drop(m);
-        (playing, flow.map_or(0.0, |f| lock(&f.0).at()), seen)
+        (m.playing, m.at().0, m.seen().copied().collect())
+    }
+    /// The sound itself, for a phone that makes it be heard.
+    pub fn join(&self) -> far::Guest {
+        lock(&self.0 .0).far.join()
     }
 }
 impl Drop for Sound {
@@ -769,6 +832,8 @@ fn play(mix: &(Mutex<Mix>, Condvar), tell: &dyn Fn(Heard), quit: &AtomicBool) ->
         client.SetEventHandle(signal.0)?;
         let to: IAudioRenderClient = client.GetService()?;
         let room = client.GetBufferSize()?;
+        // It takes a little until it can be heard, in units of 100 nanoseconds.
+        let way = Duration::from_nanos(client.GetStreamLatency().unwrap_or(0).clamp(0, 5_000_000) as u64 * 100);
         loop {
             // Nothing to do: Windows may sleep.
             loop {
@@ -802,13 +867,15 @@ fn play(mix: &(Mutex<Mix>, Condvar), tell: &dyn Fn(Heard), quit: &AtomicBool) ->
                 if WaitForSingleObject(signal.0, 1000) != WAIT_OBJECT_0 {
                     return Err("Windows does not ask for sound".into());
                 }
-                let n = room - client.GetCurrentPadding()?;
+                let before = client.GetCurrentPadding()?;
+                let n = room - before;
                 if n == 0 {
                     continue;
                 }
                 let out = std::slice::from_raw_parts_mut(to.GetBuffer(n)? as *mut Pair, n as usize);
                 let (ended, silent, other) = {
                     let mut m = lock(&mix.0);
+                    m.far.when = Instant::now() + way + Duration::from_secs_f64(before as f64 / RATE as f64);
                     let ended = m.fill(out);
                     (ended, (!m.playing || m.voices.is_empty()) && m.now == 0.0, m.out.1 != turn)
                 };
@@ -909,6 +976,7 @@ mod tests {
             hush: Hush::new(RATE as f32),
             timbre: Timbre::new(),
             out: (None, 0),
+            far: Far::new(),
         };
         ready(&m.voices[0]);
         assert!(matches!(rx.recv().unwrap(), Heard::Ready(1, l) if (l - 3.0).abs() < 0.01));
@@ -942,6 +1010,7 @@ mod tests {
                 hush: Hush::new(RATE as f32),
                 timbre: Timbre::new(),
                 out: (None, 0),
+                far: Far::new(),
             };
             let mut gains = [0.0; crate::timbre::BANDS];
             gains[5] = gain;
@@ -954,6 +1023,43 @@ mod tests {
         std::fs::remove_file(to).unwrap();
         loud[1] /= loud[0];
         assert!(loud[0] > 0.3 && loud[1] < 0.35, "{loud:?}");
+    }
+    #[test]
+    fn a_phone_hears_it_and_the_pc_goes_on() {
+        let to = wav("far", &wave(44100, 500.0, 44100 * 3), 44100);
+        let mut m = Mix {
+            voices: vec![voice(file(to.clone()), |_| ())],
+            playing: true,
+            volume: 0.0,
+            now: 0.0,
+            sleep: 1.0,
+            seen: VecDeque::new(),
+            hush: Hush::new(RATE as f32),
+            timbre: Timbre::new(),
+            out: (None, 0),
+            far: Far::new(),
+        };
+        ready(&m.voices[0]);
+        let mut out = vec![[0.0; 2]; 4800];
+        m.fill(&mut out);
+        let phone = m.far.join();
+        for _ in 0..5 {
+            ready(&m.voices[0]);
+            m.fill(&mut out);
+        }
+        // Where it is, is what is heard here, not what the phone knows already.
+        assert!((m.at().0 - 0.6).abs() < 0.001, "{}", m.at().0);
+        let all: Vec<_> = phone.from.try_iter().collect();
+        let n: u32 = all.iter().map(|b| u32::from_le_bytes(b[..4].try_into().unwrap())).sum();
+        assert!(n as usize == 24000 + far::LATE && m.far.line.len() == far::LATE, "{n}");
+        // The phone hears it although the PC is silent.
+        assert!(strength(&out) == 0.0 && all.iter().any(|b| b[12..].iter().any(|b| *b != 0)));
+        // Paused, nothing is lost.
+        m.playing = false;
+        m.far.rest();
+        m.fill(&mut out);
+        assert!(m.far.line.len() == far::LATE);
+        std::fs::remove_file(to).unwrap();
     }
     #[test]
     fn songs_are_equally_loud() {
@@ -994,6 +1100,7 @@ mod tests {
             hush: Hush::new(RATE as f32),
             timbre: Timbre::new(),
             out: (None, 0),
+            far: Far::new(),
         };
         m.voices.iter().for_each(ready);
         m.voices[0].step = -1.0 / 9600.0;

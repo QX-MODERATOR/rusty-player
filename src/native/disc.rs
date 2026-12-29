@@ -1960,7 +1960,10 @@ impl Player {
             self.thought = None;
             self.fill_crate();
         }
+        // The large window has the song already.
+        let aside = self.sight && !self.window.is_minimized() && (self.full || self.window.is_maximized());
         if let Some(d) = &mut self.desk {
+            d.aside = aside;
             if let Some(seen) = d.look() {
                 d.view.set_seen(seen);
             }
