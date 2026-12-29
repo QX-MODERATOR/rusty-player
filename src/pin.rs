@@ -1,13 +1,17 @@
 //! The button in the taskbar. Windows asks the user itself, and says no to programs that are not in the
 //! start menu, that have no name of their own there, or whose window is not in front.
 use crate::Action;
-use std::sync::OnceLock;
+use std::{
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
 use tao::event_loop::EventLoopProxy;
 use windows::{
-    core::{factory, Interface, Result, GUID, HSTRING, PCWSTR},
+    core::{factory, Interface, Result, GUID, HSTRING},
     Win32::{
         Foundation::{E_ACCESSDENIED, PROPERTYKEY},
-        System::Com::{CoCreateInstance, IPersistFile, StructuredStorage::PROPVARIANT, CLSCTX_INPROC_SERVER},
+        System::Com::{CoCreateInstance, IPersistFile, StructuredStorage::PROPVARIANT, CLSCTX_INPROC_SERVER, STGM_READ},
+        System::Ole::OleInitialize,
         UI::Shell::{FOLDERID_Programs, IShellLinkW, PropertiesSystem::IPropertyStore, SHGetKnownFolderPath, SetCurrentProcessExplicitAppUserModelID, ShellLink, KF_FLAG_DEFAULT},
     },
     UI::Shell::{ITaskbarManagerDesktopAppSupportStatics, TaskbarManager},
@@ -43,6 +47,41 @@ fn manager() -> Result<TaskbarManager> {
 }
 /// An entry in the start menu that leads to where this program is now.
 pub fn enter() -> Result<()> {
+    write(&entry()?)
+}
+/// Have one before there is a window: whatever draws a taskbar takes the logo from there, and some ask only once. One
+/// that leads to a program which is still there stays as it is.
+pub fn enter_first() {
+    if cfg!(debug_assertions) {
+        return;
+    }
+    // Nobody has asked for this yet, so early.
+    let _ = unsafe { OleInitialize(None) };
+    let done = entry().and_then(|at| if leads(&at) { Ok(()) } else { write(&at) });
+    if let Err(e) = done {
+        eprintln!("Not in the start menu {e}");
+    }
+}
+fn entry() -> Result<PathBuf> {
+    unsafe {
+        let programs = SHGetKnownFolderPath(&FOLDERID_Programs, KF_FLAG_DEFAULT, None)?;
+        let at = PathBuf::from(programs.to_string().unwrap_or_default()).join(format!("{}.lnk", own().1));
+        windows::Win32::System::Com::CoTaskMemFree(Some(programs.0 as _));
+        Ok(at)
+    }
+}
+/// Whether there is a link that leads to a file.
+fn leads(at: &Path) -> bool {
+    let to = || unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        link.cast::<IPersistFile>()?.Load(&HSTRING::from(at), STGM_READ)?;
+        let mut to = [0; 1024];
+        link.GetPath(&mut to, std::ptr::null_mut(), 0)?;
+        Result::Ok(String::from_utf16_lossy(&to).trim_end_matches('\0').to_owned())
+    };
+    at.exists() && to().is_ok_and(|to| Path::new(&to).is_file())
+}
+fn write(at: &Path) -> Result<()> {
     unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         let exe = HSTRING::from(std::env::current_exe().unwrap_or_default().as_path());
@@ -52,10 +91,7 @@ pub fn enter() -> Result<()> {
         let about: IPropertyStore = link.cast()?;
         about.SetValue(&LINK_ID, &PROPVARIANT::from(own().0))?;
         about.Commit()?;
-        let programs = SHGetKnownFolderPath(&FOLDERID_Programs, KF_FLAG_DEFAULT, None)?;
-        let file = HSTRING::from(format!("{}\\{}.lnk", programs.to_string().unwrap_or_default(), own().1));
-        windows::Win32::System::Com::CoTaskMemFree(Some(programs.0 as _));
-        link.cast::<IPersistFile>()?.Save(PCWSTR(file.as_ptr()), true)
+        link.cast::<IPersistFile>()?.Save(&HSTRING::from(at), true)
     }
 }
 /// Whether Windows would let the user decide now.
@@ -69,4 +105,20 @@ pub fn ask(player: EventLoopProxy<Action>) -> Result<()> {
         return Err(E_ACCESSDENIED.into());
     }
     manager.RequestPinCurrentAppAsync()?.when(move |pinned| drop(player.send_event(Action::Pinned(pinned.unwrap_or(false)))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_link_leads_to_a_program_that_is_there() {
+        let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
+        let at = std::env::temp_dir().join(format!("rusty-link-{}.lnk", std::process::id()));
+        assert!(!leads(&at));
+        write(&at).unwrap();
+        assert!(leads(&at));
+        std::fs::write(&at, b"no link").unwrap();
+        assert!(!leads(&at));
+        std::fs::remove_file(&at).unwrap();
+    }
 }

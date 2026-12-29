@@ -2337,6 +2337,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
         })
         .build();
     let proxy = events.create_proxy();
+    pin::enter_first();
     let logo = tao::window::Icon::from_resource(1, None).ok();
     let window = WindowBuilder::new()
         .with_decorations(false)
