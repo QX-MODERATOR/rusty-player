@@ -26,6 +26,7 @@ impl Player {
         let mut old: HashMap<PathBuf, Track> = std::mem::take(&mut self.files).into_iter().map(|t| (t.path.clone(), t)).collect();
         self.files = queue.into_iter().chain(more).map(|p| old.remove(&p).unwrap_or_else(|| Track::new(p))).collect();
         self.lies.take();
+        self.afar.lists += 1;
         self.dirty = true;
         if self.files.iter().map(|t| &t.path).ne(&was) {
             let at: HashMap<&PathBuf, usize> = self.files.iter().enumerate().rev().map(|(i, t)| (&t.path, i)).collect();
@@ -49,7 +50,7 @@ impl Player {
         let at: HashMap<&PathBuf, usize> = self.files.iter().enumerate().rev().map(|(i, t)| (&t.path, i)).collect();
         all.iter().filter_map(|p| at.get(p).copied()).collect()
     }
-    fn on_shelf(&self, s: Shelf) -> Vec<usize> {
+    pub(super) fn on_shelf(&self, s: Shelf) -> Vec<usize> {
         let counted = || {
             let all = self.files.iter().enumerate().map(|(i, t)| (i, self.plays.count(&remote::id(&t.path))));
             let mut all: Vec<_> = all.filter(|(_, c)| c.0 > 0).collect();
@@ -103,7 +104,7 @@ impl Player {
         self.from = s;
         self.prefs.set("from", self.key_of(s));
     }
-    fn key_of(&self, s: Shelf) -> String {
+    pub(super) fn key_of(&self, s: Shelf) -> String {
         match s {
             Shelf::Queue => String::new(),
             Shelf::Loved => "loved".into(),
@@ -114,18 +115,25 @@ impl Player {
     }
     /// The list it played from when it was closed.
     pub(super) fn shelf_again(&mut self) {
-        let key = self.prefs.all["from"].as_str().unwrap_or_default().to_owned();
-        let all = [Shelf::Loved, Shelf::Most, Shelf::Rested].into_iter().chain((0..self.lists.own().len()).map(Shelf::Own));
-        let Some(s) = all.into_iter().find(|s| self.key_of(*s) == key) else { return };
+        let Some(s) = self.shelf_of(self.prefs.all["from"].as_str().unwrap_or_default()) else { return };
         (self.shelf, self.from) = (s, s);
-        self.freeze();
+        self.freeze(&self.lies());
     }
-    fn freeze(&mut self) {
-        self.frozen = self.lies().iter().map(|i| self.files[*i].path.clone()).collect();
+    pub(super) fn shelves(&self) -> Vec<Shelf> {
+        [Shelf::Queue, Shelf::Loved, Shelf::Most, Shelf::Rested].into_iter().chain((0..self.lists.own().len()).map(Shelf::Own)).collect()
+    }
+    pub(super) fn shelf_of(&self, key: &str) -> Option<Shelf> {
+        self.shelves().into_iter().find(|s| self.key_of(*s) == key)
+    }
+    fn freeze(&mut self, all: &[usize]) {
+        self.frozen = all.iter().map(|i| self.files[*i].path.clone()).collect();
     }
     pub(super) fn play_row(&mut self, i: usize) {
-        self.comes_from(self.shelf);
-        self.freeze();
+        self.play_from(self.shelf, &self.lies(), i);
+    }
+    pub(super) fn play_from(&mut self, s: Shelf, all: &[usize], i: usize) {
+        self.comes_from(s);
+        self.freeze(all);
         if self.now == Some(i) {
             self.play(!self.playing);
         } else {
@@ -137,7 +145,7 @@ impl Player {
         let all = self.lies();
         let Some(first) = all.first().copied() else { return };
         self.comes_from(self.shelf);
-        self.freeze();
+        self.freeze(&all);
         self.shuffled = shuffled;
         self.before.clear();
         let i = if shuffled { self.draw_lot(usize::MAX).unwrap_or(first) } else { first };

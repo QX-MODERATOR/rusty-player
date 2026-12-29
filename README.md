@@ -19,6 +19,7 @@
 - **A record in three dimensions** in the window, and **on your desktop**, behind your windows, that turns and glows with the music. Put the needle on to play and take it off to pause, turn the record to another part of the song, double-click to keep a moment, scroll to flick through what you played last. *Settings → Show on desktop* turns it off, and *Show over windows* lays it over other programs, clear of their buttons. Its words turn dark or light with what is behind them; for that the program looks at the brightness of that part of the screen, which never leaves your PC.
 - **Updates itself,** never in the middle of a song. You can turn that off.
 - **Favourites and playlists.** A heart on every song, playlists of your own from its menu, and lists that make themselves: *Most played* and *Not heard for a month*. The name above the queue opens them all.
+- **Your phone is the remote,** if you want. *Settings → Phone remote* shows a code; scan it, and the browser of the phone has the cover, playlists, volume and the search. Nothing has to be installed.
 - **Suggests what could come next** from your queue: what fits, what you forgot and what you never played.
 - **Remembers your place**, to the second.
 - **Looks the way you like.** Light and dark, three accents, glass, and a toolbar you can arrange.
@@ -68,6 +69,8 @@ There is no account and no telemetry. These are asked over the internet, and nob
 **Your Chrome history** is read only after you click *Allow*, and only while you have its window open. A copy of the history file is made in the folder below, only the YouTube and Spotify pages are read from it, and it is deleted right after. Nothing of it is kept or sent, except the songs you add or play, and the numbers of uncertain videos if you click *Let YouTube sort these*. *Stop reading* takes the permission back.
 
 What you played is counted on your computer only, for the suggestions and the lists that make themselves. *Settings → Suggest songs* turns that off and forgets it. How long you listened to each song on each day is written down there as well, for a look back at your year; *Settings → Remember listening time* turns that off and deletes it. Everything is kept in `%LOCALAPPDATA%\Rusty Player Native`, and what the player before 0.1.16 had in `%LOCALAPPDATA%\Rusty Player`; delete both folders to remove it all.
+
+**The phone remote** is off until you switch it on. Then the player answers in your own network, and only phones that scanned the code; they get names, covers and lists of songs, never where the files are. What is sent there is not encrypted, so use it at home and not in a foreign Wi-Fi. *New code* locks out all phones that had the old one.
 
 **If the player fails,** it writes down where, and shows you that report the next time it opens. It is never sent anywhere. You can save or copy it and give it to somebody yourself; your user name is taken out, but names of songs may be in it, so read it first.
 

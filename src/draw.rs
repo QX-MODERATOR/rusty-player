@@ -77,6 +77,7 @@ pub fn icon(name: &str) -> &'static str {
         "playlist" => "M3 6h14M3 12h9M3 18h7M18 11v8M14 15h8",
         "plus" => "M12 5v14M5 12h14",
         "chart" => "M5 20v-6M12 20V5M19 20V10",
+        "phone" => "M8 3h8q2 0 2 2v14q0 2-2 2H8q-2 0-2-2V5q0-2 2-2ZM11 18h2",
         "searchIcon" => "M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6",
         "remove" => "M6 6l12 12M18 6 6 18",
         "tick" => "m5 12.500 4.500 4.500L19 7.500",
@@ -280,6 +281,36 @@ pub fn decode(bytes: &[u8], side: u32) -> Result<Vec<u8>> {
         let part = WICRect { X: ((sw - side) / 2) as i32, Y: ((sh - side) / 2) as i32, Width: side as i32, Height: side as i32 };
         to.CopyPixels(&part, side * 4, &mut out)?;
         Ok(out)
+    }
+}
+
+/// Such pixels as a picture that is quick to send.
+pub fn jpeg(pixels: &[u8], side: u32) -> Result<Vec<u8>> {
+    unsafe {
+        let all: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let picture = all.CreateBitmapFromMemory(side, side, &GUID_WICPixelFormat32bppBGR, side * 4, pixels)?;
+        let out = windows::Win32::UI::Shell::SHCreateMemStream(None).ok_or_else(Error::empty)?;
+        let coder = all.CreateEncoder(&GUID_ContainerFormatJpeg, std::ptr::null())?;
+        coder.Initialize(&out, WICBitmapEncoderNoCache)?;
+        let mut page = None;
+        coder.CreateNewFrame(&mut page, std::ptr::null_mut())?;
+        let page = page.ok_or_else(Error::empty)?;
+        page.Initialize(None)?;
+        page.SetSize(side, side)?;
+        let mut kind = GUID_WICPixelFormat24bppBGR;
+        page.SetPixelFormat(&mut kind)?;
+        let to = all.CreateFormatConverter()?;
+        to.Initialize(&picture, &kind, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
+        page.WriteSource(&to, std::ptr::null())?;
+        page.Commit()?;
+        coder.Commit()?;
+        let mut long = 0;
+        out.Seek(0, windows::Win32::System::Com::STREAM_SEEK_END, Some(&mut long))?;
+        out.Seek(0, windows::Win32::System::Com::STREAM_SEEK_SET, None)?;
+        let (mut bytes, mut got) = (vec![0u8; long as usize], 0);
+        out.Read(bytes.as_mut_ptr() as _, long as u32, Some(&mut got)).ok()?;
+        bytes.truncate(got as usize);
+        Ok(bytes)
     }
 }
 

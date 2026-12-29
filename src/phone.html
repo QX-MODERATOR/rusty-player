@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#141110">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Rusty Music">
+<link rel="apple-touch-icon" href="/icon.png"><link rel="icon" href="/icon.png">
+<title>Rusty Music</title>
+<style>
+*{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
+:root{--accent:#ffab6b;--dim:rgba(255,255,255,.62)}
+html,body{height:100%;overflow:hidden;background:#141110;color:#fff;font:16px/1.35 -apple-system,"Segoe UI",Roboto,sans-serif;-webkit-user-select:none;user-select:none;overscroll-behavior:none}
+button,input{font:inherit;color:inherit;background:none;border:0;padding:0}
+button{cursor:pointer;touch-action:manipulation;transition:transform .16s,opacity .2s,color .25s}
+button:active{transform:scale(.88)}
+button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+svg{width:1em;height:1em;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;display:block}
+svg.full{fill:currentColor}
+.back{position:fixed;inset:-60px;background-size:cover;background-position:center;filter:blur(50px) saturate(1.5) brightness(.5);opacity:0;transition:opacity 1s}
+.back.on{opacity:1}
+main{position:relative;height:100%;max-width:480px;margin:auto;display:flex;flex-direction:column;padding:calc(env(safe-area-inset-top) + 14px) 26px calc(env(safe-area-inset-bottom) + 18px)}
+.from{text-align:center;color:var(--dim);font-size:13px;height:20px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.art{flex:1;min-height:0;display:grid;place-items:center;padding:14px 0}
+.art div{height:100%;max-height:min(100%,calc(100vw - 52px),428px);aspect-ratio:1;max-width:100%;border-radius:18px;background:#ffffff14 center/cover;box-shadow:0 22px 55px rgba(0,0,0,.5);transition:transform .5s cubic-bezier(.22,1,.36,1),background-image .4s}
+.still .art div{transform:scale(.86)}
+.name{display:flex;align-items:center;gap:14px;margin-bottom:14px}
+.name>div{flex:1;min-width:0}
+h1,h2{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+h1{font-size:22px;font-weight:650}
+h2{font-size:17px;font-weight:400;color:var(--dim);min-height:23px}
+.heart{font-size:28px;padding:8px;margin:-8px;color:var(--dim)}
+.on.heart{color:#ff375f}
+.on.heart svg{fill:currentColor;animation:pop .4s}
+@keyframes pop{40%{transform:scale(1.35)}}
+.slide{position:relative;height:30px;touch-action:none;cursor:pointer}
+.slide i{position:absolute;left:0;right:0;top:12px;height:6px;border-radius:3px;background:#ffffff30;overflow:hidden;transition:transform .2s}
+.slide.held i{transform:scaleY(1.7)}
+.slide b{display:block;height:100%;width:100%;background:#fff;transform-origin:0 0;transform:scaleX(0)}
+.times{display:flex;justify-content:space-between;font-size:12px;color:var(--dim);font-variant-numeric:tabular-nums;margin-top:-3px}
+.keys{display:flex;justify-content:space-between;align-items:center;margin:12px 0 14px;font-size:34px}
+.keys button{padding:6px}
+.keys .side{font-size:23px;color:var(--dim);position:relative}
+.keys .side.on{color:var(--accent)}
+.side.one::after{content:"1";position:absolute;right:0;top:0;font-size:11px;font-weight:700}
+.play{width:74px;height:74px;border-radius:50%;background:#fff;color:#141110;display:grid;place-items:center}
+.loud{display:flex;align-items:center;gap:12px;color:var(--dim);font-size:19px}
+.loud .slide{flex:1}
+.open{margin:12px auto 0;display:flex;gap:8px;align-items:center;font-size:14px;font-weight:600;padding:10px 20px;border-radius:22px;background:#ffffff1f}
+.sheet{position:fixed;inset:0;background:#1b1715;transform:translateY(102%);visibility:hidden;transition:transform .42s cubic-bezier(.22,1,.36,1),visibility 0s .42s;display:flex;flex-direction:column;padding-top:env(safe-area-inset-top)}
+.sheet.up{transform:none;visibility:visible;transition-delay:0s}
+.sheet>*{width:100%;max-width:560px;margin-left:auto;margin-right:auto}
+.top{display:flex;align-items:center;padding:14px 18px 8px;gap:10px}
+.top strong{flex:1;font-size:22px}
+.top button{color:var(--accent);font-weight:600;padding:6px}
+.look{padding:4px 18px 10px}
+.look input{width:100%;height:42px;border-radius:12px;background:#ffffff1a;padding:0 14px;font-size:16px;outline:0;-webkit-user-select:text;user-select:text}
+.look input::placeholder{color:var(--dim)}
+.tabs{display:flex;gap:8px;overflow-x:auto;padding:0 18px 10px;scrollbar-width:none;flex:none}
+.tabs::-webkit-scrollbar{display:none}
+.tabs button{flex:none;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:8px 15px;border-radius:19px;background:#ffffff1a;font-size:14px;font-weight:550;transition:background .25s,color .25s}
+.tabs .on{background:var(--accent);color:#1d1006}
+ul{list-style:none;padding:0 10px calc(env(safe-area-inset-bottom) + 16px);overflow-y:auto;flex:1;-webkit-overflow-scrolling:touch}
+li{display:flex;align-items:center;gap:12px;padding:7px 8px;border-radius:12px;height:62px;content-visibility:auto;contain-intrinsic-height:62px}
+li:active{background:#ffffff14}
+li>span{width:46px;height:46px;border-radius:9px;background:#ffffff14 center/cover;flex:none;display:grid;place-items:center;color:var(--dim)}
+li>div{flex:1;min-width:0}
+li p{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:550}
+li small{display:block;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
+li.on p{color:var(--accent)}
+li em{color:#ff375f;font-size:16px}
+li em svg{fill:currentColor}
+.say{padding:40px 30px;text-align:center;color:var(--dim)}
+.gone{position:fixed;inset:0;display:none;place-items:center;text-align:center;padding:40px;background:#141110ee}
+.away .gone{display:grid}
+.gone p{color:var(--dim);margin-top:8px}
+@media (max-height:600px){.play{width:58px;height:58px}.keys{margin:4px 0}.open{margin-top:4px}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+<body class="still">
+<div class="back" id="back"></div>
+<main>
+<div class="from" id="from"></div>
+<div class="art"><div id="art"></div></div>
+<div class="name"><div><h1 id="title" dir="auto">Rusty Music</h1><h2 id="artist" dir="auto"></h2></div><button class="heart" id="heart" aria-label="Favourite"><svg viewBox="0 0 24 24"><path d="M12 20.500C5 15.500 3 12 3 8.800C3 6 5 4 7.500 4C9.500 4 11 5 12 6.800C13 5 14.500 4 16.500 4C19 4 21 6 21 8.800C21 12 19 15.500 12 20.500Z"/></svg></button></div>
+<div class="slide" id="seek" role="slider" aria-label="Position"><i><b></b></i></div>
+<div class="times"><span id="at">0:00</span><span id="end">0:00</span></div>
+<div class="keys">
+<button class="side" id="shuffle" aria-label="Shuffle"><svg viewBox="0 0 24 24"><path d="M3 6h3c5 0 7 12 12 12h3m-3-3 3 3-3 3M3 18h3q2 0 4-3m4-6q2-3 4-3h3m-3-3 3 3-3 3"/></svg></button>
+<button id="prev" aria-label="Previous"><svg class="full" viewBox="0 0 24 24"><path d="M19 5v14L8 12ZM5 5v14"/></svg></button>
+<button class="play" id="play" aria-label="Play or pause"><svg class="full" viewBox="0 0 24 24"><path id="sign" d="M8 5l11 7-11 7Z"/></svg></button>
+<button id="next" aria-label="Next"><svg class="full" viewBox="0 0 24 24"><path d="M5 5v14l11-7ZM19 5v14"/></svg></button>
+<button class="side" id="repeat" aria-label="Repeat"><svg viewBox="0 0 24 24"><path d="M17 2l4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4M21 13v2a3 3 0 0 1-3 3H3"/></svg></button>
+</div>
+<div class="loud"><svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9Z"/></svg><div class="slide" id="loud" role="slider" aria-label="Volume"><i><b></b></i></div><svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 4V5L7 9ZM16 9q2 3 0 6M19 6q4 6 0 12"/></svg></div>
+<button class="open" id="open"><svg viewBox="0 0 24 24"><path d="M3 5h18M3 12h10M3 19h10M17 10l5 4-5 4Z"/></svg>Songs</button>
+</main>
+<section class="sheet" id="sheet" aria-label="Songs">
+<div class="top"><strong>Songs</strong><button id="done">Done</button></div>
+<form class="look" id="look"><input id="find" type="search" enterkeyhint="search" placeholder="Search your songs, or any song" autocomplete="off" dir="auto"></form>
+<div class="tabs" id="tabs"></div>
+<ul id="list"></ul>
+</section>
+<div class="gone"><div><h1 id="why">Looking for the player…</h1><p id="hint"></p></div></div>
+<script>
+'use strict'
+const $=id=>document.getElementById(id),key=location.hash.slice(1)
+const ask=(path,more)=>fetch(path,{...more,headers:{'X-Key':key}})
+const tell=what=>ask('/do',{method:'POST',body:JSON.stringify(what)}).catch(()=>{})
+let now={},since=0,got=performance.now(),list='',songs=[],lists=[],found=null,shown='',turn=0
+const clock=s=>{s=Math.max(0,Math.floor(s||0));return `${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`}
+const at=()=>Math.min((now.at||0)+(now.playing?(performance.now()-got)/1000*(now.speed||1):0),now.length||0)
+const away=(why,hint)=>{$('why').textContent=why;$('hint').textContent=hint;document.body.classList.add('away')}
+
+const covers=new Map
+async function cover(song,side){
+  const k=song+side
+  if(!covers.has(k))covers.set(k,ask(`/cover?song=${encodeURIComponent(song)}&side=${side}`).then(async r=>r.ok?URL.createObjectURL(await r.blob()):'').catch(()=>''))
+  const url=await covers.get(k)
+  if(!url)covers.delete(k)
+  return url
+}
+// The finger moves it; until then the player does.
+function slide(el,moved,let_go){
+  const bar=el.querySelector('b');let held=false,part=0
+  const put=v=>{part=Math.min(1,Math.max(0,v));bar.style.transform=`scaleX(${part})`;el.setAttribute('aria-valuenow',Math.round(part*100))}
+  const from=e=>{const r=el.getBoundingClientRect();put((e.clientX-r.left)/r.width);moved(part)}
+  el.addEventListener('pointerdown',e=>{held=true;el.classList.add('held');el.setPointerCapture(e.pointerId);from(e)})
+  el.addEventListener('pointermove',e=>held&&from(e))
+  const end=ok=>()=>{if(!held)return;held=false;el.classList.remove('held');if(ok)let_go(part)}
+  el.addEventListener('pointerup',end(true));el.addEventListener('pointercancel',end(false))
+  return v=>held||put(v)
+}
+const seek=slide($('seek'),p=>$('at').textContent=clock(p*now.length),p=>{now.at=p*now.length;got=performance.now();tell({do:'seek',to:now.at})})
+let last=0
+const loud=slide($('loud'),p=>{if(performance.now()-last>70){last=performance.now();tell({do:'volume',to:p})}},p=>{now.volume=p;tell({do:'volume',to:p})})
+function tick(){
+  if(!$('seek').classList.contains('held')){seek(now.length?at()/now.length:0);$('at').textContent=clock(at())}
+}
+setInterval(tick,250)
+function show(){
+  document.body.classList.toggle('still',!now.playing)
+  $('title').textContent=now.title||'Nothing is on';$('artist').textContent=now.artist||''
+  $('from').textContent=now.from||'';$('end').textContent=clock(now.length)
+  $('sign').setAttribute('d',now.playing?'M7 5h3v14H7ZM14 5h3v14h-3Z':'M8 5l11 7-11 7Z')
+  $('heart').classList.toggle('on',!!now.loved);$('heart').style.visibility=now.song?'':'hidden'
+  $('shuffle').classList.toggle('on',!!now.shuffled)
+  $('repeat').classList.toggle('on',now.repeat>0);$('repeat').classList.toggle('one',now.repeat==2)
+  if(now.accent)document.documentElement.style.setProperty('--accent',now.accent)
+  loud(now.volume||0);tick()
+  const art=(now.song||'')+' '+now.art
+  if(art!==shown){
+    if(shown&&shown.split(' ')[0]===now.song)covers.delete(now.song+'700')
+    shown=art
+    if(now.song)cover(now.song,700).then(u=>{if(art===shown&&u){$('art').style.backgroundImage=$('back').style.backgroundImage=`url(${u})`;$('back').classList.add('on')}})
+    for(const li of $('list').children)li.classList.toggle('on',li.dataset.song===now.song)
+  }
+}
+async function follow(){
+  for(;;){
+    if(document.hidden){await new Promise(r=>document.addEventListener('visibilitychange',r,{once:true}));since=0}
+    try{
+      const stop=new AbortController,late=setTimeout(()=>stop.abort(),35000)
+      const r=await ask('/state?since='+since,{signal:stop.signal});clearTimeout(late)
+      if(r.status===401)return away('This code is no longer valid','Scan the new one: in Rusty Music, Settings → Phone remote.')
+      const v=await r.json()
+      const other=v.lists!==now.lists
+      now=v;since=v.version;got=performance.now();document.body.classList.remove('away');show()
+      if(other&&$('sheet').classList.contains('up'))load()
+    }catch{since=0;away('Looking for the player…','Rusty Music has to be open on your PC, and both in the same network.');await new Promise(r=>setTimeout(r,1500))}
+  }
+}
+const seen=new IntersectionObserver(all=>{for(const e of all)if(e.isIntersecting){seen.unobserve(e.target);cover(e.target.dataset.song,96).then(u=>{if(u)e.target.firstChild.style.backgroundImage=`url(${u})`})}},{root:$('list'),rootMargin:'300px'})
+const heart=()=>{const e=document.createElement('em');e.append($('heart').firstElementChild.cloneNode(true));return e}
+function row(s,act){
+  const li=document.createElement('li'),pic=document.createElement('span'),d=document.createElement('div'),p=document.createElement('p'),a=document.createElement('small')
+  p.textContent=s.title;a.textContent=s.artist||'';p.dir=a.dir='auto';d.append(p);if(s.artist)d.append(a)
+  li.append(pic,d);if(s.loved)li.append(heart())
+  if(s.id){li.dataset.song=s.id;li.classList.toggle('on',s.id===now.song);seen.observe(li)}else pic.textContent='♪'
+  li.onclick=act;li.tabIndex=0;li.onkeydown=e=>e.key==='Enter'&&act();return li
+}
+const say=what=>{const d=document.createElement('p');d.className='say';d.textContent=what;return d}
+function fill(){
+  seen.disconnect()
+  const q=$('find').value.trim().toLowerCase()
+  if(found)return $('list').replaceChildren(...(found.length?found.map(s=>row(s,()=>{tell({do:'found',...s});close()})):[say('Nothing was found')]))
+  const some=songs.filter(s=>!q||(s.title+' '+s.artist).toLowerCase().includes(q))
+  const all=some.map(s=>row(s,()=>tell({do:'song',song:s.id,list})))
+  if(q)all.push(say('Press search on the keyboard to look for it on YouTube'))
+  $('list').replaceChildren(...(all.length?all:[say('No songs here')]))
+}
+function tabs(){
+  const x=$('tabs').scrollLeft
+  $('tabs').replaceChildren(...lists.map(l=>{const b=document.createElement('button');b.textContent=l.name;b.dir='auto';b.classList.toggle('on',!found&&l.key===list);b.onclick=()=>{b.scrollIntoView({behavior:'smooth',inline:'center',block:'nearest'});list=l.key;found=null;$('find').value='';$('list').scrollTop=0;load()};return b}))
+  $('tabs').scrollLeft=x
+}
+async function load(){
+  const mine=++turn
+  try{
+    const some=await(await ask('/lists')).json()
+    if(!some.some(l=>l.key===list))list=''
+    const all=await(await ask('/songs?list='+encodeURIComponent(list))).json()
+    if(mine!==turn)return
+    lists=some;songs=all;tabs();fill()
+  }catch{}
+}
+const close=()=>{$('sheet').classList.remove('up');$('find').blur()}
+$('open').onclick=()=>{$('sheet').classList.add('up');load()}
+$('done').onclick=close
+$('find').oninput=()=>{turn++;found=null;tabs();fill()}
+$('look').onsubmit=async e=>{
+  e.preventDefault();const q=$('find').value.trim();if(!q)return
+  const mine=++turn;$('find').blur();seen.disconnect();$('list').replaceChildren(say('Searching…'))
+  let all=[];try{const r=await ask('/find?q='+encodeURIComponent(q));if(r.ok)all=await r.json()}catch{}
+  if(mine===turn){found=all;tabs();fill()}
+}
+$('play').onclick=()=>{now.at=at();got=performance.now();now.playing=!now.playing;show();tell({do:now.playing?'play':'pause'})}
+$('heart').onclick=()=>{now.loved=!now.loved;show();tell({do:'heart',song:now.song})}
+for(const k of['prev','next','shuffle','repeat'])$(k).onclick=()=>tell({do:k})
+if(key)follow();else away('Scan the code','In Rusty Music on your PC: Settings → Phone remote.')
+</script>
+</body>
+</html>

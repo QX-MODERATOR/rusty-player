@@ -17,6 +17,7 @@ mod name;
 mod native;
 mod online;
 mod opus;
+mod phone;
 mod pin;
 mod power;
 mod remote;
@@ -304,6 +305,8 @@ enum Action {
     Shades,
     /// What the pointer does to the record on the desktop, and how far the wheel was turned.
     Hand(&'static str, i32),
+    /// What a phone wants.
+    Phone(phone::Order),
     /// Where that record can be touched.
     Reach(Vec<[f64; 5]>),
 }

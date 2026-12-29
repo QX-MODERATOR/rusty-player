@@ -1,4 +1,5 @@
 //! The player without a page: its window is drawn by `draw`, its songs are played by `sound`.
+mod afar;
 mod cards;
 mod disc;
 mod film;
@@ -375,6 +376,8 @@ struct Player {
     lies: RefCell<Option<Rc<Vec<usize>>>>,
     /// Where the song is in the list it came from.
     place: usize,
+    /// The phones.
+    afar: afar::Afar,
     diary: Option<(PathBuf, crate::diary::Diary)>,
     /// What was left when it ended badly.
     fell: Option<String>,
@@ -2475,6 +2478,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
         frozen: vec![],
         lies: RefCell::default(),
         place: 0,
+        afar: Default::default(),
         diary: None,
         fell,
         now: None,
@@ -2561,6 +2565,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
     };
     p.line_up(files.into_iter().filter(|p| kind(p).is_some()).collect());
     p.shelf_again();
+    p.phone_changed();
     p.find_covers();
     p.sound.volume(volume);
     p.picture(Path::new(""), 64);
@@ -2676,7 +2681,9 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                     p.fresh = true;
                     p.again(1 << HEAD | 1 << SCOPE | 1 << ROWS | 1 << NEXT);
                 }
+                Action::Phone(what) => p.obey(what),
                 Action::Cover(path) => {
+                    p.afar.arts += 1;
                     *p.covers.1.lock().unwrap() = None;
                     p.pictures.retain(|k, _| k.0 != path);
                     let old: Vec<_> = p.asked.iter().filter(|k| k.0 == path).cloned().collect();
@@ -2829,6 +2836,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                 p.chars(&typed);
                 p.run_news();
                 p.tell_fall();
+                p.tell_phone();
                 if p.library.offer.is_some_and(|t| t <= Instant::now()) {
                     p.offer_chrome();
                 }

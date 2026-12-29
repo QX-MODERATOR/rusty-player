@@ -85,6 +85,8 @@ pub(super) enum Do {
     Report,
     CopyReport,
     SaveReport,
+    Phone,
+    NewCode,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Act {
@@ -193,6 +195,8 @@ pub(super) enum What {
         fields: [Field; 2],
         on: usize,
     },
+    /// The code for a phone.
+    Phone,
     Clear,
     /// A playlist goes.
     Drop(usize),
@@ -511,6 +515,7 @@ impl Player {
                 What::Queue { .. } => me.draw_menu(g, a, y, None, None, &me.queue_menu(), &mut spots),
                 What::Details { path, rows } => me.draw_details(g, a, y, path, rows, thumb.as_deref(), &mut spots),
                 What::Rename { path, known, fields, on } => me.draw_rename(g, a, web::of(path).is_some(), *known, fields, *on, &mut spots),
+                What::Phone => me.draw_phone(g, a, y, &mut spots),
                 What::Clear => me.draw_clear(g, a, None, &mut spots),
                 What::Drop(n) => me.draw_clear(g, a, Some(*n), &mut spots),
                 What::Shelves { .. } => me.draw_menu(g, a, y, None, None, &me.shelves_menu(), &mut spots),
@@ -559,6 +564,7 @@ impl Player {
             What::Queue { at } => near(*at, 236.0, 12.0 + menu_high(&self.queue_menu())),
             What::Details { rows, .. } => middle(380.0, 16.0 + 38.0 + 100.0 + self.facts_high(rows, 380f32.min(w - 32.0)) + 32.0 + 44.0),
             What::Rename { known, .. } => middle(380.0, 16.0 + 40.0 + if *known { 30.0 } else { 0.0 } + 2.0 * 74.0 + 36.0 + 18.0),
+            What::Phone => middle(320.0, self.phone_high(320f32.min(w - 32.0)).1),
             What::Clear | What::Drop(_) => middle(320.0, 158.0),
             What::Shelves { at } => near(*at, 268.0, 12.0 + menu_high(&self.shelves_menu())),
             What::Into { path, at } => near(*at, 236.0, 12.0 + menu_high(&self.menu_into(path))),
@@ -653,6 +659,15 @@ impl Player {
                 title: "For you",
                 cells: vec![switch("tile-star", 0xff2d92, "Suggest songs", "suggest", on("suggest", true)), switch("chart", 0x5e5ce6, "Remember listening time", "diary", on("diary", true))],
                 note: "Counts on this PC what you play, for this and for the lists “Most played” and “Not heard for a month”. Point at the record on the desktop, and three songs of the queue that could come next appear around it. Listening time is kept for each day on this PC only, for a look back at your year. Switching either off forgets it.",
+            },
+            Group {
+                title: "Phone",
+                cells: {
+                    let mut all = vec![switch("phone", 0x34c759, "Phone remote", "phone", on("phone", false))];
+                    all.extend(on("phone", false).then(|| go("tile-grid", 0x5856d6, "Show the code", Do::Phone)));
+                    all
+                },
+                note: "Your phone becomes a remote with covers, playlists and the search, in its browser. It works in your own network only, and only for phones that scanned the code. Use it at home: in a foreign Wi-Fi others could listen in.",
             },
             Group {
                 title: "Music",
@@ -1176,7 +1191,7 @@ impl Player {
         match what {
             Do::Done => self.close(),
             Do::Toggle(name) => {
-                let on = !self.prefs.on(name, !matches!(name, "calm" | "deskOver" | "offline"));
+                let on = !self.prefs.on(name, !matches!(name, "calm" | "deskOver" | "offline" | "phone"));
                 self.prefs.set(name, on);
                 match name {
                     "calm" => self.set_calm(on),
@@ -1198,6 +1213,12 @@ impl Player {
                     }
                     "diary" if !on => self.forget_time(),
                     "updates" => self.updates_changed(),
+                    "phone" => {
+                        self.phone_changed();
+                        if on {
+                            self.open(What::Phone);
+                        }
+                    }
                     "words" if on => self.find_words(),
                     "words" => self.sheet = Sheet::None,
                     "scribe" if on => self.write_words(),
@@ -1302,6 +1323,8 @@ impl Player {
                 self.close_all();
                 self.open(What::Drop(n));
             }
+            Do::Phone => self.open_phone(),
+            Do::NewCode => self.new_code(),
             Do::Report => self.report_now(),
             Do::CopyReport => self.copy_report(),
             Do::SaveReport => self.save_report(),
