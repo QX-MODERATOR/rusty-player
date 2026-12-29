@@ -91,8 +91,8 @@ impl Hush {
         }
         // Rather all of a song than nothing of it.
         let flat = ((self.apart - 0.001) / 0.003).clamp(0.0, 1.0);
-        for k in 1..N / 2 {
-            let g = 1.0 + (self.gains[k] - 1.0) * flat;
+        for (k, gain) in self.gains.iter().enumerate().take(N / 2).skip(1) {
+            let g = 1.0 + (gain - 1.0) * flat;
             for i in [k, N - k] {
                 re[i] *= g;
                 im[i] *= g;
