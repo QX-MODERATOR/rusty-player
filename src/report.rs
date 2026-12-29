@@ -8,7 +8,7 @@ use std::{
     sync::OnceLock,
 };
 use windows::{
-    core::{w, PCWSTR},
+    core::{w, HSTRING, PCWSTR},
     Win32::{
         Foundation::{HANDLE, HMODULE},
         System::{
@@ -17,6 +17,7 @@ use windows::{
             LibraryLoader::{GetModuleFileNameW, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT},
             Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ},
         },
+        UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR},
     },
 };
 
@@ -49,6 +50,11 @@ pub fn start(dir: &Path) -> Option<String> {
     }));
     unsafe { SetUnhandledExceptionFilter(Some(fell)) };
     left
+}
+/// Say why it cannot open.
+pub fn tell(why: &str) {
+    let text = format!("Rusty Music cannot open on this PC.\n\n{why}\n\nIt needs Windows 11, or Windows 10 version 1903 or newer. This one has build {}.", build());
+    unsafe { MessageBoxW(None, &HSTRING::from(text), w!("Rusty Music"), MB_ICONERROR) };
 }
 /// Something went wrong outside of Rust. Windows does the rest.
 unsafe extern "system" fn fell(why: *const EXCEPTION_POINTERS) -> i32 {

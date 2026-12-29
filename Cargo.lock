@@ -1984,7 +1984,7 @@ dependencies = [
 
 [[package]]
 name = "rusty-music"
-version = "0.1.21"
+version = "0.1.22"
 dependencies = [
  "base64",
  "lofty",

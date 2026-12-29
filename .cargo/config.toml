@@ -1,0 +1,3 @@
+# The libraries of Visual C++ are inside, as not every PC has them. CI says the same in RUSTFLAGS, which comes first.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-Ctarget-feature=+crt-static"]

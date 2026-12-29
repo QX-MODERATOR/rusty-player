@@ -29,7 +29,7 @@ It plays MP3, WAV, FLAC, M4A, AAC, OGG, Opus, MP4 and WebM, as far as Windows ha
 
 ## Getting it
 
-Download `rusty-music.exe` from the [releases](https://github.com/QX-MODERATOR/rusty-player/releases) and open it, or `rusty-music-ai.exe` (about 590 MB), which also writes missing lyrics. Either is one file. It needs Windows 11. The file is not signed, so Windows may warn about it the first time.
+Download `rusty-music.exe` from the [releases](https://github.com/QX-MODERATOR/rusty-player/releases) and open it, or `rusty-music-ai.exe` (about 590 MB), which also writes missing lyrics. Either is one file. It needs Windows 11, or Windows 10 version 1903 or newer, where the window is solid instead of glass. The file is not signed, so Windows may warn about it the first time.
 
 ## Keys
 

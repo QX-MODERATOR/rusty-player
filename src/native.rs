@@ -952,7 +952,7 @@ impl Player {
         } else if on(BACK) {
             self.part.set(BACK);
             let glass = self.glass();
-            let goal = [0.78 - 0.1 * dark, 0.45, 1.0][glass];
+            let goal = if self.glass.frosted { [0.78 - 0.1 * dark, 0.45, 1.0][glass] } else { 1.0 };
             let (thick, glow) = (self.glide(Go::Glass(0), goal, goal, 80.0), self.glide(Go::Glass(2), (glass < 2) as u8 as f32, 1.0, 80.0));
             let ground = Some((rect(0.0, 0.0, w, h), scale, max, p, [thick, glow]));
             if self.ground != ground {

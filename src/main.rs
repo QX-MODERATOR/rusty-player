@@ -316,7 +316,20 @@ enum Action {
     /// Where that record can be touched.
     Reach(Vec<[f64; 5]>),
 }
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// Nobody sees what a program with a window prints, so it says in a box why it cannot open.
+fn main() {
+    let why = match std::panic::catch_unwind(start) {
+        Ok(Ok(())) => return,
+        Ok(Err(e)) => e.to_string(),
+        Err(_) => "It stopped while it was opening.".into(),
+    };
+    eprintln!("{why}");
+    if cfg!(not(debug_assertions)) || std::env::var_os("RUSTY_TEN").is_some() {
+        report::tell(&why);
+    }
+    std::process::exit(1);
+}
+fn start() -> Result<(), Box<dyn std::error::Error>> {
     let mut args: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     if args.first() == Some(&PathBuf::from("--version")) {
         // Those that came before it do not know the second word.

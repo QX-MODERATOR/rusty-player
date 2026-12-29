@@ -1,6 +1,12 @@
-# Rusty Music 0.1.21 (beta)
+# Rusty Music 0.1.22 (beta)
 
-**Hear it from your phone.**
+**It opens on Windows 10.**
+
+- **Windows 10**, version 1903 or newer: the player asked for something only Windows 11 has, and ended without a word. There the window is now solid instead of glass
+- **Nothing else has to be installed:** the libraries of Visual C++ are inside
+- **It says why** if it cannot open
+
+Since 0.1.21: **hear it from your phone.**
 
 - **The phone as a speaker:** press the button with the phone at the top of the remote, and the music comes from the phone too. Choose *This phone*, *PC*, or both; together they play at the same moment. The button left of the search on the PC shows it and can switch it as well. If the phone goes away while only it plays, the music waits instead of becoming loud on the PC
 - **One theme for both:** the phone is light or dark as the PC is, and changes with it

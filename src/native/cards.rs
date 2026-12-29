@@ -681,13 +681,16 @@ impl Player {
             },
             Group {
                 title: "Appearance",
-                cells: vec![
-                    Cell { tile: "tile-sun", color: 0x0a84ff, label: "Theme".into(), kind: Kind::Modes, act: None },
-                    Cell { tile: "tile-brush", color: 0xbf5af2, label: "Accent color".into(), kind: Kind::Hues, act: None },
-                    value("tile-drop", 0x32ade6, "Glass", Which::Glass),
-                    switch("tile-record", 0xff6b35, "3D record in the window", "vinyl", on("vinyl", true)),
-                    switch("motion", 0x30b0c7, "Reduce motion", "calm", on("calm", false)),
-                ],
+                cells: [
+                    Some(Cell { tile: "tile-sun", color: 0x0a84ff, label: "Theme".into(), kind: Kind::Modes, act: None }),
+                    Some(Cell { tile: "tile-brush", color: 0xbf5af2, label: "Accent color".into(), kind: Kind::Hues, act: None }),
+                    self.glass.frosted.then(|| value("tile-drop", 0x32ade6, "Glass", Which::Glass)),
+                    Some(switch("tile-record", 0xff6b35, "3D record in the window", "vinyl", on("vinyl", true))),
+                    Some(switch("motion", 0x30b0c7, "Reduce motion", "calm", on("calm", false))),
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
                 note: "",
             },
             Group {

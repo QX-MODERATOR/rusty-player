@@ -16,6 +16,8 @@ pub struct Glass {
     /// What lies on the glass, for a window without a page.
     pub above: ContainerVisual,
     shape: CompositionRoundedRectangleGeometry,
+    /// What is behind the window shows through it. Windows 10 cannot do that.
+    pub frosted: bool,
     // They go when they are let go.
     _target: DesktopWindowTarget,
     _queue: windows::System::DispatcherQueueController,
@@ -28,14 +30,17 @@ impl Glass {
         // Windows 10 knows neither, and has neither.
         let _ = set(DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
         let _ = set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND.0 as u32);
-        set(DWMWA_USE_HOSTBACKDROPBRUSH, 1)?;
+        let refused = cfg!(debug_assertions) && std::env::var_os("RUSTY_TEN").is_some();
+        let frosted = !refused && set(DWMWA_USE_HOSTBACKDROPBRUSH, 1).is_ok();
         let options = DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_NONE };
         let queue = unsafe { CreateDispatcherQueueController(options)? };
         let c = Compositor::new()?;
         let target = unsafe { c.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(hwnd, false)? };
         let behind = c.CreateSpriteVisual()?;
         behind.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
-        behind.SetBrush(&c.CreateHostBackdropBrush()?)?;
+        if frosted {
+            behind.SetBrush(&c.CreateHostBackdropBrush()?)?;
+        }
         let shape = c.CreateRoundedRectangleGeometry()?;
         behind.SetClip(&c.CreateGeometricClipWithGeometry(&shape)?)?;
         let above = c.CreateContainerVisual()?;
@@ -44,7 +49,7 @@ impl Glass {
         all.Children()?.InsertAtTop(&behind)?;
         all.Children()?.InsertAtTop(&above)?;
         target.SetRoot(&all)?;
-        Ok(Glass { above, shape, _target: target, _queue: queue })
+        Ok(Glass { above, shape, frosted, _target: target, _queue: queue })
     }
     pub fn fit(&self, size: PhysicalSize<u32>, scale: f64, maximized: bool) -> Result<()> {
         // A little smaller than the page, or it would show around its corners.

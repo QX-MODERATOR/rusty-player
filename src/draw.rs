@@ -605,7 +605,8 @@ type Key = (u32, u16, Align, bool);
 pub struct Shared {
     dwrite: IDWriteFactory,
     formats: RefCell<HashMap<Key, IDWriteTextFormat>>,
-    family: RefCell<(HSTRING, HSTRING)>,
+    /// For small letters, for large ones, and for those of one width.
+    family: [HSTRING; 3],
     round: ID2D1StrokeStyle,
     /// Figures of equal width, so clocks and percentages do not wobble.
     tabular: IDWriteTypography,
@@ -622,14 +623,17 @@ impl Shared {
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let tabular = dwrite.CreateTypography()?;
             tabular.AddFontFeature(DWRITE_FONT_FEATURE { nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, parameter: 1 })?;
-            Ok(Self {
-                dwrite,
-                tabular,
-                widths: Default::default(),
-                formats: Default::default(),
-                family: RefCell::new(("Segoe UI Variable Text".into(), "Segoe UI Variable Display".into())),
-                round: factory.cast::<ID2D1Factory>()?.CreateStrokeStyle(&cap, None)?,
-            })
+            // Windows 10 has the older ones.
+            let mut all = None;
+            dwrite.GetSystemFontCollection(&mut all, false)?;
+            let there = |name: &str| {
+                let (mut i, mut found) = (0, BOOL(0));
+                let old = cfg!(debug_assertions) && std::env::var_os("RUSTY_TEN").is_some();
+                !old && all.as_ref().is_some_and(|a| a.FindFamilyName(&HSTRING::from(name), &mut i, &mut found).is_ok() && found.as_bool())
+            };
+            let family =
+                [("Segoe UI Variable Text", "Segoe UI"), ("Segoe UI Variable Display", "Segoe UI"), ("Cascadia Mono", "Consolas")].map(|(new, old)| HSTRING::from(if there(new) { new } else { old }));
+            Ok(Self { dwrite, tabular, widths: Default::default(), formats: Default::default(), family, round: factory.cast::<ID2D1Factory>()?.CreateStrokeStyle(&cap, None)? })
         }
     }
     fn format(&self, size: f32, weight: u16, align: Align, wrap: bool) -> Result<IDWriteTextFormat> {
@@ -638,16 +642,9 @@ impl Shared {
             return Ok(f.clone());
         }
         unsafe {
-            let fam = self.family.borrow();
-            let name = if weight == MONO {
-                HSTRING::from("Cascadia Mono")
-            } else if size >= 18.0 {
-                fam.1.clone()
-            } else {
-                fam.0.clone()
-            };
+            let name = &self.family[if weight == MONO { 2 } else { (size >= 18.0) as usize }];
             let f =
-                self.dwrite.CreateTextFormat(&name, None, DWRITE_FONT_WEIGHT(if weight == MONO { 400 } else { weight as i32 }), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!(""))?;
+                self.dwrite.CreateTextFormat(name, None, DWRITE_FONT_WEIGHT(if weight == MONO { 400 } else { weight as i32 }), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!(""))?;
             f.SetTextAlignment(match align {
                 Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
                 Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
