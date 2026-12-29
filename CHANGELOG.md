@@ -5,6 +5,7 @@
 - **A heart on every song:** in the list, beside the title, in the menu of a song, or with the key `H`
 - **Your own playlists:** right-click a song and choose *Add to a playlist*. Click *Queue* above the list to see them all. They play from beginning to end or shuffled, and your queue stays as it is
 - **Lists that make themselves:** *Most played* and *Not heard for a month*
+- **Fixed: the player closed by itself** when another song began while its window was minimized or very small, for example after a press on one of the three records on the desktop
 - **Phone remote:** *Settings → Phone remote* shows a code. Scan it, and your phone shows what plays, with cover, volume, playlists and the search for any song, in its browser. It is off until you switch it on, works in your own Wi-Fi only, and only for phones that scanned the code
 - **Reports you can read:** if the player fails, the next start shows what happened. You can save or copy that and give it to somebody; it is never sent by itself. *Settings → Program → Report a problem* shows one at any time
 - **Listening time** is written down for each day, on your PC only, for a look back at your year later on. *Settings → For you* turns it off and deletes it

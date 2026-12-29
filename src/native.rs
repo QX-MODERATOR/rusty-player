@@ -621,7 +621,7 @@ impl Player {
     fn reveal(&mut self, at: usize) {
         let Some(l) = self.places().list else { return };
         let (high, top) = (self.list_in(l).h, at as f32 * ROW);
-        self.scroll = self.scroll.clamp((top + ROW - high).max(0.0), top);
+        self.scroll = turned_to(self.scroll, top, high);
     }
     fn play(&mut self, on: bool) {
         if on && self.sleep.is_some_and(|t| t <= Instant::now()) {
@@ -1148,7 +1148,7 @@ impl Player {
         let left = logo + if w > 920.0 { 150.0 } else { 48.0 };
         let wide = (right - left).min(300.0);
         if w > 620.0 && wide > 110.0 && self.prefs.on("pill", true) {
-            let a = rect((bar.cx() - wide / 2.0).clamp(left, right - wide), bar.cy() - 17.0, wide, 34.0);
+            let a = rect((bar.cx() - wide / 2.0).min(right - wide).max(left), bar.cy() - 17.0, wide, 34.0);
             let warm = self.warm(Spot::Tune);
             g.fill(a, 17.0, p.text.alpha(0.07 + 0.04 * warm));
             g.stroke(a, 17.0, 1.0, p.text.alpha(0.05 + 0.05 * warm));
@@ -2242,6 +2242,10 @@ impl Player {
         }
     }
 }
+/// How far a list is turned so that the row at `top` is seen in it. A minimized window has no height for one at all.
+fn turned_to(scroll: f32, top: f32, high: f32) -> f32 {
+    scroll.max(top + ROW - high).min(top).max(0.0)
+}
 /// Recitations and prayers are not mixed with anything.
 fn alone(path: &Path) -> bool {
     let name = path.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
@@ -2909,6 +2913,14 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_row_is_found_in_any_window() {
+        assert_eq!(turned_to(0.0, 1152.0, 480.0), 720.0);
+        assert_eq!(turned_to(2000.0, 1152.0, 480.0), 1152.0);
+        assert_eq!(turned_to(900.0, 1152.0, 480.0), 900.0);
+        // Minimized, or too low for a single row.
+        assert_eq!((turned_to(0.0, 1152.0, 0.0), turned_to(0.0, 0.0, 0.0), turned_to(5000.0, 1152.0, 20.0)), (1152.0, 0.0, 1152.0));
+    }
     #[test]
     fn words_have_times() {
         let v = verses("[ar:x]\n[00:10.00]one three\n[00:05.50][00:20]again\n").unwrap();
