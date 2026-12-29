@@ -32,7 +32,6 @@ pub(in crate::native) struct Inside {
     calm: bool,
     seen: bool,
     frame: Instant,
-    pace: Duration,
 }
 impl Inside {
     fn new(gfx: &Gfx, above: &Visual, deck: &ContainerVisual) -> Win<Inside> {
@@ -64,7 +63,6 @@ impl Inside {
             calm: false,
             seen: false,
             frame: now,
-            pace: FRAMES[0],
         })
     }
     /// Pixels in a unit.
@@ -107,20 +105,19 @@ impl Inside {
         let (a, u) = (self.place.0, self.place.0.h / TALL);
         rect(a.cx() - 62.0 * u, a.cy() + (DOWN - 72.0) * u, 136.0 * u, 132.0 * u)
     }
-    fn lives(&self) -> bool {
+    pub(in crate::native) fn lives(&self) -> bool {
         let still = self.calm || !self.playing && self.spin.at(Instant::now()).1.abs() < 1e-6 && self.warm.iter().all(|h| *h < 0.004);
         self.seen && self.song.is_some() && (self.stage.moves || !still)
     }
     pub(in crate::native) fn due(&self) -> Option<Instant> {
-        self.sizes.into_iter().chain(self.lives().then_some(self.frame)).min()
+        self.sizes
     }
     fn draw(&mut self, arm: f32) -> Win<()> {
         let now = Instant::now();
-        if now < self.frame || !self.lives() {
+        if !self.lives() {
             return Ok(());
         }
-        let time = (now - self.frame).as_secs_f32().min(0.05) + self.pace.as_secs_f32();
-        self.frame = if now - self.frame > self.pace { now } else { self.frame } + self.pace;
+        let time = std::mem::replace(&mut self.frame, now).elapsed().as_secs_f32().min(0.1);
         for (w, h) in self.warm.iter_mut().zip(self.beat.heat) {
             let to = if self.playing && !self.calm { h } else { 0.0 };
             *w += (to - *w) * (1.0 - (-time / if self.playing { 0.03 } else { 0.25 }).exp());
@@ -147,7 +144,7 @@ impl Player {
         self.prefs.on("vinyl", true) && !self.no_vinyl && !self.filmed() && (web || self.on_vinyl)
     }
     /// Bring it up to date, and draw its next picture if it is time.
-    pub(in crate::native) fn run_vinyl(&mut self) {
+    pub(in crate::native) fn run_vinyl(&mut self, ripe: bool) {
         let (l, k) = (self.places(), self.scale());
         let wanted = self.vinyl() && self.now.is_some() && !self.lyrics_on() && !self.full && l.scope.h >= 90.0;
         if !wanted {
@@ -167,6 +164,9 @@ impl Player {
             return;
         }
         if self.inside.is_none() {
+            if !self.sight || self.window.is_minimized() || self.covered() || !ready(&self.proxy) {
+                return;
+            }
             let made = self.layers[SCOPE].visual.cast::<Visual>().and_then(|above| Inside::new(&self.gfx, &above, &self.deck));
             match made {
                 Ok(i) => self.inside = Some(i),
@@ -175,14 +175,20 @@ impl Player {
             self.dirty = true;
         }
         let Some(mut i) = self.inside.take() else { return };
-        let done = self.keep_vinyl(&mut i, l.scope, k);
+        let done = self.keep_vinyl(&mut i, l.scope, k, ripe);
         self.inside = Some(i);
         if let Err(e) = done {
             self.vinyl_fell(e);
         }
     }
+    pub(in crate::native) fn lose_vinyl(&mut self) {
+        if let Some(i) = self.inside.take() {
+            let _ = self.deck.Children().and_then(|c| c.Remove(&i.all));
+        }
+    }
     fn vinyl_fell(&mut self, e: windows::core::Error) {
         eprintln!("The record in the window fell {e}");
+        lose();
         if let Some(i) = self.inside.take() {
             let _ = self.deck.Children().and_then(|c| c.Remove(&i.all));
             // Once more, unless it only just began.
@@ -192,7 +198,7 @@ impl Player {
         }
         self.dirty = true;
     }
-    fn keep_vinyl(&mut self, i: &mut Inside, a: Rect, k: f32) -> Win<()> {
+    fn keep_vinyl(&mut self, i: &mut Inside, a: Rect, k: f32, ripe: bool) -> Win<()> {
         i.put(a, k)?;
         if !std::mem::replace(&mut i.seen, true) {
             i.stage.moves = true;
@@ -201,7 +207,6 @@ impl Player {
         }
         // Nobody looks, so nothing has to be done.
         if !self.sight || self.window.is_minimized() || self.covered() {
-            i.frame = Instant::now() + Duration::from_millis(100);
             return Ok(());
         }
         let Some(path) = self.track().map(|t| t.path.clone()) else { return Ok(()) };
@@ -242,8 +247,9 @@ impl Player {
         }
         let (at, length) = self.sound.at();
         let arm = if playing { angle_at(if length > 1.0 { (at / length) as f32 } else { 0.0 }) } else { REST };
-        let spares = self.prefs.on("spares", true);
-        i.pace = pace_for(spares.then_some(self.power));
-        i.draw(arm)
+        if ripe {
+            i.draw(arm)?;
+        }
+        Ok(())
     }
 }

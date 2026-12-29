@@ -17,7 +17,7 @@ use std::{
 use symphonia::core::io::MediaSource;
 use windows::Win32::System::{
     Com::{CoInitializeEx, COINIT_MULTITHREADED},
-    Threading::CREATE_NO_WINDOW,
+    Threading::{BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW},
 };
 
 type Tried<T> = Result<T, Box<dyn std::error::Error>>;
@@ -97,7 +97,7 @@ fn ask(tool: &Path, solver: Option<&Path>, id: &str) -> Tried<Place> {
     let kinds = if solver.is_some() { "140/bestaudio[ext=m4a]/best[ext=mp4][acodec^=mp4a]" } else { "140/bestaudio[ext=m4a]" };
     c.args(["-f", kinds, "--print", "%(filesize,filesize_approx)s %(duration)s %(url)s"]);
     c.arg("--").arg(format!("https://www.youtube.com/watch?v={id}"));
-    let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(CREATE_NO_WINDOW.0).spawn()?;
+    let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(CREATE_NO_WINDOW.0 | BELOW_NORMAL_PRIORITY_CLASS.0).spawn()?;
     let all = |from: Option<Box<dyn Read + Send>>| {
         thread::spawn(move || {
             let mut b = vec![];

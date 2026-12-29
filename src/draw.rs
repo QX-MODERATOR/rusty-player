@@ -400,6 +400,12 @@ impl Gfx {
             placed: Cell::new(Vector3::default()),
         })
     }
+    /// Nothing is painted for a while: the driver may have its memory back.
+    pub fn trim(&self) {
+        if let Ok(d) = self.d3d.borrow().cast::<IDXGIDevice3>() {
+            unsafe { d.Trim() }
+        }
+    }
     /// Let go what has faded away. Says when the next one will have.
     pub fn sweep(&self) -> Option<Instant> {
         let mut all = self.ghosts.borrow_mut();

@@ -105,10 +105,11 @@ float past(float3 p, float3 l) {
     return s * s * (3 - 2 * s);
 }
 
-// The light on the wall.
+// The light on the wall. It is soft everywhere, so a quarter of its points is enough.
 float4 glow(float4 at : SV_Position) : SV_Target {
     float2 p = (at.xy - tile.xy) / tile.z - HALF;
     float r = length(p), high = arm.w * arm.w;
+    if (r >= HALF * 0.98) return 0;
     float3 sum = 0;
     [loop] for (uint i = 0; i < 48; i++) {
         float2 d;
@@ -125,10 +126,15 @@ float4 glow(float4 at : SV_Position) : SV_Target {
     float white = dot(sum, 0.07);
     float3 seen = pow(1 - exp(-(sum + white) * k), 0.78);
     float a = max(seen.r, max(seen.g, seen.b));
-    float much = a * a * 0.35 + a * 0.65;
-    float noise = (hash(at.xy + frac(tile.w) * 91) - 0.5) / 255;
-    much = saturate(much + noise * step(0.004, much));
+    float much = saturate(a * a * 0.35 + a * 0.65);
     return float4(seen / max(a, 1e-5) * much, much);
+}
+// The same in full size, with a little noise, or one would see steps in it.
+float4 wide(float4 at : SV_Position) : SV_Target {
+    float4 c = grooves.SampleLevel(soft, (at.xy - tile.xy) / tile.z / (HALF * 2), 0);
+    float noise = (hash(at.xy + frac(tile.w) * 91) - 0.5) / 255;
+    float much = saturate(c.a + noise * step(0.004, c.a));
+    return float4(c.rgb / max(c.a, 1e-5) * much, much);
 }
 
 float flat_(float3 p) {
@@ -151,7 +157,8 @@ float4 record(float4 at : SV_Position) : SV_Target {
     from -= pose.xyz;
     float t = (8 - from.z) / way.z, near = 99;
     float3 p = from + way * t;
-    [loop] for (int i = 0; i < 40; i++) {
+    // Far beside it there is only its shadow.
+    [loop] for (int i = 0; i < 40 && length(p.xy) < R + 14; i++) {
         float d = flat_(p);
         near = min(near, d);
         if (d < 0.02 || p.z < -7) break;

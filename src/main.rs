@@ -299,6 +299,8 @@ enum Action {
     TuneArt(u32, usize, Vec<u8>),
     /// Try to pin, with so many tries left.
     Pin(u32),
+    /// The screen is ready for another picture.
+    Frame,
     /// Another window came to the front.
     Look,
     /// Something else is behind the record.

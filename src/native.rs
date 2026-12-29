@@ -6,8 +6,11 @@ mod film;
 mod library;
 mod motion;
 mod news;
+mod pulse;
+mod rest;
 mod shelf;
 mod tune;
+mod wave;
 
 use crate::lists::{Lists, Shelf};
 use crate::{
@@ -64,7 +67,7 @@ use windows::{
 };
 use windows_numerics::{Vector2, Vector3};
 
-const PICTURE: Duration = Duration::from_millis(33);
+const PICTURE: f32 = 33.0;
 /// The waveform remembers five seconds, 48 values each.
 const HISTORY: usize = 240;
 const BANDS: usize = 64;
@@ -359,7 +362,18 @@ struct Player {
     /// Where the bars of the song that is on are, if all of its row shows.
     beat: Cell<Option<(f32, f32)>>,
     /// Where the knob of the song was painted.
-    knob: Cell<f32>,
+    /// What moves with the sound, the clock for it, and when its time was written.
+    wave: Option<wave::Wave>,
+    even: (f64, Instant, u64),
+    clocked: i64,
+    pulse: pulse::Pulse,
+    rest: rest::Rest,
+    rate: f32,
+    /// The screen is ready for a picture.
+    ripe: bool,
+    /// When the levels were measured, and when the words were drawn.
+    measured: Instant,
+    sang: Instant,
     highs: RefCell<(u64, u32, Vec<f32>)>,
     /// What the words were painted for, how much of the line was sung, and where it is.
     sung: Option<(Sung, f32, Rect)>,
@@ -970,9 +984,8 @@ impl Player {
                 self.put(NAME, a, |me, g, _| me.draw_name(g, &l));
             }
             if there && on(STRIP) {
-                let more = if self.full { 14.0 } else { 0.0 };
-                let a = rect(l.song.x + 6.0 - more, l.seek.y - 4.0 - more, l.song.w - 12.0 + 2.0 * more, l.strip.bottom() - l.seek.y + 10.0 + 2.0 * more);
-                self.put(STRIP, a, |me, g, spots| me.draw_strip(g, &l, spots));
+                self.put(STRIP, strip_in(&l, self.full), |me, g, spots| me.draw_strip(g, &l, spots));
+                self.put_knob(&l);
             }
             if !there {
                 for i in [SCOPE, WAVE, WORDS, NAME, STRIP] {
@@ -1348,11 +1361,11 @@ impl Player {
         let side = bar.x - l.seek.x - 3.0;
         g.text(&clock(time), rect(l.seek.x, l.seek.y, side, 24.0), s);
         g.text(&clock(length), rect(l.seek.right() - side, l.seek.y, side, 24.0), s.right());
-        self.knob.set(part * bar.w);
         if self.down == Some(Spot::Seek) {
             self.snap(Go::Seek, part * bar.w);
         }
-        self.slider(g, bar, self.glide(Go::Seek, part * bar.w, part * bar.w, 60.0) / bar.w.max(1.0), Spot::Seek);
+        // The rest of it moves by itself.
+        g.fill(rect(bar.x, bar.cy() - 2.0, bar.w, 4.0), 2.0, p.track);
         spots.push((bar, Spot::Seek));
         let y = l.strip.cy();
         let mut x = l.strip.x;
@@ -1476,7 +1489,10 @@ impl Player {
                     if r.y >= list.y && r.bottom() <= list.bottom() {
                         me.beat.set(Some((r.x + 14.0, r.cy())));
                     } else {
-                        me.draw_beat(g, r.x + 14.0, r.cy());
+                        for k in 0..3 {
+                            let high = if me.playing { 0.16 + 0.84 * me.envelope[HISTORY - 1 - k * 3].min(1.0) } else { [0.4, 0.8, 0.55][k] } * 20.0;
+                            g.fill(rect(r.x + 14.0 + k as f32 * 5.0, r.cy() - high / 2.0, 3.0, high), 1.0, p.accent);
+                        }
                     }
                 } else {
                     let nth = lies.iter().skip(*n).position(|l| l == i).map_or(0, |k| k + n + 1);
@@ -1534,20 +1550,6 @@ impl Player {
         self.forget(|k| matches!(k, Go::On(Spot::Row(i) | Spot::Heart(i)) if !some.iter().any(|s| s.1 == i)));
         self.draw_bars();
     }
-    fn draw_beat(&self, g: &Painter, x: f32, y: f32) {
-        let (p, _) = self.tone();
-        for k in 0..3 {
-            let high = if self.playing { 0.16 + 0.84 * self.envelope[HISTORY - 1 - k * 3].min(1.0) } else { [0.4, 0.8, 0.55][k] } * 20.0;
-            g.fill(rect(x + k as f32 * 5.0, y - high / 2.0, 3.0, high), 1.0, p.accent);
-        }
-    }
-    /// The bars beside the song that is on, which move with it.
-    fn draw_bars(&self) {
-        let _ = self.bars.visual.SetIsVisible(self.beat.get().is_some());
-        let Some((x, y)) = self.beat.get() else { return };
-        let _ = self.bars.paint(14.0, 22.0, self.scale(), |g| self.draw_beat(g, 0.0, 11.0));
-        let _ = self.bars.place(at(x, y - 11.0, self.scale()));
-    }
     /// Three songs that could come next, beneath the queue.
     fn draw_ideas(&self, g: &mut Painter, all: Rect, pictures: &[Option<Rc<Bitmap>>], spots: &mut Vec<(Rect, Spot)>) {
         if pictures.is_empty() {
@@ -1577,15 +1579,18 @@ impl Player {
 
     /// The next picture of what moves.
     fn move_pictures(&mut self, live: bool) {
-        let (time, length) = self.sound.at();
+        let length = self.sound.at().1;
+        let time = self.even_time();
         if live {
             let seen = self.sound.seen();
+            // What fades does so at the same pace, however many pictures there are.
+            let gone = std::mem::replace(&mut self.measured, Instant::now()).elapsed().as_secs_f32().min(0.3) * 1000.0 / PICTURE;
             let (mut sum, mut top) = (0.0, 0f32);
             for c in 0..2 {
                 let high = seen.iter().fold(0f32, |m, s| m.max(s[c].abs()));
                 sum += seen.iter().map(|s| s[c] * s[c]).sum::<f32>();
                 top = top.max(high);
-                self.peaks[c] = high.max(self.peaks[c] * 0.88);
+                self.peaks[c] = high.max(self.peaks[c] * 0.88f32.powf(gone));
             }
             // Of loud recordings the changes would not be seen otherwise.
             let level = (0.4 * top + 1.6 * (sum / (2 * seen.len()) as f32).sqrt()).min(1.0);
@@ -1595,8 +1600,9 @@ impl Player {
             self.envelope[HISTORY - n.max(1)..].fill(level);
             self.tick = tick;
             if self.spectrum || self.desk.is_some() {
+                let keep = 0.6f32.powf(gone);
                 for (l, new) in self.levels.iter_mut().zip(bands(&seen)) {
-                    *l = *l * 0.6 + new * 0.4;
+                    *l = *l * keep + new * (1.0 - keep);
                 }
             }
         }
@@ -1606,9 +1612,15 @@ impl Player {
         }
         if self.lyrics_on() {
             self.spots[WAVE].clear();
+            // A colour that changes softly needs fewer pictures than what moves.
+            if live && self.sang.elapsed().as_secs_f32() * 1000.0 < PICTURE * 0.7 {
+                return;
+            }
+            self.sang = Instant::now();
             return self.sing(time);
         }
         if self.filmed() || self.track().is_some_and(|t| web::of(&t.path).is_some()) {
+            self.hide_wave();
             self.spots[WAVE].clear();
             self.spots[WORDS].clear();
             return self.spot_vinyl();
@@ -1617,50 +1629,25 @@ impl Player {
         let (scale, (p, _), l) = (self.scale(), self.tone(), self.places());
         let (w, k) = (l.wave.offset(-l.scope.x, -l.scope.y), l.scope);
         if w.h < 8.0 {
+            return self.hide_wave();
+        }
+        let done = if length > 0.0 { (time / length) as f32 } else { 0.0 };
+        if self.vinyl() {
+            self.hide_wave();
+        } else {
+            self.move_wave(w, time, done);
+        }
+        // The rest is another one only with every second.
+        if live && self.clocked == time as i64 {
             return;
         }
-        let me = &*self;
-        let whole = self.overview.as_ref().filter(|_| !self.playing || self.prefs.on("calm", false));
-        let done = if length > 0.0 { (time / length) as f32 } else { 0.0 };
+        self.clocked = time as i64;
         let mut tabs = vec![];
-        let vinyl = self.vinyl();
+        let me = &*self;
         let _ = self.layers[WAVE].paint(k.w, k.h, scale, |g| {
             tabs = me.draw_tabs(g, rect(0.0, 0.0, k.w, k.h));
             let clock = format!("{}:{:02}", time as u64 / 60, time as u64 % 60);
             g.text(&clock, rect(k.w - 134.0, 8.0, 120.0, 32.0), style(20.0, MONO, p.text).right());
-            if vinyl {
-                return;
-            }
-            if me.spectrum {
-                let pitch = w.w / BANDS as f32;
-                for (i, v) in me.levels.iter().enumerate() {
-                    let high = (v * (w.h - 8.0)).max(2.0);
-                    g.fill(rect(w.x + i as f32 * pitch, w.bottom() - high, (pitch - 2.0).max(1.0), high), 0.0, p.accent.alpha(0.55 + 0.45 * v));
-                }
-            } else {
-                let bars = HISTORY.min((w.w / 3.0) as usize).max(1);
-                let pitch = w.w / bars as f32;
-                for i in 0..bars {
-                    let part = &whole.map_or(&me.envelope[..], |w| w)[i * HISTORY / bars..((i + 1) * HISTORY / bars).max(i * HISTORY / bars + 1)];
-                    let v = part.iter().fold(0f32, |m, v| m.max(*v));
-                    if v > 1e-4 {
-                        let high = (v * w.h * 0.46).max(1.0);
-                        g.fill(
-                            rect(w.x + (i as f32 * pitch).floor(), w.cy() - high, (pitch - 1.0).max(1.0), high * 2.0),
-                            0.0,
-                            p.accent.alpha(match whole {
-                                Some(_) if (i as f32 / bars as f32) < done => 1.0,
-                                Some(_) => 0.52,
-                                None => 0.45 + 0.55 * i as f32 / bars as f32,
-                            }),
-                        );
-                    }
-                }
-            }
-            for (i, peak) in me.peaks.iter().enumerate() {
-                let part = if me.playing { (1.0 + 20.0 * peak.max(1e-5).log10() / 48.0).clamp(0.0, 1.0) } else { 0.0 };
-                me.meter(g, rect(w.x + 20.0, w.bottom() + 9.0 + i as f32 * 15.0, w.w - 20.0, 8.0), part, p.accent);
-            }
         });
         self.spots[WORDS].clear();
         self.spots[WAVE] = tabs.into_iter().map(|(b, s)| (b.offset(k.x, k.y), s)).collect();
@@ -2109,7 +2096,8 @@ impl Player {
     /// Whisper listens to it, if it is a file, nobody else knows the words, and it may.
     fn write_words(&mut self) {
         let Some(t) = self.track().filter(|t| web::of(&t.path).is_none()) else { return };
-        if !self.writes || self.writing || !self.prefs.on("scribe", true) || self.filmed() || !matches!(self.sheet, Sheet::None) {
+        // It keeps all of the processor busy, which a game needs more.
+        if !self.writes || self.writing || !self.prefs.on("scribe", true) || self.filmed() || !matches!(self.sheet, Sheet::None) || crate::desk::film() {
             return;
         }
         let (scribe, song, dir, proxy) = (self.scribe.clone(), t.path.clone(), self.dir.clone(), self.proxy.clone());
@@ -2220,12 +2208,8 @@ impl Player {
             }
         }
         self.move_pictures(self.ready && !self.prefs.on("calm", false));
-        // The knob moves on as soon as it can be seen.
-        if self.now.is_some() && self.sight {
-            let (part, bar) = self.seek_at(&self.places());
-            if (part * bar.w - self.knob.get()).abs() * self.scale() >= 0.5 {
-                self.again(1 << STRIP);
-            }
+        if self.now.is_some() && self.sight && !self.covered() {
+            self.put_knob(&self.places());
         }
         self.drowse();
         self.listen(at, length);
@@ -2252,6 +2236,11 @@ fn alone(path: &Path) -> bool {
     let words: Vec<&str> = name.split(|c: char| !c.is_alphanumeric()).collect();
     words.iter().any(|w| matches!(*w, "quran" | "koran" | "surah" | "surat" | "sura" | "recitation"))
         || ["qur'an", "qur’an", "قرآن", "القران", "سورة", "تلاوة", "أذان", "اذان", "دعاء", "رقية"].iter().any(|w| name.contains(w))
+}
+/// All of what is painted for the line of the song and the buttons beneath it.
+fn strip_in(l: &Places, full: bool) -> Rect {
+    let more = if full { 14.0 } else { 0.0 };
+    rect(l.song.x + 6.0 - more, l.seek.y - 4.0 - more, l.song.w - 12.0 + 2.0 * more, l.strip.bottom() - l.seek.y + 10.0 + 2.0 * more)
 }
 /// Where the state of the song stands, its name beneath it, and how large that is.
 fn line_in(l: &Places) -> Rect {
@@ -2390,6 +2379,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
     all.Children()?.InsertAtTop(&toast.visual)?;
     all.Children()?.InsertAtTop(&tip.visual)?;
     all.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
+    let wave = wave::Wave::new(&gfx, &layers[WAVE].visual, &bars.visual, &layers[STRIP].visual).map_err(|e| eprintln!("Nothing moves with the sound {e}")).ok();
     let covers: Covers = Arc::new((dir.join("covers"), Default::default()));
     let (teller, theirs) = (proxy.clone(), covers.clone());
     let finder = online::worker(covers.0.clone(), move |song| drop(teller.send_event(Action::Cover(song))));
@@ -2470,7 +2460,15 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
         live: false,
         shade: None,
         beat: Cell::new(None),
-        knob: Cell::new(0.0),
+        wave,
+        even: (0.0, Instant::now(), 0),
+        clocked: -1,
+        pulse: pulse::Pulse::new(proxy.clone()),
+        rest: Default::default(),
+        rate: pulse::rate(),
+        ripe: false,
+        measured: Instant::now(),
+        sang: Instant::now(),
         highs: RefCell::default(),
         sung: None,
         turning: None,
@@ -2609,7 +2607,6 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
     }
     let mut frame = Instant::now();
     let mut running = false;
-    disc::prepare();
     crate::desk::watch(p.proxy.clone());
     let own = p.window.id();
     events.run(move |event, target, flow| {
@@ -2631,6 +2628,10 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                 Action::Say(what) => p.say(&what),
                 Action::Film => p.film_ready(),
                 Action::Studied(path, all) => p.studied(path, all),
+                Action::Frame => {
+                    p.pulse.came();
+                    p.ripe = true;
+                }
                 Action::Look => {
                     // Windows puts the others in their places first.
                     p.look_at = p.look_at.min(Instant::now() + Duration::from_millis(60));
@@ -2854,15 +2855,21 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                     p.look(target);
                     p.look_at = Instant::now() + p.looks().unwrap_or(crate::LOOK);
                 }
-                if p.playing && frame <= Instant::now() {
-                    // If nobody sees it, songs still follow each other.
-                    let live = p.sight && !p.window.is_minimized() || p.desk_seen();
-                    frame = Instant::now() + if live { PICTURE } else { Duration::from_millis(250) };
+                let ripe = std::mem::take(&mut p.ripe);
+                let live = p.playing && (p.sight && !p.window.is_minimized() || p.desk_seen());
+                if live && ripe || p.playing && frame <= Instant::now() {
+                    // If nobody sees it, or the screen is off, songs still follow each other.
+                    frame = Instant::now() + Duration::from_millis(250);
                     p.step();
                 }
-                p.feed_desk();
+                {
+                    p.feed_desk(ripe);
+                }
                 p.run_film();
-                p.run_vinyl();
+                p.run_rest();
+                {
+                    p.run_vinyl(ripe);
+                }
                 p.ask_tunes();
                 if p.rests.as_ref().is_some_and(|r| r.1 <= Instant::now()) {
                     p.rested();
@@ -2882,6 +2889,8 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                     *flow = ControlFlow::Exit;
                 } else {
                     running = p.restless();
+                    let turns = p.turns(live);
+                    p.pulse.want(turns);
                     let soon = running.then(Instant::now);
                     let look = p.looks().map(|_| p.look_at);
                     let next = [
@@ -2893,6 +2902,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                         soon,
                         look,
                         p.news_due(),
+                        p.rest_due(),
                         p.library.offer,
                         ghosts,
                         p.desk.as_ref().and_then(|d| d.view.due()),

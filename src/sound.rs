@@ -29,7 +29,7 @@ use windows::Win32::{
     Media::Audio::*,
     System::{
         Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED},
-        Threading::{CreateEventW, WaitForSingleObject},
+        Threading::{AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, CreateEventW, WaitForSingleObject},
     },
 };
 
@@ -625,6 +625,20 @@ impl Drop for Signal {
     }
 }
 /// To the output that Windows uses now, until that is another one.
+/// This thread comes before others, as Windows does it for sound, until it is dropped.
+struct First(Option<HANDLE>);
+impl First {
+    fn new() -> First {
+        First(unsafe { AvSetMmThreadCharacteristicsW(windows::core::w!("Audio"), &mut 0) }.ok())
+    }
+}
+impl Drop for First {
+    fn drop(&mut self) {
+        if let Some(h) = self.0 {
+            let _ = unsafe { AvRevertMmThreadCharacteristics(h) };
+        }
+    }
+}
 fn play(mix: &(Mutex<Mix>, Condvar), tell: &dyn Fn(Heard), quit: &AtomicBool) -> Tried<()> {
     unsafe {
         let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
@@ -660,6 +674,8 @@ fn play(mix: &(Mutex<Mix>, Condvar), tell: &dyn Fn(Heard), quit: &AtomicBool) ->
                 return Ok(());
             }
             client.Start()?;
+            // Also a game that wants all of the processor does not make it stumble.
+            let _first = First::new();
             let mut looked = Instant::now();
             loop {
                 // The headphones were put on.

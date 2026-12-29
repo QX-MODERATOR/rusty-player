@@ -2,7 +2,7 @@
 //! here is what it has to know, and what moves by itself. One picture holds two parts beside each other: the light
 //! on the wall, and what is in front of it, so that other things can lie between them.
 use super::*;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 use windows::{
     core::{s, PCSTR},
     Win32::{
@@ -23,7 +23,7 @@ const SPOTS: usize = 24;
 const VALUES: usize = 7 + LAMPS + LAMPS / 4 + SPOTS;
 
 /// What the graphics card runs. Reading it takes a while, so it happens once, and beside everything else.
-type Code = std::result::Result<[Vec<u8>; 4], String>;
+type Code = std::result::Result<[Vec<u8>; 5], String>;
 fn code() -> &'static Code {
     static CODE: OnceLock<Code> = OnceLock::new();
     CODE.get_or_init(|| {
@@ -37,11 +37,67 @@ fn code() -> &'static Code {
                 (e, _) => Err(bad.map_or(format!("{e:?}"), |b| String::from_utf8_lossy(&bytes(&b)).into_owned())),
             }
         };
-        Ok([one(s!("vs"), s!("vs_5_0"))?, one(s!("glow"), s!("ps_5_0"))?, one(s!("record"), s!("ps_5_0"))?, one(s!("needle"), s!("ps_5_0"))?])
+        Ok([one(s!("vs"), s!("vs_5_0"))?, one(s!("glow"), s!("ps_5_0"))?, one(s!("wide"), s!("ps_5_0"))?, one(s!("record"), s!("ps_5_0"))?, one(s!("needle"), s!("ps_5_0"))?])
     })
 }
-pub fn prepare() {
-    std::thread::spawn(code);
+/// What all of them use on the graphics card. The driver takes some 40 MB for it.
+struct Card {
+    factory: IDXGIFactory6,
+    device: ID3D11Device,
+    context: ID3D11DeviceContext,
+    vertex: ID3D11VertexShader,
+    /// The light, small and in full size, the record, and the arm.
+    pixel: [ID3D11PixelShader; 4],
+    sampler: ID3D11SamplerState,
+    blend: ID3D11BlendState,
+}
+// It is made by one thread and used by another one after that, never by both.
+unsafe impl Send for Card {}
+unsafe impl Sync for Card {}
+enum Making {
+    Nothing,
+    Now,
+    Done(Arc<Card>),
+    Failed,
+}
+static CARD: Mutex<Making> = Mutex::new(Making::Nothing);
+fn making() -> std::sync::MutexGuard<'static, Making> {
+    CARD.lock().unwrap_or_else(|e| e.into_inner())
+}
+/// Whether a record can be made without waiting for the graphics card. If not it is asked, and the player hears of it.
+pub fn ready(player: &EventLoopProxy<Action>) -> bool {
+    let mut m = making();
+    match *m {
+        Making::Done(_) | Making::Failed => return true,
+        Making::Now => return false,
+        Making::Nothing => *m = Making::Now,
+    }
+    let player = player.clone();
+    std::thread::spawn(move || {
+        let made = Card::new();
+        *making() = made.map_or(Making::Failed, |c| Making::Done(Arc::new(c)));
+        let _ = player.send_event(Action::Look);
+    });
+    false
+}
+/// Give back what nobody uses.
+pub fn release() {
+    let mut m = making();
+    if matches!(&*m, Making::Done(c) if Arc::strong_count(c) == 1) || matches!(*m, Making::Failed) {
+        *m = Making::Nothing;
+    }
+}
+/// The graphics card is another one now, or none.
+pub fn lose() {
+    *making() = Making::Nothing;
+}
+fn card() -> Win<Arc<Card>> {
+    if let Making::Done(c) = &*making() {
+        return Ok(c.clone());
+    }
+    let c = Arc::new(Card::new()?);
+    *making() = Making::Done(c.clone());
+    Ok(c)
 }
 
 /// What lies on the plate.
@@ -74,14 +130,11 @@ pub(super) struct Look<'a> {
 pub(super) struct Stage {
     pub light: SpriteVisual,
     pub solid: SpriteVisual,
-    device: ID3D11Device,
-    context: ID3D11DeviceContext,
+    card: Arc<Card>,
     chain: IDXGISwapChain1,
-    vertex: ID3D11VertexShader,
-    pixel: [ID3D11PixelShader; 3],
     values: ID3D11Buffer,
-    sampler: ID3D11SamplerState,
-    blend: ID3D11BlendState,
+    /// The light in half of its size, to draw on and to draw from.
+    low: (ID3D11RenderTargetView, ID3D11ShaderResourceView),
     /// How large one of the two parts is, in pixels, and pixels in a unit.
     side: u32,
     scale: f32,
@@ -99,8 +152,8 @@ pub(super) struct Stage {
     /// Something is different, or still on its way.
     pub moves: bool,
 }
-impl Stage {
-    pub fn new(gfx: &Gfx, scale: f32, arm: f32) -> Win<Stage> {
+impl Card {
+    fn new() -> Win<Card> {
         let code = code().as_ref().map_err(|e| windows::core::Error::new(windows::Win32::Foundation::E_FAIL, e))?;
         unsafe {
             let factory: IDXGIFactory6 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
@@ -114,40 +167,12 @@ impl Stage {
             let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
             D3D11CreateDevice(&adapter, D3D_DRIVER_TYPE_UNKNOWN, HMODULE::default(), flags, Some(&[D3D_FEATURE_LEVEL_11_0]), D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context))?;
             let (Some(device), Some(context)) = (device, context) else { return Err(windows::core::Error::empty()) };
-            let side = (LIGHT * scale).ceil() as u32;
-            let about = DXGI_SWAP_CHAIN_DESC1 {
-                Width: side * 2,
-                Height: side,
-                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-                BufferCount: 2,
-                Scaling: DXGI_SCALING_STRETCH,
-                SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-                AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
-                ..Default::default()
-            };
-            let chain = factory.CreateSwapChainForComposition(&device, &about, None)?;
-            let c = &gfx.compositor;
-            let surface = c.cast::<ICompositorInterop>()?.CreateCompositionSurfaceForSwapChain(&chain)?;
-            let part = || -> Win<SpriteVisual> {
-                let (v, b) = (c.CreateSpriteVisual()?, c.CreateSurfaceBrushWithSurface(&surface)?);
-                b.SetStretch(CompositionStretch::None)?;
-                b.SetHorizontalAlignmentRatio(0.0)?;
-                b.SetVerticalAlignmentRatio(0.0)?;
-                v.SetBrush(&b)?;
-                Ok(v)
-            };
-            let (light, solid) = (part()?, part()?);
-            let (mut vertex, mut pixel) = (None, [None, None, None]);
+            let (mut vertex, mut pixel) = (None, [None, None, None, None]);
             device.CreateVertexShader(&code[0], None, Some(&mut vertex))?;
             for (p, c) in pixel.iter_mut().zip(&code[1..]) {
                 device.CreatePixelShader(c, None, Some(p))?;
             }
-            let [Some(a), Some(b), Some(d)] = pixel else { return Err(windows::core::Error::empty()) };
-            let about = D3D11_BUFFER_DESC { ByteWidth: VALUES as u32 * 16, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
-            let mut values = None;
-            device.CreateBuffer(&about, None, Some(&mut values))?;
+            let [Some(a), Some(b), Some(d), Some(e)] = pixel else { return Err(windows::core::Error::empty()) };
             let (edge, mut sampler) = (D3D11_TEXTURE_ADDRESS_CLAMP, None);
             let about = D3D11_SAMPLER_DESC { Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR, AddressU: edge, AddressV: edge, AddressW: edge, MaxLOD: f32::MAX, ..Default::default() };
             device.CreateSamplerState(&about, Some(&mut sampler))?;
@@ -165,19 +190,77 @@ impl Stage {
             };
             let mut blend = None;
             device.CreateBlendState(&over, Some(&mut blend))?;
-            let (Some(vertex), Some(values), Some(sampler), Some(blend)) = (vertex, values, sampler, blend) else { return Err(windows::core::Error::empty()) };
+            let (Some(vertex), Some(sampler), Some(blend)) = (vertex, sampler, blend) else { return Err(windows::core::Error::empty()) };
+            Ok(Card { factory, device, context, vertex, pixel: [a, b, d, e], sampler, blend })
+        }
+    }
+}
+fn half(side: u32) -> u32 {
+    side.div_ceil(2)
+}
+fn low(device: &ID3D11Device, side: u32) -> Win<(ID3D11RenderTargetView, ID3D11ShaderResourceView)> {
+    let about = D3D11_TEXTURE2D_DESC {
+        Width: half(side),
+        Height: half(side),
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
+        ..Default::default()
+    };
+    let (mut texture, mut to, mut from) = (None, None, None);
+    unsafe {
+        device.CreateTexture2D(&about, None, Some(&mut texture))?;
+        let t = texture.ok_or_else(windows::core::Error::empty)?;
+        device.CreateRenderTargetView(&t, None, Some(&mut to))?;
+        device.CreateShaderResourceView(&t, None, Some(&mut from))?;
+    }
+    to.zip(from).ok_or_else(windows::core::Error::empty)
+}
+impl Stage {
+    pub fn new(gfx: &Gfx, scale: f32, arm: f32) -> Win<Stage> {
+        let card = card()?;
+        let device = &card.device;
+        unsafe {
+            let side = (LIGHT * scale).ceil() as u32;
+            let about = DXGI_SWAP_CHAIN_DESC1 {
+                Width: side * 2,
+                Height: side,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                BufferCount: 2,
+                Scaling: DXGI_SCALING_STRETCH,
+                SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+                ..Default::default()
+            };
+            let chain = card.factory.CreateSwapChainForComposition(device, &about, None)?;
+            let c = &gfx.compositor;
+            let surface = c.cast::<ICompositorInterop>()?.CreateCompositionSurfaceForSwapChain(&chain)?;
+            let part = || -> Win<SpriteVisual> {
+                let (v, b) = (c.CreateSpriteVisual()?, c.CreateSurfaceBrushWithSurface(&surface)?);
+                b.SetStretch(CompositionStretch::None)?;
+                b.SetHorizontalAlignmentRatio(0.0)?;
+                b.SetVerticalAlignmentRatio(0.0)?;
+                v.SetBrush(&b)?;
+                Ok(v)
+            };
+            let (light, solid) = (part()?, part()?);
+            let about = D3D11_BUFFER_DESC { ByteWidth: VALUES as u32 * 16, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
+            let mut values = None;
+            device.CreateBuffer(&about, None, Some(&mut values))?;
+            let Some(values) = values else { return Err(windows::core::Error::empty()) };
             let now = Instant::now();
             let stage = Stage {
                 light,
                 solid,
-                device,
-                context,
+                low: low(device, side)?,
+                card,
                 chain,
-                vertex,
-                pixel: [a, b, d],
                 values,
-                sampler,
-                blend,
                 side,
                 scale,
                 face: Face::default(),
@@ -219,7 +302,8 @@ impl Stage {
         }
         (self.scale, self.side) = (scale, (LIGHT * scale).ceil() as u32);
         unsafe {
-            self.context.ClearState();
+            self.card.context.ClearState();
+            self.low = low(&self.card.device, self.side)?;
             self.chain.ResizeBuffers(0, self.side * 2, self.side, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
         }
         self.lay()
@@ -239,9 +323,9 @@ impl Stage {
         let data = D3D11_SUBRESOURCE_DATA { pSysMem: b.bgra.as_ptr() as _, SysMemPitch: b.w * 4, SysMemSlicePitch: 0 };
         let (mut texture, mut view) = (None, None);
         unsafe {
-            self.device.CreateTexture2D(&about, Some(&data), Some(&mut texture))?;
+            self.card.device.CreateTexture2D(&about, Some(&data), Some(&mut texture))?;
             if let Some(t) = &texture {
-                self.device.CreateShaderResourceView(t, None, Some(&mut view))?;
+                self.card.device.CreateShaderResourceView(t, None, Some(&mut view))?;
             }
         }
         Ok(view)
@@ -360,21 +444,27 @@ impl Stage {
         self.moves = moves;
 
         unsafe {
-            let c = &self.context;
+            let c = &self.card.context.clone();
             let back: ID3D11Texture2D = self.chain.GetBuffer(0)?;
             let mut target = None;
-            self.device.CreateRenderTargetView(&back, None, Some(&mut target))?;
+            self.card.device.CreateRenderTargetView(&back, None, Some(&mut target))?;
+            c.OMSetBlendState(&self.card.blend, None, u32::MAX);
+            c.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            c.VSSetShader(&self.card.vertex, None);
+            c.PSSetConstantBuffers(0, Some(&[Some(self.values.clone())]));
+            c.PSSetSamplers(0, Some(&[Some(self.card.sampler.clone())]));
+            let side = self.side as f32;
+            let (k, small) = (half(self.side) as f32 / LIGHT, half(self.side) as f32);
+            c.PSSetShaderResources(0, Some(&[None, None]));
+            c.ClearRenderTargetView(&self.low.0, &[0.0; 4]);
+            c.OMSetRenderTargets(Some(&[Some(self.low.0.clone())]), None);
+            self.pass(&mut all, 0, (0.0, small, k), now);
             if let Some(t) = &target {
                 c.ClearRenderTargetView(t, &[0.0; 4]);
             }
             c.OMSetRenderTargets(Some(&[target]), None);
-            c.OMSetBlendState(&self.blend, None, u32::MAX);
-            c.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            c.VSSetShader(&self.vertex, None);
-            c.PSSetConstantBuffers(0, Some(&[Some(self.values.clone())]));
-            c.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
-            let side = self.side as f32;
-            self.pass(&mut all, &self.pixel[0], 0.0, now);
+            c.PSSetShaderResources(0, Some(&[Some(self.low.1.clone()), None]));
+            self.pass(&mut all, 1, (0.0, side, self.scale), now);
             for (face, pose) in &records {
                 all[1] = *pose;
                 all[2][3] = face.kept.len() as f32;
@@ -383,19 +473,19 @@ impl Stage {
                     *to = [*x, *y, 0.0, 0.0];
                 }
                 c.PSSetShaderResources(0, Some(&[face.grooves.clone(), face.cover.clone()]));
-                self.pass(&mut all, &self.pixel[1], side, now);
+                self.pass(&mut all, 2, (side, side, self.scale), now);
             }
-            self.pass(&mut all, &self.pixel[2], side, now);
+            self.pass(&mut all, 3, (side, side, self.scale), now);
             self.chain.Present(0, DXGI_PRESENT(0)).ok()
         }
     }
-    fn pass(&self, all: &mut [[f32; 4]; VALUES], shader: &ID3D11PixelShader, x: f32, now: f32) {
-        let (c, side) = (&self.context, self.side as f32);
-        all[0] = [x, 0.0, self.scale, now % 1000.0];
+    fn pass(&self, all: &mut [[f32; 4]; VALUES], which: usize, (x, side, scale): (f32, f32, f32), now: f32) {
+        let c = &self.card.context;
+        all[0] = [x, 0.0, scale, now % 1000.0];
         unsafe {
             c.UpdateSubresource(&self.values, 0, None, all.as_ptr() as _, 0, 0);
             c.RSSetViewports(Some(&[D3D11_VIEWPORT { TopLeftX: x, TopLeftY: 0.0, Width: side, Height: side, MinDepth: 0.0, MaxDepth: 1.0 }]));
-            c.PSSetShader(shader, None);
+            c.PSSetShader(&self.card.pixel[which], None);
             c.Draw(3, 0);
         }
     }
@@ -420,10 +510,10 @@ mod tests {
             back.GetDesc(&mut about);
             (about.Usage, about.BindFlags, about.CPUAccessFlags, about.MiscFlags) = (D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32, 0);
             let mut copy = None;
-            s.device.CreateTexture2D(&about, None, Some(&mut copy)).unwrap();
+            s.card.device.CreateTexture2D(&about, None, Some(&mut copy)).unwrap();
             let (copy, mut map) = (copy.unwrap(), D3D11_MAPPED_SUBRESOURCE::default());
-            s.context.CopyResource(&copy, &back);
-            s.context.Map(&copy, 0, D3D11_MAP_READ, 0, Some(&mut map)).unwrap();
+            s.card.context.CopyResource(&copy, &back);
+            s.card.context.Map(&copy, 0, D3D11_MAP_READ, 0, Some(&mut map)).unwrap();
             (0..about.Height as usize).flat_map(|y| std::slice::from_raw_parts((map.pData as *const u8).add(y * map.RowPitch as usize), about.Width as usize * 4).to_vec()).collect()
         }
     }

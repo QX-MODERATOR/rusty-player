@@ -5,7 +5,7 @@
 use crate::Action;
 use std::{
     sync::{
-        atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering::Relaxed},
         Arc, Mutex,
     },
     time::{Duration, Instant},
@@ -85,6 +85,8 @@ pub struct Desk<P: Page> {
     out: bool,
     /// Behind a window, and not in front of all.
     under: bool,
+    /// It fades away to come back in front of others, or behind them.
+    turns: bool,
     /// Not at the upper edge of the screen, if the page was told.
     away: Option<bool>,
     /// In the left corner, where the icons do not begin.
@@ -100,6 +102,11 @@ struct Behind {
     covered: AtomicBool,
     over: AtomicBool,
     end: AtomicBool,
+    /// How large things are on the screen, in thousandths, and the windows with buttons, as they were last.
+    scale: AtomicU32,
+    windows: Mutex<Option<Found>>,
+    /// It is out of the way of something that fills the screen.
+    out: AtomicBool,
 }
 
 fn tell(what: Action) {
@@ -292,6 +299,27 @@ impl Shades {
         }
     }
 }
+/// A window, where it is, and where its buttons are.
+type Found = Vec<(isize, RECT, RECT)>;
+fn find(scale: f64) -> Found {
+    buttons(&windows(), scale).into_iter().map(|(h, r, b)| (h.0 as isize, r, b)).collect()
+}
+/// Look again and again where the windows are, until the record is gone. To ask all of them may take longer than a
+/// picture has.
+fn watch_windows(all: Arc<Behind>) {
+    std::thread::spawn(move || {
+        while !all.end.load(Relaxed) {
+            if all.over.load(Relaxed) {
+                let new = Some(find(all.scale.load(Relaxed) as f64 / 1000.));
+                let was = std::mem::replace(&mut *all.windows.lock().unwrap(), new.clone());
+                if was != new {
+                    tell(Action::Look);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(if all.over.load(Relaxed) && !all.out.load(Relaxed) { 150 } else { 1000 }));
+        }
+    });
+}
 /// Look again and again what is behind it, until the record is gone.
 fn watch_behind(window: HWND, all: Arc<Behind>) {
     let window = window.0 as isize;
@@ -350,7 +378,11 @@ fn free(corner: RECT, area: &RECT, gap: i32, taken: &[RECT]) -> Option<RECT> {
     (at.bottom <= area.bottom).then_some(at)
 }
 /// Whether the window in front fills the whole screen, as games and films do.
-fn film() -> bool {
+pub fn film() -> bool {
+    // To try it without covering the screen: while this file is there.
+    if cfg!(debug_assertions) && std::env::var_os("RUSTY_GAME").is_some_and(|f| std::path::Path::new(&f).exists()) {
+        return true;
+    }
     unsafe {
         let h = GetForegroundWindow();
         let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -521,8 +553,10 @@ impl<P: Page> Desk<P> {
         }
         let (left, behind) = (left(), Arc::new(Behind { over: over.into(), ..Default::default() }));
         watch_behind(show, behind.clone());
-        let mut desk = Desk { left, behind, view, window, input, scale: 0., boxes: vec![], seen: true, over, hands: hands || !over, out: false, under: false, away: None, glide: Glide::new(show) };
+        let mut desk =
+            Desk { left, behind, view, window, input, scale: 0., boxes: vec![], seen: true, over, hands: hands || !over, out: false, under: false, turns: false, away: None, glide: Glide::new(show) };
         desk.look();
+        watch_windows(desk.behind.clone());
         Ok(desk)
     }
     pub fn scale(&self) -> f64 {
@@ -545,6 +579,9 @@ impl<P: Page> Desk<P> {
             SetWindowRgn(self.input, Some(all), false);
         }
     }
+    pub fn turns(&self) -> bool {
+        self.turns
+    }
     /// Something else is behind it.
     pub fn shades(&mut self) {
         let now = self.behind.shades.lock().unwrap().clone();
@@ -564,13 +601,14 @@ impl<P: Page> Desk<P> {
             let corner = RECT { left: from, top: area.top, right: from + w, bottom: area.top + h };
             let mut under = None;
             let place = if self.over {
-                let all = windows();
-                let (big, small): (Vec<_>, Vec<_>) = buttons(&all, scale).into_iter().partition(|(_, r, _)| fills(r, &area));
+                let same = self.behind.scale.swap((scale * 1000.) as u32, Relaxed) == (scale * 1000.) as u32;
+                let all = self.behind.windows.lock().unwrap().clone().filter(|_| same).unwrap_or_else(|| find(scale));
+                let (big, small): (Vec<_>, Vec<_>) = all.into_iter().partition(|(_, r, _)| fills(r, &area));
                 let taken: Vec<_> = big.into_iter().map(|(.., b)| b).collect();
                 let place = free(corner, &area, (4. * scale) as i32, &taken).filter(|_| !film());
                 // It makes way for the large ones. It would never rest if it did so for all of them, so it goes behind
                 // a small one whose buttons are there.
-                under = place.and_then(|at| small.into_iter().rev().find(|(.., b)| meets(b, &at))).map(|(h, ..)| h);
+                under = place.and_then(|at| small.into_iter().rev().find(|(.., b)| meets(b, &at))).map(|(h, ..)| HWND(h as _));
                 place
             } else {
                 Some(corner)
@@ -581,10 +619,13 @@ impl<P: Page> Desk<P> {
             if turns && self.glide.alpha() > 0. {
                 let _ = ShowWindow(self.input, SW_HIDE);
                 self.glide.to(None);
+                self.turns = true;
                 return None;
             }
             self.under = under.is_some();
+            self.turns = false;
             let Some(wanted) = place else {
+                self.behind.out.store(true, Relaxed);
                 if !std::mem::replace(&mut self.out, true) {
                     // Clicks belong to what is below at once.
                     let _ = ShowWindow(self.input, SW_HIDE);
@@ -609,6 +650,7 @@ impl<P: Page> Desk<P> {
                 put(show);
             }
             self.out = false;
+            self.behind.out.store(false, Relaxed);
             self.glide.to(Some(wanted.top));
             if self.away != Some(wanted.top > 0) {
                 self.away = Some(wanted.top > 0);

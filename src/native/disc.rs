@@ -6,11 +6,10 @@ mod stage;
 use super::*;
 use crate::{
     desk::{self, Desk, Page},
-    power::Power,
     suggest,
 };
 pub(super) use inside::Inside;
-pub(super) use stage::prepare;
+pub(super) use stage::{lose, ready, release};
 use stage::{Look, Stage};
 use std::{collections::BTreeMap, f32::consts::TAU};
 use tao::event_loop::EventLoopWindowTarget;
@@ -51,8 +50,6 @@ const VERSE: Rect = Rect { x: 0.0, y: 0.0, w: 254.0, h: 126.0 };
 const TALK: f32 = 278.0;
 /// How long something takes to become dark or bright.
 const TURNS_IN: f32 = 0.6;
-/// Between two pictures in three dimensions, usually, on battery, and when there is little of it.
-const FRAMES: [Duration; 3] = [Duration::from_micros(16_600), Duration::from_micros(33_300), Duration::from_micros(66_600)];
 const FAN: [f32; 3] = [78.0, 108.0, 138.0];
 /// The bands of the window that make up each of the five parts of the light.
 const PARTS: [usize; 6] = [0, 14, 25, 38, 50, 60];
@@ -332,9 +329,6 @@ impl Beat {
         }
     }
 }
-fn pace_for(p: Option<Power>) -> Duration {
-    FRAMES[p.map_or(0, |p| if p.scarce { 2 } else { p.battery as usize })]
-}
 /// How the record turns: the angle and the speed at a moment, and which speed it is going to have.
 #[derive(Clone, Copy, Debug)]
 struct Spin {
@@ -480,9 +474,10 @@ pub(super) struct Disc {
     /// The same for the eye, between two looks at the music.
     warm: [f32; 5],
     stage: Option<Stage>,
-    /// When it is drawn again.
+    /// Its picture in three dimensions was given back while nobody saw it.
+    asleep: bool,
+    /// When it was drawn.
     frame: Instant,
-    pace: Duration,
     saying: Option<(String, Option<Instant>)>,
     past: Option<(Vec<Song>, usize, Instant)>,
     hand: Option<Hand>,
@@ -575,8 +570,8 @@ impl Disc {
             beat: Beat::new(),
             warm: [0.0; 5],
             stage: None,
+            asleep: false,
             frame: now,
-            pace: FRAMES[0],
             saying: None,
             past: None,
             hand: None,
@@ -639,11 +634,31 @@ impl Disc {
             let _ = v.SetIsVisible(flat);
         }
     }
+    /// Nobody sees it, so others may have its memory.
+    pub fn sleep(&mut self) {
+        if let Some(s) = self.stage.take() {
+            let _ = self.root.Children().and_then(|c| c.Remove(&s.light).and_then(|()| c.Remove(&s.solid)));
+            let _ = self.root.StopAnimation(h!("Opacity")).and_then(|()| self.root.SetOpacity(0.0));
+            self.asleep = true;
+        }
+    }
+    /// Somebody sees it again. It comes when it is whole.
+    pub fn wake(&mut self, player: &EventLoopProxy<Action>) {
+        if self.asleep && self.seen && ready(player) {
+            self.asleep = false;
+            self.raise();
+            self.lay();
+            if let Ok(v) = self.root.cast::<Visual>() {
+                self.fade(&v, Some(0.0), self.song.is_some() as u8 as f32, 420, 0);
+            }
+        }
+    }
     /// The graphics card is gone, or does not do what it shall. Once more, and else it goes on flat.
     fn fell(&mut self, e: windows::core::Error) {
         eprintln!("The record on the desktop fell {e}");
         if let Some(s) = self.stage.take() {
             let _ = self.root.Children().and_then(|c| c.Remove(&s.light).and_then(|()| c.Remove(&s.solid)));
+            lose();
             if s.fresh() {
                 self.flatten(true);
             } else {
@@ -653,18 +668,16 @@ impl Disc {
         self.lay();
     }
     /// Whether the picture in three dimensions changes by itself.
-    fn lives(&self) -> bool {
+    pub fn lives(&self) -> bool {
         let still = self.calm || !self.playing && self.spin.at(Instant::now()).1.abs() < 1e-6 && self.warm.iter().all(|h| *h < 0.004);
         self.seen && self.song.is_some() && self.stage.as_ref().is_some_and(|s| s.moves || !still)
     }
     fn film(&mut self) {
         let now = Instant::now();
-        if now < self.frame || !self.lives() {
+        if !self.lives() {
             return;
         }
-        let time = (now - self.frame).as_secs_f32().min(0.05) + self.pace.as_secs_f32();
-        // Steady, but it does not make up for what it missed.
-        self.frame = if now - self.frame > self.pace { now } else { self.frame } + self.pace;
+        let time = std::mem::replace(&mut self.frame, now).elapsed().as_secs_f32().min(0.1);
         for (w, h) in self.warm.iter_mut().zip(self.beat.heat) {
             let to = if self.playing && self.past.is_none() && !self.calm { h } else { 0.0 };
             *w += (to - *w) * (1.0 - (-time / if self.playing { 0.03 } else { 0.25 }).exp());
@@ -688,16 +701,13 @@ impl Disc {
             heat: &self.warm,
             colours: &self.colours,
         };
-        let done = s.draw(&look);
+        let done = { s.draw(&look) };
         self.stage = Some(s);
         if let Err(e) = done {
             self.fell(e);
         }
     }
     /// It moves in larger steps when power is scarce.
-    pub fn spare(&mut self, p: Option<Power>) {
-        self.pace = pace_for(p);
-    }
     /// Something about it is different.
     fn stir(&mut self) {
         if let Some(s) = &mut self.stage {
@@ -1516,7 +1526,7 @@ impl Disc {
             self.colours.clear();
             let keep = self.crate_.iter().chain(&self.song).chain(self.ideas.iter().map(|i| &i.0)).map(|s| s.path.clone()).collect::<std::collections::HashSet<_>>();
             self.covers.retain(|k, _| keep.contains(&k.0));
-            if let Ok(v) = self.root.cast::<Visual>() {
+            if let Some(v) = self.root.cast::<Visual>().ok().filter(|_| !self.asleep) {
                 self.fade(&v, None, self.song.is_some() as u8 as f32, 600, 0);
             }
             if self.song.is_none() {
@@ -1601,12 +1611,15 @@ impl Disc {
     /// When it has something to do by itself.
     pub fn due(&self) -> Option<Instant> {
         let times = [self.saying.as_ref().and_then(|s| s.1), self.past.as_ref().map(|p| p.2), self.click.map(|c| c.1), self.near.flatten()];
-        let times = times.into_iter().chain([self.turning().then(Instant::now), self.lives().then_some(self.frame)]);
+        let times = times.into_iter().chain([self.turning().then(Instant::now)]);
         times.flatten().chain(self.leaving.iter().map(|l| l.2)).min()
     }
-    pub fn run(&mut self) {
+    /// `ripe`: the screen is ready for another picture.
+    pub fn run(&mut self, ripe: bool) {
         let now = Instant::now();
-        self.film();
+        if ripe {
+            self.film();
+        }
         self.turn_tones();
         let gone = |t: Option<Instant>| t.is_some_and(|t| t <= now);
         self.leaving.retain(|(from, v, until)| {
@@ -1919,17 +1932,22 @@ impl Player {
     }
     /// How often to look where the other windows are.
     pub(super) fn looks(&self) -> Option<Duration> {
-        let quick = self.wants_desk() && self.prefs.on("deskOver", false);
-        (self.wants_desk() || self.playing).then_some(if quick { crate::QUICK } else { crate::LOOK })
+        // Of a window that moves it hears sooner.
+        (self.wants_desk() || self.playing).then_some(if self.desk.as_ref().is_some_and(|d| d.turns()) { crate::QUICK } else { crate::LOOK })
     }
     pub(super) fn look(&mut self, target: &EventLoopWindowTarget<Action>) {
         self.sight = remote::in_sight(self.window.hwnd());
+        (self.power, self.rate) = (crate::power::now(), super::pulse::rate());
         if !self.wants_desk() {
             self.desk = None;
             return;
         }
         if self.desk.is_none() {
             let deep = self.prefs.on("deskDeep", true);
+            // It takes a moment to get the graphics card, and nobody shall wait for that.
+            if deep && !ready(&self.proxy) {
+                return;
+            }
             let (over, hands) = (self.prefs.on("deskOver", false), self.prefs.on("deskHands", true));
             match Desk::new(target, over, hands, |w| Disc::new(w.hwnd(), self.gfx.clone(), self.dir.join("loved.json"), deep)) {
                 Ok(d) => self.desk = Some(d),
@@ -1942,18 +1960,26 @@ impl Player {
             self.thought = None;
             self.fill_crate();
         }
-        self.power = crate::power::now();
-        let spares = self.prefs.on("spares", true);
         if let Some(d) = &mut self.desk {
-            d.view.spare(spares.then_some(self.power));
             if let Some(seen) = d.look() {
                 d.view.set_seen(seen);
             }
+            d.view.wake(&self.proxy);
         }
     }
     pub(super) fn desk_changed(&mut self) {
         (self.desk, self.desk_failed) = (None, false);
         self.look_at = Instant::now();
+    }
+    /// Every which turn of the screen something moves by itself; 0 if nothing does. `live`: what moves with the sound.
+    pub(super) fn turns(&self, live: bool) -> u32 {
+        let deep = self.desk.as_ref().is_some_and(|d| d.view.lives()) || self.sight && self.inside.as_ref().is_some_and(|i| i.lives());
+        if !live && !deep {
+            return 0;
+        }
+        let usual = super::pulse::turns(self.rate, self.prefs.on("spares", true).then_some(self.power));
+        // Without movement only the words go on.
+        usual * if self.prefs.on("calm", false) && !deep { 3 } else { 1 }
     }
     /// Whether anybody sees the record there.
     pub(super) fn desk_seen(&self) -> bool {
@@ -1966,9 +1992,9 @@ impl Player {
         }
     }
     /// Tell it what is on, and do what it says.
-    pub(super) fn feed_desk(&mut self) {
+    pub(super) fn feed_desk(&mut self, ripe: bool) {
         // What it says may change what is on.
-        for _ in 0..2 {
+        for again in 0..2 {
             self.think();
             let Some(mut d) = self.desk.take() else { return };
             let (at, length) = self.sound.at();
@@ -1983,7 +2009,7 @@ impl Player {
                     d.view.give(path, side, b);
                 }
             }
-            d.view.run();
+            d.view.run(ripe && again == 0);
             let mut told = d.view.told();
             told.retain(|t| match t {
                 Tell::Reach(all) => {
