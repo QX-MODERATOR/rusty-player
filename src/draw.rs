@@ -79,6 +79,9 @@ pub fn icon(name: &str) -> &'static str {
         "chart" => "M5 20v-6M12 20V5M19 20V10",
         "mic" => "M12 3q3 0 3 3v5q0 3-3 3q-3 0-3-3V6q0-3 3-3ZM6 11q0 6 6 6q6 0 6-6M12 17v4M9 21h6",
         "share" => "M12 15V4M8 8l4-4 4 4M6 12v6q0 2 2 2h8q2 0 2-2v-6",
+        "headphones" => "M4 16v-4q0-8 8-8q8 0 8 8v4M4 14h3v6H6q-2 0-2-2ZM20 14h-3v6h1q2 0 2-2Z",
+        "speaker" => "M8 3h8q2 0 2 2v14q0 2-2 2H8q-2 0-2-2V5q0-2 2-2ZM12 7h.01M15 14.500a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
+        "screen" => "M5 4h14q2 0 2 2v8q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM8 20h8M12 16v4",
         "phone" => "M8 3h8q2 0 2 2v14q0 2-2 2H8q-2 0-2-2V5q0-2 2-2ZM11 18h2",
         "searchIcon" => "M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6",
         "remove" => "M6 6l12 12M18 6 6 18",
@@ -794,6 +797,27 @@ impl<'a> Painter<'a> {
     pub fn shape(&self, d: &str, col: Color) {
         if let (Some(g), Some(b)) = (self.path(|s| trace(d, s)), self.brush(col)) {
             unsafe { self.dc.FillGeometry(&g, &b, None) }
+        }
+    }
+    /// A line through all of these places, and what is between it and a height.
+    pub fn curve(&self, all: &[(f32, f32)], under: Option<(f32, Color)>, width: f32, col: Color) {
+        let [first, rest @ ..] = all else { return };
+        let trace = |s: &ID2D1GeometrySink, close: Option<f32>| unsafe {
+            s.BeginFigure(v2(first.0, first.1), if close.is_some() { D2D1_FIGURE_BEGIN_FILLED } else { D2D1_FIGURE_BEGIN_HOLLOW });
+            rest.iter().for_each(|p| s.AddLine(v2(p.0, p.1)));
+            if let (Some(y), Some(last)) = (close, all.last()) {
+                s.AddLine(v2(last.0, y));
+                s.AddLine(v2(first.0, y));
+            }
+            s.EndFigure(if close.is_some() { D2D1_FIGURE_END_CLOSED } else { D2D1_FIGURE_END_OPEN });
+        };
+        if let Some((y, c)) = under {
+            if let (Some(g), Some(b)) = (self.path(|s| trace(s, Some(y))), self.brush(c)) {
+                unsafe { self.dc.FillGeometry(&g, &b, None) }
+            }
+        }
+        if let (Some(g), Some(b)) = (self.path(|s| trace(s, None)), self.brush(col)) {
+            unsafe { self.dc.DrawGeometry(&g, &b, width, None) }
         }
     }
     fn path(&self, build: impl FnOnce(&ID2D1GeometrySink)) -> Option<ID2D1PathGeometry1> {

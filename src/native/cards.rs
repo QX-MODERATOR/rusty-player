@@ -19,7 +19,7 @@ const GLASS: [&str; 3] = ["frost", "clear", "solid"];
 const SLEEP: [(&str, u64); 7] = [("Off", 0), ("15 minutes", 15), ("30 minutes", 30), ("45 minutes", 45), ("1 hour", 60), ("1½ hours", 90), ("After this song", 0)];
 /// The last seconds get quieter.
 const DROWSY: f32 = 20.0;
-const KEYS: [(&str, &str); 17] = [
+const KEYS: [(&str, &str); 18] = [
     ("Find a song", "Ctrl+K"),
     ("Play or pause", "Space / K"),
     ("Previous / next", "P / N"),
@@ -31,6 +31,7 @@ const KEYS: [(&str, &str); 17] = [
     ("Lyrics sooner / later", "[ / ]"),
     ("Karaoke / full screen video", "F"),
     ("Quiet voice", "V"),
+    ("Equalizer", "E"),
     ("Shuffle / repeat", "S / R"),
     ("Queue / search", "Q / Ctrl+F"),
     ("Add files / folder", "Ctrl+O / Ctrl+Shift+O"),
@@ -95,6 +96,14 @@ pub(super) enum Do {
     CopyQuote,
     KeepQuote,
     CopyLine(Option<usize>),
+    /// The equalizer, whether it is on, one of its sounds, and one of its sliders.
+    Tones,
+    Tone,
+    Sound(usize),
+    Band(usize),
+    /// What it can be heard with, and one of them.
+    Outs,
+    Out(Option<usize>),
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Act {
@@ -203,6 +212,12 @@ pub(super) enum What {
         fields: [Field; 2],
         on: usize,
     },
+    /// The equalizer.
+    Tones,
+    /// Headphones and speakers.
+    Outs {
+        at: (f32, f32),
+    },
     /// The code for a phone.
     Phone,
     /// What can be done with lyrics, and some of them as a picture.
@@ -260,6 +275,9 @@ impl Card {
     pub(super) fn is_settings(&self) -> bool {
         matches!(self.what, What::Settings)
     }
+    pub(super) fn is_tones(&self) -> bool {
+        matches!(self.what, What::Tones)
+    }
     pub(super) fn is_news(&self) -> bool {
         matches!(self.what, What::News)
     }
@@ -275,7 +293,7 @@ impl Card {
     }
     /// It has a head that stays when the rest is turned.
     fn has_top(&self) -> bool {
-        matches!(self.what, What::Settings | What::Buttons | What::Keys | What::Finder | What::Chrome | What::Tune)
+        matches!(self.what, What::Settings | What::Buttons | What::Keys | What::Tones | What::Finder | What::Chrome | What::Tune)
     }
 }
 
@@ -406,7 +424,7 @@ impl Player {
         self.typing = false;
         // Those that come from a point grow out of it.
         let from = match &what {
-            What::Song { at, .. } | What::Queue { at } | What::Shelves { at } | What::Into { at, .. } | What::Words { at, .. } => Some(*at),
+            What::Song { at, .. } | What::Queue { at } | What::Outs { at } | What::Shelves { at } | What::Into { at, .. } | What::Words { at, .. } => Some(*at),
             What::Pick { by, .. } => Some((by.right() - 24.0, by.cy())),
             What::Tune => Some((self.tunes_room().0.cx(), 0.0)),
             _ => None,
@@ -419,7 +437,7 @@ impl Player {
         let c = &self.cards[n];
         let grow = if from.is_some() && !matches!(c.what, What::Tune) { 0.6 } else { 0.95 };
         let from = from.unwrap_or(if matches!(c.what, What::Settings) { (c.area.right(), c.area.y) } else { (c.area.cx(), c.area.cy()) });
-        if self.live && matches!(c.what, What::Buttons | What::Keys) && n > 0 {
+        if self.live && matches!(c.what, What::Buttons | What::Keys | What::Tones) && n > 0 {
             // A page comes from the side.
             if let Ok(v) = c.layer.visual.cast::<Visual>() {
                 self.slide(&v, c.layer.placed(), (64.0, 0.0), false, 380);
@@ -457,7 +475,7 @@ impl Player {
         }
         if let Ok(v) = c.layer.visual.cast::<Visual>() {
             let k = self.scale();
-            if matches!(c.what, What::Buttons | What::Keys) && !self.cards.is_empty() {
+            if matches!(c.what, What::Buttons | What::Keys | What::Tones) && !self.cards.is_empty() {
                 self.slide(&v, c.layer.placed(), (64.0, 0.0), true, 260);
             } else {
                 self.grow(&v, (c.area.w * k, c.area.h * k), 1.0, 0.95, 260);
@@ -510,8 +528,8 @@ impl Player {
         let own = if matches!(c.what, What::Tune) { self.tune_covers() } else { HashMap::new() };
         let (scale, p, a, mut spots) = (self.scale(), self.palette, c.area, vec![]);
         let round = match c.what {
-            What::Settings | What::Buttons | What::Keys | What::Finder | What::Chrome | What::Tune => 24.0,
-            What::Song { .. } | What::Queue { .. } | What::Shelves { .. } | What::Into { .. } | What::Words { .. } => 14.0,
+            What::Settings | What::Buttons | What::Keys | What::Tones | What::Finder | What::Chrome | What::Tune => 24.0,
+            What::Song { .. } | What::Queue { .. } | What::Outs { .. } | What::Shelves { .. } | What::Into { .. } | What::Words { .. } => 14.0,
             _ => 16.0,
         };
         let me = &*self;
@@ -534,6 +552,8 @@ impl Player {
                 What::Queue { .. } => me.draw_menu(g, a, y, None, None, &me.queue_menu(), &mut spots),
                 What::Details { path, rows } => me.draw_details(g, a, y, path, rows, thumb.as_deref(), &mut spots),
                 What::Rename { path, known, fields, on } => me.draw_rename(g, a, web::of(path).is_some(), *known, fields, *on, &mut spots),
+                What::Outs { .. } => me.draw_menu(g, a, y, None, None, &me.outs_menu(), &mut spots),
+                What::Tones => me.draw_tones(g, a, y, &mut spots),
                 What::Phone => me.draw_phone(g, a, y, &mut spots),
                 What::Words { line, .. } => me.draw_menu(g, a, y, None, None, &me.words_menu(*line), &mut spots),
                 What::Share { path, first, count } => me.draw_share(g, a, (path, *first, *count), thumb.as_deref(), &mut spots),
@@ -585,6 +605,8 @@ impl Player {
             What::Queue { at } => near(*at, 236.0, 12.0 + menu_high(&self.queue_menu())),
             What::Details { rows, .. } => middle(380.0, 16.0 + 38.0 + 100.0 + self.facts_high(rows, 380f32.min(w - 32.0)) + 32.0 + 44.0),
             What::Rename { known, .. } => middle(380.0, 16.0 + 40.0 + if *known { 30.0 } else { 0.0 } + 2.0 * 74.0 + 36.0 + 18.0),
+            What::Outs { at } => near(*at, 272.0, 12.0 + menu_high(&self.outs_menu())),
+            What::Tones => panel(self.tones_high(wide)),
             What::Phone => middle(320.0, self.phone_high(320f32.min(w - 32.0)).1),
             What::Words { at, line } => near(*at, 236.0, self.words_menu_high(*line)),
             What::Share { .. } => middle(340.0, self.share_high()),
@@ -634,10 +656,11 @@ impl Player {
         });
         let mut sleep = value("tile-moon", 0x5e5ce6, "Sleep timer", Which::Sleep);
         sleep.label += &left.unwrap_or_default();
+        let equal = Cell { tile: "motion", color: 0xaf52de, label: "Equalizer".into(), kind: Kind::State(self.tone_name().into()), act: Some(Do::Tones) };
         vec![
             Group {
                 title: "Playback",
-                cells: vec![switch("tile-blend", 0xff375f, "Blend songs", "blend", on("blend", true)), switch("tile-loud", 0xff9500, "Same loudness", "level", on("level", true)), sleep],
+                cells: vec![switch("tile-blend", 0xff375f, "Blend songs", "blend", on("blend", true)), switch("tile-loud", 0xff9500, "Same loudness", "level", on("level", true)), equal, sleep],
                 note: "Recitations are never blended. Same loudness works for files, not for songs from YouTube.",
             },
             Group {
@@ -708,7 +731,7 @@ impl Player {
             },
             Group {
                 title: "Toolbar",
-                cells: vec![value("tile-letters", 0x8e8e93, "Button size", Which::Size), switch("music", 0xfa2d48, "Search bar", "pill", on("pill", true)), go("tile-grid", 0x5856d6, "Buttons", Do::Buttons)],
+                cells: vec![value("tile-letters", 0x8e8e93, "Button size", Which::Size), switch("music", 0xfa2d48, "Search bar", "pill", on("pill", true)), switch("speaker", 0x34c759, "Headphones and speakers", "outs", on("outs", true)), go("tile-grid", 0x5856d6, "Buttons", Do::Buttons)],
                 note: "",
             },
             Group {
@@ -915,7 +938,7 @@ impl Player {
     pub(super) fn bad(&self) -> Color {
         rgb(if self.dark { 0xff6961 } else { 0xd70015 })
     }
-    fn switch(&self, g: &Painter, x: f32, cy: f32, name: &'static str, on: bool) {
+    pub(super) fn switch(&self, g: &Painter, x: f32, cy: f32, name: &'static str, on: bool) {
         let goal = on as u8 as f32;
         let k = self.glide(Go::Knob(name), goal, goal, 55.0);
         let back = rgb(0x787880).alpha(0.32).mix(rgb(0x34c759), k);
@@ -1300,7 +1323,7 @@ impl Player {
             Do::Buttons => self.open(What::Buttons),
             Do::Keys => self.open(What::Keys),
             Do::Reset => {
-                for name in ["tools", "hidden", "size", "pill", "glass"] {
+                for name in ["tools", "hidden", "size", "pill", "outs", "glass"] {
                     self.prefs.set(name, Value::Null);
                 }
                 self.draw_record();
@@ -1366,6 +1389,18 @@ impl Player {
                 self.close();
                 self.copy_line(i);
             }
+            Do::Outs => self.open_outs(),
+            Do::Out(i) => self.choose_out(i),
+            Do::Tones => {
+                if matches!(self.cards.last(), Some(Card { what: What::Outs { .. }, .. })) {
+                    self.close();
+                }
+                self.open_tones();
+            }
+            Do::Tone => self.switch_tones(),
+            Do::Sound(i) => self.pick_tone(i),
+            // It followed the pointer already.
+            Do::Band(_) => (),
             Do::Report => self.report_now(),
             Do::CopyReport => self.copy_report(),
             Do::SaveReport => self.save_report(),
@@ -1591,13 +1626,17 @@ impl Player {
     }
     /// Away with it, and nothing else. The pages of the settings go with them.
     pub(super) fn dismiss(&mut self) {
-        if self.cards.last().is_some_and(|c| matches!(c.what, What::Buttons | What::Keys)) {
+        if self.cards.last().is_some_and(|c| matches!(c.what, What::Buttons | What::Keys | What::Tones)) {
             self.close_all();
         } else {
             self.close();
         }
     }
     pub(super) fn turn_card(&mut self, by: f32) {
+        // Where all of the page is seen, the wheel is free for the sliders.
+        if self.cards.last().is_some_and(|c| c.high <= c.area.h + 1.0) && self.nudge_band(by.signum()) {
+            return;
+        }
         if let Some(c) = self.cards.last_mut() {
             c.scroll = (c.scroll - by).clamp(0.0, (c.high - c.area.h).max(0.0));
             self.fresh = true;
@@ -1675,6 +1714,15 @@ impl Player {
             }
             return;
         }
+        let up = match key {
+            Key::ArrowUp => 1.0,
+            Key::ArrowDown => -1.0,
+            _ => 0.0,
+        };
+        if up != 0.0 && self.nudge_band(up) {
+            return;
+        }
+        let Some(c) = self.cards.last_mut() else { return };
         let n = c.spots.len();
         let i = c.spots.iter().position(|s| Some(s.1) == self.over);
         let to = match key {
@@ -1750,6 +1798,7 @@ impl Player {
                 _ => return None,
             },
             Spot::Tune => "Find a song (Ctrl+K)",
+            Spot::Do(Do::Outs) => "What you hear it with",
             Spot::Settings => "Settings (Ctrl+,)",
             Spot::Add => "Add files (Ctrl+O)",
             Spot::Folder => "Select folder (Ctrl+Shift+O)",

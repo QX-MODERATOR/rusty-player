@@ -11,6 +11,7 @@ mod news;
 mod pulse;
 mod rest;
 mod shelf;
+mod tones;
 mod tune;
 mod wave;
 
@@ -400,6 +401,7 @@ struct Player {
     /// The phones.
     afar: afar::Afar,
     chorus: chorus::Chorus,
+    tones: tones::Tones,
     diary: Option<(PathBuf, crate::diary::Diary)>,
     /// What was left when it ended badly.
     fell: Option<String>,
@@ -1180,9 +1182,24 @@ impl Player {
         capsule(g, &tools);
         // Any song can be looked for here.
         let left = logo + if w > 920.0 { 150.0 } else { 48.0 };
-        let wide = (right - left).min(300.0);
-        if w > 620.0 && wide > 110.0 && self.prefs.on("pill", true) {
-            let a = rect((bar.cx() - wide / 2.0).min(right - wide).max(left), bar.cy() - 17.0, wide, 34.0);
+        let room = right - left;
+        // What it is heard with stands before it: with its name, or if there is no room, only as a sign.
+        let search = w > 620.0 && self.prefs.on("pill", true);
+        let out = match self.out_wide(g) {
+            _ if !self.prefs.on("outs", true) => 0.0,
+            full if room >= full + if search { 190.0 } else { 0.0 } => full,
+            _ if room >= 34.0 + if search { 130.0 } else { 0.0 } => 34.0,
+            _ => 0.0,
+        };
+        let taken = if out > 0.0 { out + 8.0 } else { 0.0 };
+        let wide = (room - taken).min(300.0);
+        let x = (bar.cx() - wide / 2.0).min(right - wide).max(left + taken);
+        if out > 0.0 {
+            let x = if search { x - taken } else { right - out };
+            self.draw_out(g, rect(x, bar.cy() - 17.0, out, 34.0), spots);
+        }
+        if search && wide > 110.0 {
+            let a = rect(x, bar.cy() - 17.0, wide, 34.0);
             let warm = self.warm(Spot::Tune);
             g.fill(a, 17.0, p.text.alpha(0.07 + 0.04 * warm));
             g.stroke(a, 17.0, 1.0, p.text.alpha(0.05 + 0.05 * warm));
@@ -1874,6 +1891,9 @@ impl Player {
         })
     }
     fn hover(&mut self) {
+        if let Some(Spot::Do(Do::Band(i))) = self.down {
+            return self.drag_band(i);
+        }
         if let (Some(s @ (Spot::Seek | Spot::Volume)), Some((a, _))) = (self.down, self.spots.iter().flatten().find(|s| Some(s.1) == self.down).copied()) {
             let part = ((self.pointer.0 - a.x - 6.0) / (a.w - 12.0)).clamp(0.0, 1.0);
             if s == Spot::Volume {
@@ -2159,6 +2179,7 @@ impl Player {
                 '[' => Spot::Sooner,
                 ']' => Spot::Later,
                 'f' => Spot::Full,
+                'e' => Spot::Do(Do::Tones),
                 'v' if self.now.is_some() => Spot::Voice,
                 _ => return,
             },
@@ -2263,6 +2284,7 @@ impl Player {
                     }
                 }
             }
+            Heard::With(out) => self.heard_with(out),
             Heard::Ended(id) if id == self.turn && self.sleeps_now() => self.play(false),
             Heard::Ended(id) if id == self.turn => self.next(1, true, None),
             Heard::Failed(id, why) if id == self.turn => {
@@ -2590,6 +2612,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
         place: 0,
         afar: Default::default(),
         chorus: Default::default(),
+        tones: Default::default(),
         diary: None,
         fell,
         now: None,
@@ -2677,6 +2700,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
     p.line_up(files.into_iter().filter(|p| kind(p).is_some()).collect());
     p.shelf_again();
     p.phone_changed();
+    p.send_out();
     p.find_covers();
     p.sound.volume(volume);
     p.picture(Path::new(""), 64);
@@ -2925,6 +2949,9 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                     let down = p.down.take();
                     if down == Some(Spot::Volume) {
                         p.prefs.set("volume", p.volume);
+                    }
+                    if let Some(Spot::Do(Do::Band(_))) = down {
+                        p.drop_band();
                     }
                     if let Some(d) = down.filter(|_| down == p.spot().map(|s| s.1)) {
                         p.act(d);

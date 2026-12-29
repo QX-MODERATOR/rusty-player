@@ -40,6 +40,8 @@ pub(super) enum Go {
     Sign,
     Seek,
     Loud,
+    /// A slider of the equalizer.
+    Band(usize),
     Glass(u8),
     Stage,
     /// Where a card is, and how far it is turned.

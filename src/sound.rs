@@ -1,6 +1,10 @@
 //! What is heard. Every song is a `Voice`: a thread decodes it, brings it to the rate of the output and to
 //! the speed that was asked for, and keeps half a second ready. One more thread mixes the voices for Windows.
-use crate::{hush::Hush, opus};
+use crate::{
+    hush::Hush,
+    opus,
+    timbre::{Gains, Timbre},
+};
 use std::{
     collections::VecDeque,
     f32::consts::{FRAC_PI_2, PI},
@@ -25,10 +29,10 @@ use symphonia::core::{
     units::Time,
 };
 use windows::Win32::{
-    Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
+    Foundation::{CloseHandle, HANDLE, PROPERTYKEY, WAIT_OBJECT_0},
     Media::Audio::*,
     System::{
-        Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED},
+        Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ},
         Threading::{AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, CreateEventW, WaitForSingleObject},
     },
 };
@@ -56,6 +60,23 @@ pub enum Heard {
     Ready(u64, f64),
     Ended(u64),
     Failed(u64, String),
+    /// What it is heard with.
+    With(Out),
+}
+/// Headphones, speakers, or whatever else makes the sound.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Out {
+    /// How Windows knows it, and what people call it.
+    pub id: String,
+    pub name: String,
+    pub kind: Kind,
+}
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub enum Kind {
+    #[default]
+    Speakers,
+    Headphones,
+    Screen,
 }
 
 fn reader(stream: MediaSourceStream) -> Tried<Box<dyn FormatReader>> {
@@ -398,6 +419,9 @@ struct Mix {
     seen: VecDeque<Pair>,
     /// Who sings can be made quiet.
     hush: Hush,
+    timbre: Timbre,
+    /// What it is to be heard with, unless that is what Windows says, and how often that was changed.
+    out: (Option<String>, u32),
 }
 impl Mix {
     /// Fills `out`, and says which songs ended.
@@ -440,6 +464,7 @@ impl Mix {
         }
         if self.playing || first > 0.0 {
             self.hush.run(out);
+            self.timbre.run(out);
         }
         for o in out.iter_mut() {
             self.now += (goal - self.now).clamp(-slope, slope);
@@ -473,7 +498,7 @@ pub struct Sound {
 }
 impl Sound {
     pub fn new(tell: impl Fn(Heard) + Send + Sync + 'static) -> Sound {
-        let mix = Mix { voices: vec![], playing: false, volume: 0.75, now: 0.0, sleep: 1.0, seen: VecDeque::new(), hush: Hush::new(RATE as f32) };
+        let mix = Mix { voices: vec![], playing: false, volume: 0.75, now: 0.0, sleep: 1.0, seen: VecDeque::new(), hush: Hush::new(RATE as f32), timbre: Timbre::new(), out: (None, 0) };
         let sound = Sound { mix: Arc::new((Mutex::new(mix), Condvar::new())), tell: Arc::new(tell), speed: 1.0, quit: Default::default() };
         let (mix, tell, quit) = (sound.mix.clone(), sound.tell.clone(), sound.quit.clone());
         thread::spawn(move || {
@@ -541,6 +566,18 @@ impl Sound {
     /// The music without who sings.
     pub fn hush(&self, on: bool) {
         self.with(|m| m.hush.on = on);
+    }
+    /// Certain headphones or speakers, or those of Windows.
+    pub fn through(&self, id: Option<String>) {
+        self.with(|m| {
+            if m.out.0 != id {
+                m.out = (id, m.out.1 + 1);
+            }
+        });
+    }
+    /// How much louder each band is, in decibels.
+    pub fn tint(&self, gains: Gains) {
+        self.with(|m| m.timbre.set(gains));
     }
     /// The singing cannot be told from the music.
     pub fn flat(&self) -> bool {
@@ -668,18 +705,62 @@ impl Drop for First {
         }
     }
 }
+/// How Windows knows what the sound goes to.
+fn id_of(d: &IMMDevice) -> windows::core::Result<windows::core::HSTRING> {
+    unsafe {
+        let n = d.GetId()?;
+        let s = n.to_hstring();
+        CoTaskMemFree(Some(n.0 as _));
+        Ok(s)
+    }
+}
+fn about(d: &IMMDevice) -> windows::core::Result<Out> {
+    const NAME: PROPERTYKEY = PROPERTYKEY { fmtid: windows::core::GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0), pid: 14 };
+    const FORM: PROPERTYKEY = PROPERTYKEY { fmtid: windows::core::GUID::from_u128(0x1da5d803_d492_4edd_8c23_e0c0ffee7f0e), pid: 0 };
+    let all = unsafe { d.OpenPropertyStore(STGM_READ)? };
+    let name = unsafe { all.GetValue(&NAME) }.map(|v| v.to_string()).unwrap_or_default();
+    let form = unsafe { all.GetValue(&FORM) }.ok().and_then(|v| u32::try_from(&v).ok()).unwrap_or(1);
+    Ok(Out { id: id_of(d)?.to_string(), kind: kind_of(form, &name), name })
+}
+fn kind_of(form: u32, name: &str) -> Kind {
+    let name = name.to_lowercase();
+    match form {
+        3 | 5 | 6 => Kind::Headphones,
+        9 => Kind::Screen,
+        // Those that come with their own box for the USB port say that they are speakers.
+        _ if ["head", "buds", "airpods", "earphone", "hyperx cloud", "arctis"].iter().any(|w| name.contains(w)) => Kind::Headphones,
+        _ => Kind::Speakers,
+    }
+}
+/// The one that is wanted if it is there, and else the one Windows uses.
+fn output(all: &IMMDeviceEnumerator, wanted: Option<&str>) -> windows::core::Result<IMMDevice> {
+    let own = wanted.and_then(|id| unsafe { all.GetDevice(&windows::core::HSTRING::from(id)) }.ok()).filter(|d| unsafe { d.GetState() }.is_ok_and(|s| s == DEVICE_STATE_ACTIVE));
+    own.map_or_else(|| unsafe { all.GetDefaultAudioEndpoint(eRender, eMultimedia) }, Ok)
+}
+/// What songs are heard with now, and all that they could be heard with.
+pub fn outs(wanted: Option<&str>) -> (Option<Out>, Vec<Out>) {
+    let find = || -> windows::core::Result<_> {
+        let all: IMMDeviceEnumerator = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
+        let now = output(&all, wanted).and_then(|d| about(&d)).ok();
+        let some = unsafe { all.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)? };
+        let list = (0..unsafe { some.GetCount()? }).filter_map(|i| unsafe { some.Item(i) }.and_then(|d| about(&d)).ok()).collect();
+        Ok((now, list))
+    };
+    find().unwrap_or_default()
+}
 fn play(mix: &(Mutex<Mix>, Condvar), tell: &dyn Fn(Heard), quit: &AtomicBool) -> Tried<()> {
     unsafe {
         let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        let usual = || all.GetDefaultAudioEndpoint(eRender, eMultimedia);
-        let name = |d: &IMMDevice| {
-            let n = d.GetId()?;
-            let s = n.to_hstring();
-            CoTaskMemFree(Some(n.0 as _));
-            Ok::<_, windows::core::Error>(s)
+        let (wanted, turn) = {
+            let mut m = lock(&mix.0);
+            // The new one begins softly.
+            m.now = 0.0;
+            m.out.clone()
         };
-        let device = usual()?;
-        let own = name(&device)?;
+        let device = output(&all, wanted.as_deref())?;
+        let own = id_of(&device)?;
+        let same = || Ok::<_, windows::core::Error>(id_of(&output(&all, wanted.as_deref())?)? == own);
+        tell(Heard::With(about(&device)?));
         let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
         let format = WAVEFORMATEX { wFormatTag: 3, nChannels: 2, nSamplesPerSec: RATE, nAvgBytesPerSec: RATE * 8, nBlockAlign: 8, wBitsPerSample: 32, cbSize: 0 };
         let flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
@@ -690,17 +771,21 @@ fn play(mix: &(Mutex<Mix>, Condvar), tell: &dyn Fn(Heard), quit: &AtomicBool) ->
         let room = client.GetBufferSize()?;
         loop {
             // Nothing to do: Windows may sleep.
-            {
+            loop {
                 let mut m = lock(&mix.0);
-                while !quit.load(Relaxed) && (!m.playing || m.voices.is_empty()) {
-                    m = mix.1.wait(m).unwrap_or_else(|e| e.into_inner());
+                let idle = |m: &Mix| !quit.load(Relaxed) && (!m.playing || m.voices.is_empty()) && m.out.1 == turn;
+                if idle(&m) {
+                    // Now and then it is looked whether others were put on, so that the window says the right name.
+                    m = mix.1.wait_timeout_while(m, Duration::from_secs(4), |m| idle(m)).unwrap_or_else(|e| e.into_inner()).0;
                 }
-                if quit.load(Relaxed) {
+                let (still, other) = (idle(&m), m.out.1 != turn);
+                drop(m);
+                if quit.load(Relaxed) || other || !same()? {
                     return Ok(());
                 }
-            }
-            if name(&usual()?)? != own {
-                return Ok(());
+                if !still {
+                    break;
+                }
             }
             client.Start()?;
             // Also a game that wants all of the processor does not make it stumble.
@@ -710,7 +795,7 @@ fn play(mix: &(Mutex<Mix>, Condvar), tell: &dyn Fn(Heard), quit: &AtomicBool) ->
                 // The headphones were put on.
                 if looked.elapsed().as_secs() >= 1 {
                     looked = Instant::now();
-                    if name(&usual()?)? != own {
+                    if !same()? {
                         return Ok(());
                     }
                 }
@@ -722,13 +807,16 @@ fn play(mix: &(Mutex<Mix>, Condvar), tell: &dyn Fn(Heard), quit: &AtomicBool) ->
                     continue;
                 }
                 let out = std::slice::from_raw_parts_mut(to.GetBuffer(n)? as *mut Pair, n as usize);
-                let (ended, silent) = {
+                let (ended, silent, other) = {
                     let mut m = lock(&mix.0);
                     let ended = m.fill(out);
-                    (ended, (!m.playing || m.voices.is_empty()) && m.now == 0.0)
+                    (ended, (!m.playing || m.voices.is_empty()) && m.now == 0.0, m.out.1 != turn)
                 };
                 to.ReleaseBuffer(n, 0)?;
                 ended.into_iter().for_each(|id| tell(Heard::Ended(id)));
+                if other {
+                    return Ok(());
+                }
                 if silent || quit.load(Relaxed) {
                     break;
                 }
@@ -811,7 +899,17 @@ mod tests {
         s.extend(wave(44100, 500.0, 44100));
         let to = wav("sought", &s, 44100);
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut m = Mix { voices: vec![voice(file(to.clone()), move |h| drop(tx.send(h)))], playing: true, volume: 1.0, now: 1.0, sleep: 1.0, seen: VecDeque::new(), hush: Hush::new(RATE as f32) };
+        let mut m = Mix {
+            voices: vec![voice(file(to.clone()), move |h| drop(tx.send(h)))],
+            playing: true,
+            volume: 1.0,
+            now: 1.0,
+            sleep: 1.0,
+            seen: VecDeque::new(),
+            hush: Hush::new(RATE as f32),
+            timbre: Timbre::new(),
+            out: (None, 0),
+        };
         ready(&m.voices[0]);
         assert!(matches!(rx.recv().unwrap(), Heard::Ready(1, l) if (l - 3.0).abs() < 0.01));
         let mut out = vec![[0.0; 2]; 4800];
@@ -850,6 +948,13 @@ mod tests {
         assert_eq!(level(&[], 0.0), 1.0);
     }
     #[test]
+    fn headphones_are_known() {
+        assert_eq!(
+            [(1, "Speakers (Realtek(R) Audio)"), (3, "x"), (1, "Speakers (HyperX Cloud III)"), (9, "TV")].map(|(f, n)| kind_of(f, n)),
+            [Kind::Speakers, Kind::Headphones, Kind::Headphones, Kind::Screen]
+        );
+    }
+    #[test]
     fn a_song_that_goes_leaves_the_new_one() {
         let to = wav("blend", &wave(48000, 300.0, 96000), 48000);
         let mut m = Mix {
@@ -860,6 +965,8 @@ mod tests {
             sleep: 1.0,
             seen: VecDeque::new(),
             hush: Hush::new(RATE as f32),
+            timbre: Timbre::new(),
+            out: (None, 0),
         };
         m.voices.iter().for_each(ready);
         m.voices[0].step = -1.0 / 9600.0;

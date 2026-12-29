@@ -30,6 +30,7 @@ mod session;
 mod song;
 mod sound;
 mod suggest;
+mod timbre;
 mod tray;
 mod tube;
 mod update;
