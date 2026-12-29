@@ -142,10 +142,12 @@ impl Player {
     }
     /// All of the list, from the first or in any order.
     pub(super) fn play_shelf(&mut self, shuffled: bool) {
-        let all = self.lies();
+        self.play_all(self.shelf, &self.lies(), shuffled);
+    }
+    pub(super) fn play_all(&mut self, s: Shelf, all: &[usize], shuffled: bool) {
         let Some(first) = all.first().copied() else { return };
-        self.comes_from(self.shelf);
-        self.freeze(&all);
+        self.comes_from(s);
+        self.freeze(all);
         self.shuffled = shuffled;
         self.before.clear();
         let i = if shuffled { self.draw_lot(usize::MAX).unwrap_or(first) } else { first };
@@ -309,6 +311,18 @@ impl Player {
         }
         self.keep_lists();
         self.say(&if has { format!("Taken out of {name}") } else { format!("Added to {name}") });
+    }
+    /// A new playlist with one song, or into the one that has this name already.
+    pub(super) fn make_list(&mut self, name: &str, path: Option<&Path>) {
+        let name: String = name.trim().chars().take(80).collect();
+        if name.is_empty() {
+            return;
+        }
+        let n = self.lists.own().iter().position(|l| l.name == name).unwrap_or_else(|| self.lists.make(&name));
+        if let Some(p) = path {
+            self.lists.put(Shelf::Own(n), p);
+        }
+        self.keep_lists();
     }
     pub(super) fn drop_list(&mut self, n: usize) {
         self.lists.drop(n);

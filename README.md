@@ -11,7 +11,7 @@
 - **Finds your music.** *Find my songs* looks through all disks, usually in a few seconds. Voice messages, sounds of games and recordings are left out, and so are copies.
 - **Remembers what you played in Chrome,** if you want. *Songs from Chrome* finds the music among the YouTube and Spotify pages in your history and leaves out other videos and reels. You choose which to add to the queue, and they play in Rusty Music.
 - **Shows covers.** From the file, from a picture beside it, or from Deezer. A song without one gets a drawing that is always the same.
-- **Sounds good.** Songs blend into each other and are equally loud, and a sleep timer ends the evening quietly. The files are not changed.
+- **Sounds good.** Songs blend into each other and are equally loud, and a sleep timer ends the evening quietly. An equalizer with ready sounds and ten sliders remembers what you like for each pair of headphones, and a button at the top sends the music to others. The files are not changed.
 - **Finds any song:** write its name in the bar at the top, press Enter, and it plays from YouTube in the program.
 - **Shows lyrics** whose words jump and shine with the singer, from the file itself, [LRCLIB](https://lrclib.net) or YouTube Music, also for Arabic songs. Click a word to play from there. *Rusty Music AI* writes missing ones itself with [Whisper](https://github.com/ggml-org/whisper.cpp), on your PC.
 - **Karaoke:** the words on the whole screen, and a button that makes the singer quieter so that you can sing. A right click on the lyrics makes a picture of the lines you like.
@@ -20,7 +20,7 @@
 - **A record in three dimensions** in the window, and **on your desktop**, behind your windows, that turns and glows with the music. Put the needle on to play and take it off to pause, turn the record to another part of the song, double-click to keep a moment, scroll to flick through what you played last. *Settings → Show on desktop* turns it off, and *Show over windows* lays it over other programs, clear of their buttons. Its words turn dark or light with what is behind them; for that the program looks at the brightness of that part of the screen, which never leaves your PC.
 - **Updates itself,** never in the middle of a song. You can turn that off.
 - **Favourites and playlists.** A heart on every song, playlists of your own from its menu, and lists that make themselves: *Most played* and *Not heard for a month*. The name above the queue opens them all.
-- **Your phone is the remote,** if you want. *Settings → Phone remote* shows a code; scan it, and the browser of the phone has the cover, the moving lyrics, playlists, volume and the search. Nothing has to be installed.
+- **Your phone is the remote,** if you want. *Settings → Phone remote* shows a code; scan it, and the browser of the phone has the cover or a turning record, the moving lyrics, your playlists, the same search as on the PC, the equalizer and the settings. Nothing has to be installed.
 - **Suggests what could come next** from your queue: what fits, what you forgot and what you never played.
 - **Remembers your place**, to the second.
 - **Looks the way you like.** Light and dark, three accents, glass, and a toolbar you can arrange.
@@ -46,6 +46,7 @@ Download `rusty-music.exe` from the [releases](https://github.com/QX-MODERATOR/r
 | Q | Queue |
 | F | Karaoke, or full-screen video |
 | V | Quiet voice |
+| E | Equalizer |
 | Ctrl+O | Add files |
 | Ctrl+Shift+O | Add a folder |
 | Ctrl+K | Find any song and play it |
@@ -65,14 +66,14 @@ There is no account and no telemetry. These are asked over the internet, and nob
 | [Deezer](https://www.deezer.com) | the names of songs without a cover, and Arabic names of songs without lyrics | *Settings → Find covers* and *Find lyrics* |
 | [YouTube](https://www.youtube.com) | the names of songs Deezer has no cover for, and which songs from the web you play | *Settings → Find covers*; do not add songs from the web |
 | [LRCLIB](https://lrclib.net), YouTube Music | artist and title of songs you play | *Settings → Find lyrics* |
-| YouTube Music, YouTube | what you write in the search bar at the top | do not use it |
+| YouTube Music, YouTube | what you write in the search bar at the top, or in the search on your phone | do not use it |
 | [AcoustID](https://acoustid.org) | a code made of the sound and the length of songs Deezer does not know, never the sound itself | *Settings → Find covers* |
 
 **Your Chrome history** is read only after you click *Allow*, and only while you have its window open. A copy of the history file is made in the folder below, only the YouTube and Spotify pages are read from it, and it is deleted right after. Nothing of it is kept or sent, except the songs you add or play, and the numbers of uncertain videos if you click *Let YouTube sort these*. *Stop reading* takes the permission back.
 
 What you played is counted on your computer only, for the suggestions and the lists that make themselves. *Settings → Suggest songs* turns that off and forgets it. How long you listened to each song on each day is written down there as well, for a look back at your year; *Settings → Remember listening time* turns that off and deletes it. Everything is kept in `%LOCALAPPDATA%\Rusty Player Native`, and what the player before 0.1.16 had in `%LOCALAPPDATA%\Rusty Player`; delete both folders to remove it all.
 
-**The phone remote** is off until you switch it on. Then the player answers in your own network, and only phones that scanned the code; they get names, covers, lyrics and lists of songs, and how loud the singing is, never where the files are. What is sent there is not encrypted, so use it at home and not in a foreign Wi-Fi. *New code* locks out all phones that had the old one.
+**The phone remote** is off until you switch it on. Then the player answers in your own network, and only phones that scanned the code; they get names, covers, lyrics and lists of songs, how loud the singing is, and the names of your headphones and speakers, never where the files are. They can change the settings that their page shows, and nothing else. What is sent there is not encrypted, so use it at home and not in a foreign Wi-Fi. *New code* locks out all phones that had the old one.
 
 **If the player fails,** it writes down where, and shows you that report the next time it opens. It is never sent anywhere. You can save or copy it and give it to somebody yourself; your user name is taken out, but names of songs may be in it, so read it first.
 

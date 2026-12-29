@@ -1,7 +1,14 @@
 //! The player on a phone in the same network. The phone opens a page that this program gives it; everything else is
 //! only answered to somebody who has the key, which is in the code on the screen. The key is behind a `#` there, so
 //! the phone never sends it as part of an address.
-use crate::{cover, draw, ear::Ear, music, online, sound::Tap, web, Action, Covers};
+use crate::{
+    cover, draw,
+    ear::Ear,
+    music::{self, Known},
+    online,
+    sound::Tap,
+    web, Action, Covers,
+};
 use serde_json::{json, Value};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
@@ -40,6 +47,10 @@ pub enum Order {
     /// The lists, or the songs of one.
     Lists(Sender<Value>),
     Songs(String, Sender<Value>),
+    /// Songs of the PC with these words in their name.
+    Find(String, Sender<Value>),
+    /// What there is to choose from: headphones, sounds, times, colours.
+    Setup(Sender<Value>),
     /// The words of the song that is on.
     Words(Sender<Value>),
     Where(String, Sender<PathBuf>),
@@ -68,6 +79,8 @@ struct Shared {
     proxy: Mutex<EventLoopProxy<Action>>,
     covers: Covers,
     tap: Tap,
+    /// What was found last, whose pictures may be asked for.
+    found: Mutex<Vec<Known>>,
 }
 pub struct Phone {
     all: Arc<Shared>,
@@ -131,7 +144,7 @@ impl Phone {
         let port = door.local_addr()?.port();
         let ip = only.or_else(here).ok_or_else(|| io::Error::other("this PC is in no network"))?;
         let told = Told { state: State::default(), since: Instant::now(), version: 1, asked: None };
-        let all = Arc::new(Shared { key, told: Mutex::new(told), news: Condvar::new(), over: false.into(), guests: 0.into(), proxy: Mutex::new(proxy), covers, tap });
+        let all = Arc::new(Shared { key, told: Mutex::new(told), news: Condvar::new(), over: false.into(), guests: 0.into(), proxy: Mutex::new(proxy), covers, tap, found: Mutex::default() });
         let shared = all.clone();
         thread::spawn(move || {
             for guest in door.incoming() {
@@ -302,10 +315,20 @@ impl Shared {
             ("GET", "/state") => self.state(a.get("since").parse().unwrap_or(0)),
             ("GET", "/lists") => self.ask(Order::Lists).map_or_else(gone, Answer::from),
             ("GET", "/songs") => self.ask(|to| Order::Songs(a.get("list").into(), to)).map_or_else(gone, Answer::from),
+            ("GET", "/own") => self.ask(|to| Order::Find(a.get("q").into(), to)).map_or_else(gone, Answer::from),
+            ("GET", "/setup") => self.ask(Order::Setup).map_or_else(gone, Answer::from),
+            ("GET", "/art") => self.art(a.get("video")).unwrap_or_else(gone),
             ("GET", "/words") => self.ask(Order::Words).map_or_else(gone, Answer::from),
             ("GET", "/cover") => self.cover(a.get("song"), a.get("side").parse().unwrap_or(96)).unwrap_or_else(gone),
             ("GET", "/find") if !a.get("q").trim().is_empty() => match music::find(a.get("q").trim()) {
-                Ok(all) => json!(all.iter().map(|k| json!({"video": k.id, "title": k.title, "artist": k.artist})).collect::<Vec<_>>()).into(),
+                Ok(all) => {
+                    let told = json!(all.iter().map(|k| json!({"video": k.id, "title": k.title, "artist": k.artist, "long": k.long})).collect::<Vec<_>>());
+                    let mut found = self.found.lock().unwrap();
+                    found.extend(all);
+                    let old = found.len().saturating_sub(120);
+                    found.drain(..old);
+                    told.into()
+                }
                 Err(_) => no("502 Bad Gateway"),
             },
             ("POST", "/do") => match serde_json::from_slice::<Value>(&a.body) {
@@ -342,6 +365,14 @@ impl Shared {
         let mut v = told.state.what.clone();
         (v["version"], v["at"]) = (told.version.into(), told.at().into());
         v.into()
+    }
+    /// The picture of a song that was found. The PC fetches it, so that nobody else hears of the phone.
+    fn art(&self, id: &str) -> Option<Answer> {
+        let known = self.found.lock().unwrap().iter().rev().find(|k| k.id == id).cloned()?;
+        let bytes = music::art(&known)?;
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let small = draw::decode(&bytes, 96).and_then(|p| draw::jpeg(&p, (96, 96))).ok()?;
+        Some(Answer("200 OK", "image/jpeg", small))
     }
     fn cover(&self, song: &str, side: u32) -> Option<Answer> {
         let path = self.ask(|to| Order::Where(song.into(), to))?;

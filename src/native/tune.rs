@@ -49,7 +49,7 @@ impl Line {
         }
     }
 }
-fn fits(name: &str, words: &str) -> bool {
+pub(super) fn fits(name: &str, words: &str) -> bool {
     let name = name.to_lowercase();
     words.to_lowercase().split_whitespace().all(|w| name.contains(w))
 }

@@ -1,6 +1,16 @@
-# Rusty Music 0.1.19 (beta)
+# Rusty Music 0.1.20 (beta)
 
-**Karaoke, and the lyrics on your phone.**
+**An equalizer, a button for your headphones, and a whole app on your phone.**
+
+- **Equalizer (E):** eight ready sounds, among them *Bass*, *Voice* and *Night*, and ten sliders for a sound of your own. Songs only change their colour: they do not get louder, and nothing is distorted. Each pair of headphones or speakers keeps its own sound. It is in *Settings → Playback* too
+- **Headphones and speakers:** the button left of the search shows what you hear with. Click it to send the music somewhere else, while everything else on the PC stays where it is
+- **The phone remote is new:** four pages that slide, with the song always at the bottom
+  - **The same search as on the PC:** it finds songs while you write, first your own, then those of YouTube Music. Play one now, next, or put it in the queue
+  - **Settings:** headphones, equalizer, quiet voice, sleep timer, speed, lyrics, theme and colors
+  - **The cover turns into a record** when you tap it, and a swipe goes to the next song
+  - Playlists can be made and filled from the phone
+
+Since 0.1.19: **karaoke, and the lyrics on your phone.**
 
 - **Karaoke:** press **F**, or the microphone beside *Lyrics*. The words fill the whole screen over the colours of the cover, and they jump and shine with the singer
 - **Quiet voice (V):** makes the singer quieter while the music goes on, so that you can sing. It works with most songs in stereo, and nothing is downloaded for it. The singer does not go away completely

@@ -121,6 +121,29 @@ impl Player {
     fn wanted_out(&self) -> Option<String> {
         self.prefs.all["out"]["id"].as_str().map(Into::into)
     }
+    /// What a phone is told of it all.
+    pub(super) fn tones_told(&self) -> Value {
+        let t = &self.tones;
+        json!({"on": t.on, "pick": t.pick, "name": t.name(), "gains": t.gains(), "out": self.out_name(), "kind": icon_of(t.device.kind)})
+    }
+    pub(super) fn tones_there(&mut self) -> Value {
+        self.look_for_outs();
+        let names: Vec<&str> = SOUNDS.iter().map(|s| s.1).chain(["My own"]).collect();
+        let outs: Vec<Value> = self.tones.outs.iter().map(|o| json!({"id": o.id, "name": short(&o.name), "kind": icon_of(o.kind)})).collect();
+        json!({"sounds": names, "bands": NAMES, "most": MOST, "outs": outs, "out": self.wanted_out()})
+    }
+    pub(super) fn choose_out_by(&mut self, id: Option<&str>) {
+        let i = id.and_then(|id| self.tones.outs.iter().position(|o| o.id == id));
+        // One that is gone by now changes nothing.
+        if id.is_none() || i.is_some() {
+            self.choose_out(i);
+        }
+    }
+    pub(super) fn set_tones(&mut self, on: bool) {
+        if self.tones.on != on {
+            self.switch_tones();
+        }
+    }
     pub(super) fn send_out(&self) {
         self.sound.through(self.wanted_out());
     }
@@ -170,7 +193,9 @@ impl Player {
         all
     }
     pub(super) fn choose_out(&mut self, i: Option<usize>) {
-        self.close();
+        if matches!(self.cards.last(), Some(Card { what: What::Outs { .. }, .. })) {
+            self.close();
+        }
         let out = i.and_then(|i| self.tones.outs.get(i)).cloned();
         self.prefs.set("out", out.as_ref().map_or(Value::Null, |o| json!({"id": o.id, "name": o.name})));
         self.send_out();
@@ -188,9 +213,9 @@ impl Player {
         self.keep_tones();
     }
     /// One band is moved; from then on it is a sound of the user.
-    fn set_band(&mut self, i: usize, gain: f32) {
+    pub(super) fn set_band(&mut self, i: usize, gain: f32) {
         let mut all = self.tones.gains();
-        if all[i] == gain {
+        if i >= BANDS || all[i] == gain {
             return;
         }
         all[i] = gain.clamp(-MOST, MOST);
@@ -278,7 +303,7 @@ impl Player {
             .collect();
         let ink = p.dim.mix(p.accent, strong);
         g.curve(&line, Some((lane.cy(), ink.alpha(0.07 + 0.13 * strong))), 2.4, ink);
-        for i in 0..BANDS {
+        for (i, name) in NAMES.into_iter().enumerate() {
             let (c, spot) = (column(i), Spot::Do(Do::Band(i)));
             let held = self.glide(Go::Press(spot), (self.down == Some(spot)) as u8 as f32, 0.0, 60.0);
             let warm = self.warm(spot).max(held);
@@ -290,7 +315,7 @@ impl Player {
             let told = if gains[i] == 0.0 { "0".into() } else { format!("{:+}", gains[i]).replace('-', "−") };
             let ink = p.dim.mix(p.text, warm);
             g.text(&told, rect(c.x - 4.0, c.y, c.w + 8.0, 16.0), style(11.0, 500, ink).middle());
-            g.text(NAMES[i], rect(c.x - 4.0, c.bottom() - 16.0, c.w + 8.0, 16.0), style(11.0, 400, ink).middle());
+            g.text(name, rect(c.x - 4.0, c.bottom() - 16.0, c.w + 8.0, 16.0), style(11.0, 400, ink).middle());
             spots.push((c, spot));
         }
         g.text(NOTE, rect(28.0, all.bottom() + 8.0, a.w - 56.0, self.tones_note(a.w)), TextStyle { wrap: true, ..style(12.0, 400, p.dim) });

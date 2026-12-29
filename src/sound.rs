@@ -929,6 +929,33 @@ mod tests {
         std::fs::remove_file(to).unwrap();
     }
     #[test]
+    fn a_song_goes_through_the_equalizer() {
+        let to = wav("tinted", &wave(44100, 1000.0, 88200), 44100);
+        let mut loud = [0.0, -12.0].map(|gain| {
+            let mut m = Mix {
+                voices: vec![voice(file(to.clone()), |_| ())],
+                playing: true,
+                volume: 1.0,
+                now: 1.0,
+                sleep: 1.0,
+                seen: VecDeque::new(),
+                hush: Hush::new(RATE as f32),
+                timbre: Timbre::new(),
+                out: (None, 0),
+            };
+            let mut gains = [0.0; crate::timbre::BANDS];
+            gains[5] = gain;
+            m.timbre.set(gains);
+            ready(&m.voices[0]);
+            let mut out = vec![[0.0; 2]; 24000];
+            m.fill(&mut out);
+            strength(&out[19200..])
+        });
+        std::fs::remove_file(to).unwrap();
+        loud[1] /= loud[0];
+        assert!(loud[0] > 0.3 && loud[1] < 0.35, "{loud:?}");
+    }
+    #[test]
     fn songs_are_equally_loud() {
         let of = |by: f32| {
             let mut s: Vec<Pair> = wave(44100, 300.0, 88200).iter().map(|p| p.map(|x| x * by)).collect();

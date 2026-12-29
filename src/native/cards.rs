@@ -383,6 +383,19 @@ impl Player {
         self.sound.sleep(1.0);
         self.fresh = true;
     }
+    pub(super) fn fall_asleep(&mut self, i: usize) {
+        let i = i.min(SLEEP.len() - 1);
+        self.stay_awake();
+        self.sleep_kind = i;
+        self.sleep = (SLEEP[i].1 > 0).then(|| Instant::now() + Duration::from_secs(SLEEP[i].1 * 60));
+    }
+    /// The times to choose from, and how many minutes are left.
+    pub(super) fn sleeps() -> [&'static str; 7] {
+        SLEEP.map(|s| s.0)
+    }
+    pub(super) fn sleep_left(&self) -> u64 {
+        self.sleep.map_or(0, |t| t.saturating_duration_since(Instant::now()).as_secs().div_ceil(60))
+    }
     /// The song ended; says whether that was the last for today.
     pub(super) fn sleeps_now(&mut self) -> bool {
         let last = self.sleep_kind == SLEEP.len() - 1;
@@ -718,7 +731,7 @@ impl Player {
                     all.extend(on("phone", false).then(|| go("tile-grid", 0x5856d6, "Show the code", Do::Phone)));
                     all
                 },
-                note: "Your phone becomes a remote with covers, playlists and the search, in its browser. It works in your own network only, and only for phones that scanned the code. Use it at home: in a foreign Wi-Fi others could listen in.",
+                note: "Your phone becomes a remote with covers, lyrics, playlists, the search and these settings, in its browser. It works in your own network only, and only for phones that scanned the code. Use it at home: in a foreign Wi-Fi others could listen in.",
             },
             Group {
                 title: "Music",
@@ -1298,11 +1311,7 @@ impl Player {
                             self.read_history(who);
                         }
                     }
-                    Which::Sleep => {
-                        self.stay_awake();
-                        self.sleep_kind = i;
-                        self.sleep = (SLEEP[i].1 > 0).then(|| Instant::now() + Duration::from_secs(SLEEP[i].1 * 60));
-                    }
+                    Which::Sleep => self.fall_asleep(i),
                 }
                 self.draw_record();
             }

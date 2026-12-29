@@ -1,6 +1,7 @@
 //! What a phone in the same network sees of the player, and what it may do.
 use super::{
     cards::{Card, Do, What},
+    tune::fits,
     *,
 };
 use crate::{
@@ -78,18 +79,42 @@ impl Player {
         let Some(p) = &self.afar.phone else { return };
         let (at, length) = self.sound.at();
         let on = self.track();
-        let hue = self.palette.accent;
+        // The phone is always dark.
+        let hue = self.hue();
         let part = |v: f32| (v.clamp(0.0, 1.0) * 255.0) as u8;
         let what = json!({
             "song": on.map(|t| remote::id(&t.path)), "title": on.map(|t| &t.title), "artist": on.map(|t| &t.artist),
             "length": length, "playing": self.playing && self.ready, "speed": self.speed, "volume": if self.muted { 0.0 } else { self.volume },
             "shuffled": self.shuffled, "repeat": self.repeat, "loved": self.now.is_some_and(|i| self.loves(i)), "from": self.shelf_name(self.from),
-            "art": self.afar.arts, "lists": self.afar.lists, "words": if matches!(self.sheet, Sheet::None) { 0 } else { self.afar.words }, "accent": self.dark.then(|| format!("#{:02x}{:02x}{:02x}", part(hue.r), part(hue.g), part(hue.b)))
+            "set": self.phone_settings(), "next": self.comes_next(),
+            "art": self.afar.arts, "lists": self.afar.lists, "words": if matches!(self.sheet, Sheet::None) { 0 } else { self.afar.words }, "accent": format!("#{:02x}{:02x}{:02x}", part(hue.r), part(hue.g), part(hue.b))
         });
         if what != self.afar.told || (p.believes() - at).abs() > 1.2 {
             p.tell(State { what: what.clone(), playing: self.playing && self.ready, at, speed: self.speed });
             self.afar.told = what;
         }
+    }
+    fn phone_settings(&self) -> Value {
+        let on = |name, usual| self.prefs.on(name, usual);
+        json!({
+            "tones": self.tones_told(), "speed": self.speed, "sleep": self.sleep_kind, "left": self.sleep_left(), "hush": self.chorus.hush,
+            "blend": on("blend", true), "level": on("level", true), "calm": on("calm", false), "wordLight": on("wordLight", true), "vinyl": on("vinyl", true), "desk": on("desk", true), "words": on("words", true),
+            "sway": self.sways(), "mode": self.mode(), "hue": self.prefs.number("hue", 0.0) as usize % HUES.len(), "timed": matches!(self.sheet, Sheet::Timed(_))
+        })
+    }
+    /// The song after this one, as far as that is certain.
+    fn comes_next(&self) -> Value {
+        let own = self.up_next.iter().find_map(|p| self.files.iter().position(|t| t.path == *p));
+        let next = own.or_else(|| {
+            let all = self.around();
+            let at = all.iter().position(|i| Some(*i) == self.now)?;
+            all.get(at + 1).or(all.first().filter(|_| self.repeat == 1)).copied().filter(|_| !self.shuffled && self.repeat < 2)
+        });
+        next.map_or(Value::Null, |i| self.song_told(i))
+    }
+    fn song_told(&self, i: usize) -> Value {
+        let t = &self.files[i];
+        json!({"id": remote::id(&t.path), "title": t.title, "artist": t.artist, "loved": self.loves(i), "queued": i < self.queued})
     }
     /// Others get another number, and so do those that are to move in another way.
     fn count_words(&mut self) {
@@ -149,13 +174,26 @@ impl Player {
                 self.say("Your phone is connected");
             }
             Order::Lists(to) => {
-                let all: Vec<Value> = self.shelves().into_iter().map(|s| json!({"key": self.key_of(s), "name": self.shelf_name(s)})).collect();
+                let one = |s: Shelf| {
+                    let all = self.on_shelf(s);
+                    json!({"key": self.key_of(s), "name": self.shelf_name(s), "own": matches!(s, Shelf::Own(_)), "count": all.len(), "first": all.first().map(|i| remote::id(&self.files[*i].path))})
+                };
+                let all: Vec<Value> = self.shelves().into_iter().map(one).collect();
                 let _ = to.send(all.into());
             }
             Order::Songs(key, to) => {
                 let some = self.shelf_of(&key).map_or(vec![], |s| self.on_shelf(s));
-                let one = |i: usize| json!({"id": remote::id(&self.files[i].path), "title": self.files[i].title, "artist": self.files[i].artist, "loved": self.loves(i)});
-                let _ = to.send(some.into_iter().map(one).collect::<Vec<_>>().into());
+                let _ = to.send(some.into_iter().map(|i| self.song_told(i)).collect::<Vec<_>>().into());
+            }
+            Order::Find(words, to) => {
+                let some = (0..self.files.len()).filter(|i| !words.trim().is_empty() && fits(&self.files[*i].name(), &words)).take(12);
+                let _ = to.send(some.map(|i| self.song_told(i)).collect::<Vec<_>>().into());
+            }
+            Order::Setup(to) => {
+                let mut all = self.tones_there();
+                (all["sleeps"], all["speeds"], all["version"]) = (json!(Self::sleeps()), json!(SPEEDS), env!("CARGO_PKG_VERSION").into());
+                all["hues"] = json!(HUES.map(|h| format!("#{h:06x}")));
+                let _ = to.send(all);
             }
             Order::Words(to) => {
                 let _ = to.send(self.words_for_phone());
@@ -202,15 +240,111 @@ impl Player {
                             self.play_from(list, &all, i);
                         }
                     }
-                    "found" => {
-                        if let Some(p) = phone::found(&v) {
-                            self.open_files(vec![p]);
+                    "all" => {
+                        if let Some(s) = self.shelf_of(v["list"].as_str().unwrap_or_default()) {
+                            self.play_all(s, &self.on_shelf(s), v["shuffled"] == true);
                         }
                     }
-                    _ => (),
+                    "found" => {
+                        if let Some(p) = phone::found(&v) {
+                            self.take_found(p, v["how"].as_str().unwrap_or_default());
+                        }
+                    }
+                    what => self.obey_more(what, &v, find(self, song)),
                 }
                 self.dirty = true;
             }
+        }
+    }
+
+    /// What was found is played, or comes after this song, or at the end.
+    fn take_found(&mut self, path: PathBuf, how: &str) {
+        if !matches!(how, "next" | "queue") {
+            return self.open_files(vec![path]);
+        }
+        if !self.files[..self.queued].iter().any(|t| t.path == path) {
+            self.add(vec![path.clone()]);
+        }
+        if how == "next" {
+            self.comes_after(path);
+        }
+    }
+    fn comes_after(&mut self, path: PathBuf) {
+        self.up_next.retain(|p| *p != path);
+        self.up_next.insert(0, path);
+    }
+    /// The settings, and what is done with songs.
+    fn obey_more(&mut self, what: &str, v: &Value, song: Option<usize>) {
+        let path = song.map(|i| self.files[i].path.clone());
+        let to = v["to"].as_f64().filter(|t| t.is_finite());
+        let (nth, on) = (to.map(|t| t.max(0.0) as usize), v["to"].as_bool());
+        match what {
+            "after" => path.into_iter().for_each(|p| self.comes_after(p)),
+            "queue" => {
+                if let (Some(p), true) = (path, song.is_some_and(|i| i >= self.queued)) {
+                    self.add_to_queue(p);
+                }
+            }
+            // Into a playlist, or out of the one it is in.
+            "put" => {
+                if let (Some(p), Some(Shelf::Own(n))) = (path, self.shelf_of(v["list"].as_str().unwrap_or_default())) {
+                    if self.lists.has(Shelf::Own(n), &p) == (on == Some(false)) {
+                        self.put_into(n, &p);
+                    }
+                }
+            }
+            "take" => {
+                if let Some(i) = song.filter(|i| *i < self.queued) {
+                    self.remove(i);
+                }
+            }
+            "make" => self.make_list(v["name"].as_str().unwrap_or_default(), path.as_deref()),
+            "link" => {
+                let link = v["to"].as_str().unwrap_or_default().to_owned();
+                if !self.follow(&link) {
+                    self.say("That is no link to YouTube or Spotify");
+                }
+            }
+            "out" => self.choose_out_by(v["to"].as_str()),
+            "sound" => nth.into_iter().for_each(|i| self.pick_tone(i)),
+            "tones" => on.into_iter().for_each(|on| self.set_tones(on)),
+            "band" => {
+                if let (Some(gain), Some(i)) = (to, v["band"].as_u64()) {
+                    self.set_band(i as usize, (gain * 2.0).round() as f32 / 2.0);
+                    // Only once the finger is off.
+                    if v["done"] == true {
+                        self.drop_band();
+                    }
+                }
+            }
+            "sleep" => nth.into_iter().for_each(|i| self.fall_asleep(i)),
+            "speed" => {
+                if let Some(s) = to.filter(|t| SPEEDS.contains(t)) {
+                    self.speed = s;
+                    self.sound.speed(s);
+                    self.publish();
+                }
+            }
+            "hush" => on.into_iter().for_each(|on| self.quiet_voice(on)),
+            "nudge" => self.act(if to.is_some_and(|t| t > 0.0) { Spot::Later } else { Spot::Sooner }),
+            "sway" => nth.filter(|n| *n < 3).into_iter().for_each(|n| self.prefs.set("sway", n)),
+            "mode" => nth.filter(|n| *n < 3).into_iter().for_each(|n| self.set_mode(n)),
+            "hue" => {
+                if let Some(n) = nth.filter(|n| *n < HUES.len()) {
+                    self.prefs.set("hue", n);
+                    self.theme();
+                }
+            }
+            "set" => {
+                // Nothing else can be switched from afar.
+                let known = [("blend", true), ("level", true), ("calm", false), ("wordLight", true), ("vinyl", true), ("desk", true), ("words", true)];
+                if let Some((name, usual)) = known.into_iter().find(|k| Some(k.0) == v["name"].as_str()) {
+                    if on.is_some_and(|on| on != self.prefs.on(name, usual)) {
+                        self.perform(Do::Toggle(name));
+                    }
+                }
+            }
+            _ => (),
         }
     }
 
