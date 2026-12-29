@@ -1,5 +1,6 @@
 //! The player without a page: its window is drawn by `draw`, its songs are played by `sound`.
 mod afar;
+mod call;
 mod cards;
 mod chant;
 mod chorus;
@@ -400,6 +401,8 @@ struct Player {
     place: usize,
     /// The phones.
     afar: afar::Afar,
+    /// Who speaks to it.
+    calls: call::Calls,
     chorus: chorus::Chorus,
     tones: tones::Tones,
     diary: Option<(PathBuf, crate::diary::Diary)>,
@@ -2611,6 +2614,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
         lies: RefCell::default(),
         place: 0,
         afar: Default::default(),
+        calls: Default::default(),
         chorus: Default::default(),
         tones: Default::default(),
         diary: None,
@@ -2700,6 +2704,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
     p.line_up(files.into_iter().filter(|p| kind(p).is_some()).collect());
     p.shelf_again();
     p.phone_changed();
+    p.calls_changed();
     p.send_out();
     p.find_covers();
     p.sound.volume(volume);
@@ -2823,6 +2828,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                     p.again(1 << HEAD | 1 << SCOPE | 1 << ROWS | 1 << NEXT);
                 }
                 Action::Phone(what) => p.obey(what),
+                Action::Call(what) => p.spoken_to(what),
                 Action::Cover(path) => {
                     p.afar.arts += 1;
                     *p.covers.1.lock().unwrap() = None;

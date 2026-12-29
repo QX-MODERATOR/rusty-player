@@ -1,6 +1,12 @@
-# Rusty Music 0.1.22 (beta)
+# Rusty Music 0.1.23 (beta)
 
-**It opens on Windows 10.**
+**Hey Rusty, next.**
+
+- **Speak to it:** say *Hey Rusty* and then *next*, *go back*, *pause*, *play*, *louder*, *quieter*, *volume fifty*, *mute*, *shuffle*, *repeat this song*, *start again*, *I love this song* or *what song is this*. In one go, or with a pause, in English. Switch it on in the settings under *Voice*
+- **It hears you over the music:** the player knows what it plays, and takes that out of what the microphone hears
+- **Private:** all of it happens on your PC. Nothing is recorded or sent, and it is off until you switch it on. The first time, 9 MB are fetched for it
+
+Since 0.1.22: **it opens on Windows 10.**
 
 - **Windows 10**, version 1903 or newer: the player asked for something only Windows 11 has, and ended without a word. There the window is now solid instead of glass
 - **Nothing else has to be installed:** the libraries of Visual C++ are inside

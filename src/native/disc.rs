@@ -1281,6 +1281,10 @@ impl Disc {
         self.saying = Some((what, ms.map(|ms| Instant::now() + Duration::from_millis(ms))));
         self.write_words();
     }
+    /// Something was said to the player.
+    pub(super) fn answer(&mut self, what: &str) {
+        self.say(what.into(), Some(2600));
+    }
     fn unsay(&mut self) {
         self.saying = None;
         self.write_words();

@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod call;
 mod color;
 mod cover;
 mod desk;
@@ -313,6 +314,8 @@ enum Action {
     Hand(&'static str, i32),
     /// What a phone wants.
     Phone(phone::Order),
+    /// What somebody said to it.
+    Call(call::Told),
     /// Where that record can be touched.
     Reach(Vec<[f64; 5]>),
 }

@@ -308,6 +308,8 @@ enum Kind {
     Go,
     /// Something to press that says how it is.
     State(String),
+    /// Only how it is.
+    Says(String),
     Bad,
     Place(usize),
 }
@@ -740,6 +742,15 @@ impl Player {
                 note: "Your phone becomes a remote with covers, lyrics, playlists, the search and these settings, in its browser. It works in your own network only, and only for phones that scanned the code. Use it at home: in a foreign Wi-Fi others could listen in.",
             },
             Group {
+                title: "Voice",
+                cells: {
+                    let mut all = vec![switch("mic", 0xff375f, "Hey Rusty", "call", on("call", false))];
+                    all.extend(on("call", false).then(|| Cell { tile: "tile-loud", color: 0x5e5ce6, label: "Listens".into(), kind: Kind::Says(self.calls_state()), act: None }));
+                    all
+                },
+                note: "Say “Hey Rusty” and then: next, go back, pause, play, louder, quieter, volume fifty, mute, shuffle, repeat this song, start again, I love this song, or what song is this. In one go or after a pause, in English. While this is on, the microphone is used all the time, but only on this PC: nothing is recorded or sent. The first time, 9 MB are fetched for it.",
+            },
+            Group {
                 title: "Music",
                 cells: {
                     let mut all = vec![go("searchIcon", 0x007aff, "Songs on this PC", Do::Get(Get::Search))];
@@ -940,6 +951,11 @@ impl Player {
                     right -= wide;
                     g.text(s, rect(right, r.y, wide, r.h), style(13.0, 400, p.dim).right());
                 }
+            }
+            Kind::Says(s) => {
+                let wide = g.measure(s, 13.0, 400).min(end - x - 80.0) + 2.0;
+                right = end - wide;
+                g.text(s, rect(right, r.y, wide, r.h), style(13.0, 400, p.dim).right());
             }
             Kind::Bad => return g.text(&c.label, r, style(14.5, 400, self.bad()).middle()),
         }
@@ -1262,7 +1278,7 @@ impl Player {
         match what {
             Do::Done => self.close(),
             Do::Toggle(name) => {
-                let on = !self.prefs.on(name, !matches!(name, "calm" | "deskOver" | "offline" | "phone"));
+                let on = !self.prefs.on(name, !matches!(name, "calm" | "deskOver" | "offline" | "phone" | "call"));
                 self.prefs.set(name, on);
                 match name {
                     "calm" => self.set_calm(on),
@@ -1290,6 +1306,7 @@ impl Player {
                             self.open(What::Phone);
                         }
                     }
+                    "call" => self.calls_changed(),
                     "words" if on => self.find_words(),
                     "words" => self.sheet = Sheet::None,
                     "scribe" if on => self.write_words(),

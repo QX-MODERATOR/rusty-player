@@ -417,6 +417,9 @@ struct Mix {
     now: f32,
     /// Quieter towards sleep.
     sleep: f32,
+    /// Quieter while somebody speaks to the player, and how much just now.
+    low: bool,
+    lower: f32,
     seen: VecDeque<Pair>,
     /// Who sings can be made quiet.
     hush: Hush,
@@ -502,8 +505,9 @@ impl Mix {
         }
         for o in out.iter_mut() {
             self.now += (goal - self.now).clamp(-slope, slope);
+            self.lower += ((if self.low { 0.15 } else { 1.0 }) - self.lower) * 5e-4;
             // Louder than possible is bent, not cut.
-            *o = o.map(|s| soft(s * self.now));
+            *o = o.map(|s| soft(s * self.now * self.lower));
         }
         // Those that were faded out, or had ended under another.
         let n = self.voices.len();
@@ -532,8 +536,20 @@ pub struct Sound {
 }
 impl Sound {
     pub fn new(tell: impl Fn(Heard) + Send + Sync + 'static) -> Sound {
-        let mix =
-            Mix { voices: vec![], playing: false, volume: 0.75, now: 0.0, sleep: 1.0, seen: VecDeque::new(), hush: Hush::new(RATE as f32), timbre: Timbre::new(), out: (None, 0), far: Far::new() };
+        let mix = Mix {
+            voices: vec![],
+            playing: false,
+            volume: 0.75,
+            now: 0.0,
+            sleep: 1.0,
+            low: false,
+            lower: 1.0,
+            seen: VecDeque::new(),
+            hush: Hush::new(RATE as f32),
+            timbre: Timbre::new(),
+            out: (None, 0),
+            far: Far::new(),
+        };
         let sound = Sound { mix: Arc::new((Mutex::new(mix), Condvar::new())), tell: Arc::new(tell), speed: 1.0, quit: Default::default() };
         let (mix, tell, quit) = (sound.mix.clone(), sound.tell.clone(), sound.quit.clone());
         thread::spawn(move || {
@@ -610,6 +626,10 @@ impl Sound {
     pub fn sleep(&self, part: f32) {
         self.with(|m| m.sleep = part.clamp(0.0, 1.0));
     }
+    /// Somebody speaks to the player.
+    pub fn low(&self, on: bool) {
+        self.with(|m| m.low = on);
+    }
     /// The music without who sings.
     pub fn hush(&self, on: bool) {
         self.with(|m| m.hush.on = on);
@@ -677,6 +697,10 @@ impl Sound {
 #[derive(Clone)]
 pub struct Tap(Arc<(Mutex<Mix>, Condvar)>);
 impl Tap {
+    /// The headphones or speakers that are wanted, unless those are what Windows says.
+    pub fn through(&self) -> Option<String> {
+        lock(&self.0 .0).out.0.clone()
+    }
     /// Whether it plays, where it is, and what was heard last.
     pub fn now(&self) -> (bool, f64, Vec<Pair>) {
         let m = lock(&self.0 .0);
@@ -769,7 +793,7 @@ impl Drop for First {
     }
 }
 /// How Windows knows what the sound goes to.
-fn id_of(d: &IMMDevice) -> windows::core::Result<windows::core::HSTRING> {
+pub(crate) fn id_of(d: &IMMDevice) -> windows::core::Result<windows::core::HSTRING> {
     unsafe {
         let n = d.GetId()?;
         let s = n.to_hstring();
@@ -777,7 +801,7 @@ fn id_of(d: &IMMDevice) -> windows::core::Result<windows::core::HSTRING> {
         Ok(s)
     }
 }
-fn about(d: &IMMDevice) -> windows::core::Result<Out> {
+pub(crate) fn about(d: &IMMDevice) -> windows::core::Result<Out> {
     const NAME: PROPERTYKEY = PROPERTYKEY { fmtid: windows::core::GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0), pid: 14 };
     const FORM: PROPERTYKEY = PROPERTYKEY { fmtid: windows::core::GUID::from_u128(0x1da5d803_d492_4edd_8c23_e0c0ffee7f0e), pid: 0 };
     let all = unsafe { d.OpenPropertyStore(STGM_READ)? };
@@ -796,7 +820,7 @@ fn kind_of(form: u32, name: &str) -> Kind {
     }
 }
 /// The one that is wanted if it is there, and else the one Windows uses.
-fn output(all: &IMMDeviceEnumerator, wanted: Option<&str>) -> windows::core::Result<IMMDevice> {
+pub(crate) fn output(all: &IMMDeviceEnumerator, wanted: Option<&str>) -> windows::core::Result<IMMDevice> {
     let own = wanted.and_then(|id| unsafe { all.GetDevice(&windows::core::HSTRING::from(id)) }.ok()).filter(|d| unsafe { d.GetState() }.is_ok_and(|s| s == DEVICE_STATE_ACTIVE));
     own.map_or_else(|| unsafe { all.GetDefaultAudioEndpoint(eRender, eMultimedia) }, Ok)
 }
@@ -972,6 +996,8 @@ mod tests {
             volume: 1.0,
             now: 1.0,
             sleep: 1.0,
+            low: false,
+            lower: 1.0,
             seen: VecDeque::new(),
             hush: Hush::new(RATE as f32),
             timbre: Timbre::new(),
@@ -1006,6 +1032,8 @@ mod tests {
                 volume: 1.0,
                 now: 1.0,
                 sleep: 1.0,
+                low: false,
+                lower: 1.0,
                 seen: VecDeque::new(),
                 hush: Hush::new(RATE as f32),
                 timbre: Timbre::new(),
@@ -1033,6 +1061,8 @@ mod tests {
             volume: 0.0,
             now: 0.0,
             sleep: 1.0,
+            low: false,
+            lower: 1.0,
             seen: VecDeque::new(),
             hush: Hush::new(RATE as f32),
             timbre: Timbre::new(),
@@ -1096,6 +1126,8 @@ mod tests {
             volume: 1.0,
             now: 1.0,
             sleep: 1.0,
+            low: false,
+            lower: 1.0,
             seen: VecDeque::new(),
             hush: Hush::new(RATE as f32),
             timbre: Timbre::new(),
