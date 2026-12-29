@@ -133,6 +133,8 @@ pub enum Told {
     Shown(usize, usize),
     /// It was too different from the times before.
     Other,
+    /// The microphone is switched off, or on again.
+    Muted(bool),
     /// While a word is shown: somebody speaks.
     Hears(bool),
 }
@@ -419,8 +421,16 @@ fn run(dir: &Path, tap: &Tap, tell: &dyn Fn(Told), quit: &AtomicBool, asked: &Re
     tell(Told::State(State::Listens(pair.name.clone())));
     let mut echo = Echo::new();
     let mut looked = Instant::now();
+    let (mut muted, mut asked_at) = (false, Instant::now());
     while !quit.load(Relaxed) {
         pair.wait()?;
+        if asked_at.elapsed().as_millis() >= 300 && {
+            asked_at = Instant::now();
+            pair.muted() != muted
+        } {
+            muted = !muted;
+            tell(Told::Muted(muted));
+        }
         asked.try_iter().for_each(|a| ear.asked(a, tell));
         while let Some((mut sound, played)) = pair.step() {
             echo.run(&mut sound, &played);

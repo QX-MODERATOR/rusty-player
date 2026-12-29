@@ -6,7 +6,7 @@ use windows::{
     core::{Result, HSTRING},
     Win32::{
         Foundation::PROPERTYKEY,
-        Media::Audio::*,
+        Media::Audio::{Endpoints::IAudioEndpointVolume, *},
         System::Com::{CoCreateInstance, StructuredStorage::PropVariantClear, CLSCTX_ALL, STGM_READ},
     },
 };
@@ -90,6 +90,7 @@ pub struct Pair {
     mic: End,
     played: Option<End>,
     pub name: String,
+    level: Option<IAudioEndpointVolume>,
     ids: [Option<HSTRING>; 2],
     all: IMMDeviceEnumerator,
 }
@@ -127,10 +128,14 @@ impl Pair {
         let (from, to) = (best(&all)?, output(&all, out).ok());
         let mic = End::open(&from, false).map_err(|e| if e.code() == windows::Win32::Foundation::E_ACCESSDENIED { "Windows does not allow the microphone".into() } else { e.to_string() })?;
         let played = to.as_ref().and_then(|d| End::open(d, true).inspect_err(|e| eprintln!("The music cannot be taken out {e}")).ok());
-        Ok(Pair { mic, played, name: about(&from)?.name, ids: [id_of(&from).ok(), to.and_then(|d| id_of(&d).ok())], all })
+        Ok(Pair { mic, played, name: about(&from)?.name, level: unsafe { from.Activate(CLSCTX_ALL, None).ok() }, ids: [id_of(&from).ok(), to.and_then(|d| id_of(&d).ok())], all })
     }
     pub fn same(&self, out: Option<&str>) -> bool {
         self.ids == [best(&self.all).ok().and_then(|d| id_of(&d).ok()), output(&self.all, out).ok().and_then(|d| id_of(&d).ok())]
+    }
+    /// Switched off in Windows, or with the button of a headset.
+    pub fn muted(&self) -> bool {
+        self.level.as_ref().is_some_and(|l| unsafe { l.GetMute() }.is_ok_and(|m| m.as_bool()))
     }
     /// Until there may be more.
     pub fn wait(&mut self) -> Result<()> {

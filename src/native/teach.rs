@@ -49,6 +49,7 @@ impl Player {
         g.icon("mic", tile.center(24.0, 24.0), Color::WHITE, false);
         let line = rect(tile.right() + 14.0, r.y, r.right() - tile.right() - 28.0, r.h);
         let (big, small) = match &calls.lesson {
+            _ if calls.muted => ("Microphone is muted".into(), "Use the button of your headset, or Windows".into()),
             Some(l) => (format!("Say “{}”", NAMES[l.word].0), l.hint.clone()),
             None if !calls.listens() => ("One moment…".into(), self.calls_state()),
             None if calls.knows() == NAMES.len() => ("I know your voice".into(), "Touch a word to say it again".into()),

@@ -10,6 +10,7 @@ pub(super) struct Calls {
     pub(super) known: Vec<bool>,
     pub(super) lesson: Option<Lesson>,
     pub(super) hears: bool,
+    pub(super) muted: bool,
 }
 pub(super) struct Lesson {
     pub(super) word: usize,
@@ -47,6 +48,7 @@ impl Player {
         match &self.calls.state {
             None => "Getting ready…".into(),
             Some(State::Fetching) => "Fetching 9 MB…".into(),
+            Some(State::Listens(_)) if self.calls.muted => "Microphone is muted".into(),
             Some(State::Listens(name)) => name.clone(),
             Some(State::Fails(why)) => why.clone(),
         }
@@ -63,7 +65,9 @@ impl Player {
             return;
         }
         match t {
+            Told::Muted(on) => (self.calls.muted, self.calls.hears, self.fresh, self.dirty) = (on, false, true, true),
             Told::State(s) => {
+                self.calls.muted = false;
                 self.calls.state = Some(s);
                 self.fresh = true;
                 self.dirty = true;
