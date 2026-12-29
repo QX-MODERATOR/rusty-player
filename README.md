@@ -22,7 +22,7 @@
 - **Favourites and playlists.** A heart on every song, playlists of your own from its menu, and lists that make themselves: *Most played* and *Not heard for a month*. The name above the queue opens them all.
 - **Your phone is the remote,** if you want. *Settings → Phone remote* shows a code; scan it, and the browser of the phone has the cover or a turning record, the moving lyrics, your playlists, the same search as on the PC, the equalizer and the settings. It can be the speaker too, alone or together with the PC. Nothing has to be installed.
 - **Suggests what could come next** from your queue: what fits, what you forgot and what you never played.
-- **Listens to you**, if you want: “Hey Rusty, next”, also over loud music. The recognition runs on your PC, nothing is recorded or sent.
+- **Listens to you**, if you want: “Rusty, next” or “رستي، التالي”, also over loud music. Say a word three times, and it learns your accent or a word of your own. The recognition runs on your PC, nothing is recorded or sent.
 - **Remembers your place**, to the second.
 - **Looks the way you like.** Light and dark, three accents, glass, and a toolbar you can arrange.
 
@@ -104,4 +104,4 @@ rusty-music.exe --page
 
 ## Licence
 
-Free software under the [GNU GPL, version 3](LICENSE). Parts of `src/color.rs`, `src/desk.rs`, `src/desk.html` and `src/desk.js` come from [Smooth](https://github.com/fursonek/smooth) under the [MIT licence](LICENSE-MIT). *Rusty Music AI* brings whisper.cpp and the Whisper model of OpenAI, both under the MIT licence. The voice model in `assets/call` and its engine, which is fetched when it is switched on, are those of [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) under the [Apache licence 2.0](https://www.apache.org/licenses/LICENSE-2.0). Not affiliated with OpenAI, Microsoft, Deezer, LRCLIB or AcoustID.
+Free software under the [GNU GPL, version 3](LICENSE). Parts of `src/color.rs`, `src/desk.rs`, `src/desk.html` and `src/desk.js` come from [Smooth](https://github.com/fursonek/smooth) under the [MIT licence](LICENSE-MIT). *Rusty Music AI* brings whisper.cpp and the Whisper model of OpenAI, both under the MIT licence. The voice model in `assets/call` and its engine, which is fetched when it is switched on, are those of [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) under the [Apache licence 2.0](https://www.apache.org/licenses/LICENSE-2.0). The Arabic patterns beside it were made with speech from [Supertonic 3](https://huggingface.co/Supertone/supertonic-3). Not affiliated with OpenAI, Microsoft, Deezer, LRCLIB or AcoustID.

@@ -44,6 +44,10 @@ pub(super) enum Go {
     Band(usize),
     Glass(u8),
     Stage,
+    /// While words are learned: something is heard, how often one was said, and that it is known.
+    Hears,
+    Dot(usize),
+    Known(usize),
     /// Where a card is, and how far it is turned.
     Card(usize, u8),
 }

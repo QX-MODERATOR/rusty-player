@@ -1,11 +1,33 @@
 //! What the player does when somebody speaks to it.
 use super::*;
-use crate::call::{Call, Say, State, Told};
+use crate::call::{Ask, Call, Say, State, Told, TIMES};
 
 #[derive(Default)]
 pub(super) struct Calls {
     own: Option<Call>,
     state: Option<State>,
+    /// Which words are known in the voice of the user, the one that is shown now, and whether something is heard.
+    pub(super) known: Vec<bool>,
+    pub(super) lesson: Option<Lesson>,
+    pub(super) hears: bool,
+}
+pub(super) struct Lesson {
+    pub(super) word: usize,
+    pub(super) shown: usize,
+    pub(super) hint: String,
+}
+impl Calls {
+    pub(super) fn listens(&self) -> bool {
+        matches!(self.state, Some(State::Listens(_)))
+    }
+    pub(super) fn knows(&self) -> usize {
+        self.known.iter().filter(|k| **k).count()
+    }
+    pub(super) fn ask(&self, what: Ask) {
+        if let Some(c) = &self.own {
+            c.ask(what);
+        }
+    }
 }
 /// One step louder or quieter; less than that is hardly heard in a room.
 const STEP: f32 = 0.15;
@@ -51,9 +73,40 @@ impl Player {
                 self.answer("I'm listening…");
             }
             Told::Nothing => self.sound.low(false),
+            Told::Known(all) => {
+                self.calls.known = all;
+                (self.fresh, self.dirty) = (true, true);
+            }
+            Told::Hears(on) => (self.calls.hears, self.fresh, self.dirty) = (on, true, true),
+            Told::Other => {
+                if let Some(l) = &mut self.calls.lesson {
+                    l.hint = "That sounded different. Once more?".into();
+                    (self.fresh, self.dirty) = (true, true);
+                }
+            }
+            Told::Shown(word, n) => self.was_shown(word, n),
             Told::Do(what) => {
                 self.sound.low(false);
                 self.do_said(what);
+            }
+        }
+    }
+    /// A word was said once more. When it is known, the next one comes.
+    fn was_shown(&mut self, word: usize, n: usize) {
+        (self.fresh, self.dirty) = (true, true);
+        let Some(l) = self.calls.lesson.as_mut().filter(|l| l.word == word) else { return };
+        (l.shown, l.hint) = (n, if n + 1 == TIMES { "One last time".into() } else { "Good. Again".into() });
+        if n < TIMES {
+            return;
+        }
+        if let Some(k) = self.calls.known.get_mut(word) {
+            *k = true;
+        }
+        match self.calls.known.iter().position(|k| !k) {
+            Some(next) => self.lesson(Some(next)),
+            None => {
+                self.lesson(None);
+                self.say("Rusty knows your voice now");
             }
         }
     }

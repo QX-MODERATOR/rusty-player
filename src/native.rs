@@ -12,6 +12,7 @@ mod news;
 mod pulse;
 mod rest;
 mod shelf;
+mod teach;
 mod tones;
 mod tune;
 mod wave;

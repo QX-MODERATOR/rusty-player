@@ -1,13 +1,18 @@
-//! "Hey Rusty, next." The microphone is only looked at on this PC, for these few sentences: nothing of it is kept or
+//! "Rusty, next." The microphone is only looked at on this PC, for these few sentences: nothing of it is kept or
 //! sent. The voice model is part of the player; the engine for it is fetched once, when this is switched on.
 mod echo;
 mod engine;
+mod learn;
 mod mic;
+mod net;
 mod words;
 
 use crate::{online, sound::Tap, update};
 use echo::{Echo, STEP};
 use engine::{Engine, Stream};
+use learn::{Found, Pupil, Taught, Teacher};
+pub use learn::{TIMES, WORDS};
+use net::Net;
 use std::{
     collections::VecDeque,
     error::Error,
@@ -17,6 +22,7 @@ use std::{
     process::Command,
     sync::{
         atomic::{AtomicBool, Ordering::Relaxed},
+        mpsc::{channel, Receiver, Sender},
         Arc,
     },
     thread,
@@ -92,7 +98,7 @@ const SAYS: [(&str, Say); 42] = [
     ("what is playing", Say::What),
     ("never mind", Say::Never),
 ];
-const NAME: &str = "hey rusty";
+const NAME: &str = "rusty";
 
 /// A sentence as the engine wants it: how it is spoken, how much it is preferred, and what it is called.
 fn spoken(what: &str, score: f32) -> String {
@@ -121,6 +127,19 @@ pub enum Told {
     Do(Say),
     /// Nothing came.
     Nothing,
+    /// Which of the words are known in the voice of the user.
+    Known(Vec<bool>),
+    /// This word was shown so many times now.
+    Shown(usize, usize),
+    /// It was too different from the times before.
+    Other,
+    /// While a word is shown: somebody speaks.
+    Hears(bool),
+}
+pub enum Ask {
+    /// Listen how this word is said, or no longer.
+    Teach(Option<usize>),
+    Forget,
 }
 
 /// So much is heard once more when something begins: the engine wants to know what was before a word.
@@ -128,6 +147,9 @@ const BEFORE: usize = RATE * 5 / 4;
 /// It waits for so long after its name, and listens for so long after it got silent.
 const WAITS: usize = RATE * 6;
 const STAYS: usize = RATE * 3 / 2;
+/// Who goes on speaking after the name is not told that somebody listens, only who waits, or at the latest after this.
+const STILL: usize = RATE * 3 / 10;
+const SPEAKS: usize = RATE;
 
 /// Finds the sentences in a sound. While it is silent, it does nothing.
 struct Listener<'a> {
@@ -138,43 +160,61 @@ struct Listener<'a> {
     both: Option<[Stream<'a>; 2]>,
     /// What comes after the name, and for how long.
     then: Option<(Stream<'a>, usize)>,
+    /// How long nobody has spoken, and whether it said that it listens.
+    still: usize,
+    told: bool,
     before: VecDeque<f32>,
     /// How loud it is when nobody speaks.
     floor: f32,
     awake: usize,
-    deaf: usize,
+    asleep: bool,
+    /// Knows other languages, and the voice of the user.
+    pupil: Option<Pupil<'a>>,
 }
 impl<'a> Listener<'a> {
-    fn new(engine: &'a Engine) -> Listener<'a> {
+    fn new(engine: &'a Engine, pupil: Option<Pupil<'a>>) -> Listener<'a> {
         let whole = all_spoken(&format!("{NAME} "), 1.5);
-        Listener { engine, whole, rest: all_spoken("", 1.0), both: None, then: None, before: VecDeque::new(), floor: 1e-6, awake: 0, deaf: 0 }
+        Listener { engine, whole, rest: all_spoken("", 1.0), both: None, then: None, before: VecDeque::new(), floor: 1e-6, awake: 0, asleep: true, still: 0, told: false, pupil }
     }
     fn hear(&mut self, new: &[f32]) -> Option<Told> {
         self.before.extend(new);
         self.before.drain(..self.before.len().saturating_sub(BEFORE));
         let power = new.iter().map(|s| s * s).sum::<f32>() / new.len() as f32;
         self.floor = if power < self.floor { self.floor * 0.7 + power * 0.3 } else { (self.floor * 1.004).max(1e-9) };
-        // The end of a sentence is not the beginning of another.
-        if self.deaf > 0 {
-            self.deaf = self.deaf.saturating_sub(new.len());
-            if self.deaf == 0 {
-                self.before.clear();
-            }
-            return None;
-        }
-        self.awake = if power > self.floor * 2.5 + 1e-8 { STAYS } else { self.awake.saturating_sub(new.len()) };
+        let loud = power > self.floor * 2.5 + 1e-8;
+        self.still = if loud { 0 } else { self.still + new.len() };
+        self.awake = if loud { STAYS } else { self.awake.saturating_sub(new.len()) };
         if self.awake == 0 && self.then.is_none() {
             self.both = None;
+            self.asleep = true;
+            if let Some(p) = &mut self.pupil {
+                p.rest();
+            }
             return None;
         }
         let fresh = self.both.is_none();
         let [whole, name] = self.both.get_or_insert_with(|| [self.engine.stream(&self.whole), self.engine.stream(&spoken(NAME, 1.5))]);
         let old: &[f32] = if fresh { self.before.make_contiguous() } else { new };
-        let (mut said, named) = (whole.hear(old), name.hear(old).is_some_and(|n| n == NAME));
-        let mut told = None;
+        let (mut said, mut named) = (whole.hear(old), name.hear(old).is_some_and(|n| n == NAME));
+        let (mut told, mut shown) = (None, None);
+        if let Some(p) = &mut self.pupil {
+            if named {
+                p.named();
+            }
+            match p.hear(if self.asleep { self.before.make_contiguous() } else { new }, self.then.is_some()) {
+                Some(Found::Name) => named = true,
+                Some(Found::Word(s)) => shown = Some(s),
+                None => (),
+            }
+        }
+        self.asleep = false;
         if let Some((s, left)) = &mut self.then {
             said = said.or(s.hear(new));
             *left = left.saturating_sub(new.len());
+            if !self.told && (self.still >= STILL || *left <= WAITS - SPEAKS) {
+                self.told = true;
+                told = Some(Told::Name);
+            }
             if *left == 0 {
                 self.then = None;
                 told = Some(Told::Nothing);
@@ -183,14 +223,20 @@ impl<'a> Listener<'a> {
             let mut s = self.engine.stream(&self.rest);
             said = s.hear(self.before.make_contiguous());
             self.then = Some((s, WAITS));
-            told = Some(Told::Name);
+            self.told = false;
         }
         let say = said.and_then(|s| {
             let s = s.strip_prefix(NAME).unwrap_or(&s).trim().to_owned();
             SAYS.iter().find(|w| w.0 == s).map(|w| w.1)
         });
+        let say = say.or(shown);
         if let Some(s) = say {
-            (self.both, self.then, self.deaf) = (None, None, RATE / 2);
+            // The next sentence may begin at once; only what was heard until now is over.
+            (self.both, self.then) = (None, None);
+            self.before.clear();
+            if let Some(p) = self.pupil.as_mut().filter(|_| shown.is_none()) {
+                p.forget();
+            }
             return Some(Told::Do(s));
         }
         told
@@ -237,11 +283,12 @@ fn set_up(dir: &Path, tell: &dyn Fn(Told)) -> Tried<()> {
 }
 
 /// It listens as long as this is there.
-pub struct Call(Arc<AtomicBool>);
+pub struct Call(Arc<AtomicBool>, Sender<Ask>);
 impl Call {
     pub fn new(dir: PathBuf, tap: Tap, tell: impl Fn(Told) + Send + 'static) -> Call {
         let quit = Arc::new(AtomicBool::new(false));
         let over = quit.clone();
+        let (ask, asked) = channel();
         thread::spawn(move || {
             let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
             let tell = |t: Told| {
@@ -251,7 +298,7 @@ impl Call {
             };
             let mut said = String::new();
             while !over.load(Relaxed) {
-                let wait = match run(&dir, &tap, &tell, &over) {
+                let wait = match run(&dir, &tap, &tell, &over, &asked) {
                     Ok(()) => 0,
                     Err(e) => {
                         let e = e.to_string();
@@ -274,7 +321,10 @@ impl Call {
                 }
             }
         });
-        Call(quit)
+        Call(quit, ask)
+    }
+    pub fn ask(&self, what: Ask) {
+        let _ = self.1.send(what);
     }
 }
 impl Drop for Call {
@@ -282,27 +332,102 @@ impl Drop for Call {
         self.0.store(true, Relaxed);
     }
 }
+/// All that is done with what the microphone hears.
+struct Ear<'a> {
+    engine: &'a Engine,
+    net: &'a Net,
+    listener: Listener<'a>,
+    file: PathBuf,
+    own: Taught,
+    /// The word that is shown just now, and how it was said until now.
+    teach: Option<(usize, Teacher, Vec<learn::Shown>)>,
+    others: usize,
+}
+impl<'a> Ear<'a> {
+    fn new(engine: &'a Engine, net: &'a Net, dir: &Path, tell: &dyn Fn(Told)) -> Ear<'a> {
+        let file = dir.join("voice.bin");
+        let own = Taught::load(&file);
+        tell(Told::Known(own.known()));
+        Ear { engine, net, listener: Listener::new(engine, Some(Pupil::new(net, &own))), file, own, teach: None, others: 0 }
+    }
+    fn renew(&mut self) {
+        self.listener = Listener::new(self.engine, Some(Pupil::new(self.net, &self.own)));
+    }
+    fn asked(&mut self, what: Ask, tell: &dyn Fn(Told)) {
+        match what {
+            Ask::Teach(word) => {
+                (self.teach, self.others) = (word.filter(|w| *w < WORDS.len()).map(|w| (w, Teacher::default(), vec![])), 0);
+                self.renew();
+            }
+            Ask::Forget => {
+                let _ = fs::remove_file(&self.file);
+                self.own = Taught::load(&self.file);
+                self.renew();
+                tell(Told::Known(self.own.known()));
+            }
+        }
+    }
+    fn hear(&mut self, sound: &[f32], tell: &dyn Fn(Told)) -> Tried<()> {
+        let Some((word, teacher, shown)) = &mut self.teach else {
+            if let Some(t) = self.listener.hear(sound) {
+                tell(t);
+            }
+            return Ok(());
+        };
+        let was = teacher.hears();
+        let said = teacher.hear(sound);
+        if teacher.hears() != was {
+            tell(Told::Hears(!was));
+        }
+        let Some(said) = said else { return Ok(()) };
+        let look = learn::look(self.net, &said)?;
+        if look.looks.len() < 4 {
+            return Ok(());
+        }
+        // Somebody else speaking, or a slip of the tongue. If it goes on, the times before were the wrong ones.
+        if shown.iter().any(|s| learn::differ(s, &look) > learn::OTHER) {
+            self.others += 1;
+            if self.others < 2 {
+                tell(Told::Other);
+                return Ok(());
+            }
+            shown.clear();
+        }
+        self.others = 0;
+        shown.push(look);
+        let (word, n) = (*word, shown.len());
+        if n >= TIMES {
+            self.own.learn(word, std::mem::take(shown));
+            self.own.save(&self.file)?;
+            self.teach = None;
+        }
+        tell(Told::Shown(word, n));
+        Ok(())
+    }
+}
+
 /// Until another microphone or other loudspeakers are used.
-fn run(dir: &Path, tap: &Tap, tell: &dyn Fn(Told), quit: &AtomicBool) -> Tried<()> {
+fn run(dir: &Path, tap: &Tap, tell: &dyn Fn(Told), quit: &AtomicBool, asked: &Receiver<Ask>) -> Tried<()> {
     set_up(dir, tell)?;
-    let engine = Engine::new(dir, TOKENS)?;
+    let (engine, net) = (Engine::new(dir, TOKENS)?, Net::new(dir)?);
+    let mut ear = Ear::new(&engine, &net, dir, tell);
     // For tests: a file is what the microphone hears, as if it were said now.
     if let Some(file) = std::env::var_os("RUSTY_MIC").filter(|_| cfg!(debug_assertions)) {
-        return pretend(&engine, &fs::read(file)?, tell, quit);
+        return pretend(ear, &fs::read(file)?, tell, quit, asked);
     }
     let mut pair = mic::Pair::open(tap.through().as_deref())?;
     tell(Told::State(State::Listens(pair.name.clone())));
-    let (mut echo, mut listener) = (Echo::new(), Listener::new(&engine));
+    let mut echo = Echo::new();
     let mut looked = Instant::now();
     while !quit.load(Relaxed) {
         pair.wait()?;
+        asked.try_iter().for_each(|a| ear.asked(a, tell));
         while let Some((mut sound, played)) = pair.step() {
             echo.run(&mut sound, &played);
-            if let Some(t) = listener.hear(&sound) {
-                tell(t);
-            }
+            ear.hear(&sound, tell)?;
         }
-        if looked.elapsed().as_secs() >= 2 {
+        // Who shows a word is not interrupted.
+        if looked.elapsed().as_secs() >= 2 && ear.teach.is_none() {
             looked = Instant::now();
             if !pair.same(tap.through().as_deref()) {
                 break;
@@ -311,18 +436,20 @@ fn run(dir: &Path, tap: &Tap, tell: &dyn Fn(Told), quit: &AtomicBool) -> Tried<(
     }
     Ok(())
 }
-fn pretend(engine: &Engine, file: &[u8], tell: &dyn Fn(Told), quit: &AtomicBool) -> Tried<()> {
+fn pretend(mut ear: Ear, file: &[u8], tell: &dyn Fn(Told), quit: &AtomicBool, asked: &Receiver<Ask>) -> Tried<()> {
     tell(Told::State(State::Listens("A file".into())));
-    let (mut listener, began) = (Listener::new(engine), Instant::now());
+    let began = Instant::now();
+    let tell = |t: Told| {
+        eprintln!("{:.2} {t:?}", began.elapsed().as_secs_f32());
+        tell(t);
+    };
     for (n, s) in file[44..].as_chunks::<{ STEP * 2 }>().0.iter().enumerate() {
         while began.elapsed().as_secs_f32() < (n * STEP) as f32 / RATE as f32 && !quit.load(Relaxed) {
             thread::sleep(Duration::from_millis(5));
         }
+        asked.try_iter().for_each(|a| ear.asked(a, &tell));
         let sound: [f32; STEP] = std::array::from_fn(|i| i16::from_le_bytes([s[i * 2], s[i * 2 + 1]]) as f32 / 32768.0);
-        if let Some(t) = listener.hear(&sound) {
-            eprintln!("{:.2} {t:?}", began.elapsed().as_secs_f32());
-            tell(t);
-        }
+        ear.hear(&sound, &tell)?;
     }
     while !quit.load(Relaxed) {
         thread::sleep(Duration::from_millis(100));
@@ -369,17 +496,23 @@ mod tests {
         let dir = PathBuf::from(std::env::var_os("RUSTY_CALL_DIR").unwrap());
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         set_up(&dir, &|t| println!("{t:?}")).unwrap();
-        let engine = Engine::new(&dir, TOKENS).unwrap();
+        let (engine, net) = (Engine::new(&dir, TOKENS).unwrap(), Net::new(&dir).unwrap());
+        // For comparing: without what was shown, or with the patterns of some voices only.
+        let own = std::env::var_os("RUSTY_OWN").map_or_else(|| Taught::read(b"", WORDS.len()), |f| Taught::load(Path::new(&f)));
+        let pupil = || std::env::var_os("RUSTY_ENGLISH").is_none().then(|| Pupil::new(&net, &own));
         let gain: f32 = std::env::var("RUSTY_GAIN").map_or(1.0, |g| g.parse().unwrap());
         let (mut time, mut busy) = (0.0, Duration::ZERO);
         for f in fs::read_to_string(std::env::var("RUSTY_CALLS").unwrap()).unwrap().lines() {
-            let (all, mut l, began) = (wav(f), Listener::new(&engine), Instant::now());
+            // Afterwards it is quiet for a moment, as in a room.
+            let mut all = wav(f);
+            all.extend((0..RATE).map(|i| (i * 7919 % 101) as f32 * 1e-5 - 5e-4));
+            let (mut l, began) = (Listener::new(&engine, pupil()), Instant::now());
             let mut at = 0;
             for s in all.as_chunks::<STEP>().0 {
                 at += STEP;
                 match l.hear(&s.map(|s| s * gain)) {
-                    Some(Told::Do(s)) => println!("DO|{f}|{s:?}|{:.2}|{:.2}", at as f32 / RATE as f32, all.len() as f32 / RATE as f32),
-                    Some(Told::Name) => println!("NAME|{f}"),
+                    Some(Told::Do(s)) => println!("DO|{f}|{s:?}|{:.2}|{:.2}", at as f32 / RATE as f32, all.len() as f32 / RATE as f32 - 1.0),
+                    Some(Told::Name) => println!("NAME|{f}|{:.2}", at as f32 / RATE as f32),
                     _ => (),
                 }
             }
@@ -387,5 +520,42 @@ mod tests {
             time += all.len() as f32 / RATE as f32;
         }
         println!("BUSY {:.1} % of {time:.0} s", busy.as_secs_f32() / time * 100.0);
+    }
+    /// Makes the file with the Arabic sentences: `RUSTY_SHOWN` is a folder with `voice_word_time.wav`, `RUSTY_LEAVE` a
+    /// voice that is left out, `RUSTY_OUT` the file.
+    #[test]
+    #[ignore]
+    fn it_learns_arabic() {
+        let var = |n| std::env::var(n).unwrap_or_default();
+        let (net, mut all) = (Net::new(Path::new(&var("RUSTY_CALL_DIR"))).unwrap(), Taught::read(b"", learn::ARABIC.len()));
+        let mut shown: Vec<Vec<learn::Shown>> = learn::ARABIC.iter().map(|_| vec![]).collect();
+        let mut files: Vec<PathBuf> = fs::read_dir(var("RUSTY_SHOWN")).unwrap().flatten().map(|e| e.path()).collect();
+        files.sort();
+        for f in files {
+            let name = f.file_stem().unwrap().to_string_lossy().into_owned();
+            let mut parts = name.rsplit('_');
+            let (_, word, voice) = (parts.next(), parts.next().unwrap(), parts.next().unwrap());
+            if voice != var("RUSTY_LEAVE") {
+                shown[word.parse::<usize>().unwrap()].push(learn::look(&net, &wav(&f.to_string_lossy())).unwrap());
+            }
+        }
+        shown.into_iter().enumerate().for_each(|(i, s)| all.learn(i, s));
+        all.save(Path::new(&var("RUSTY_OUT"))).unwrap();
+    }
+    #[test]
+    fn what_was_shown_is_kept() {
+        let file = std::env::temp_dir().join(format!("rusty-voice-{}.bin", std::process::id()));
+        let mut t = Taught::load(&file);
+        assert!(t.known().iter().all(|k| !k));
+        t.words[2] = vec![vec![std::array::from_fn(|i| i as f32 / 100.0 - 1.0); 5]; TIMES];
+        t.save(&file).unwrap();
+        let again = Taught::load(&file);
+        assert!(again.known()[2] && again.words[2][1].len() == 5);
+        assert!(again.words[2][0][4].iter().zip(&t.words[2][0][4]).all(|(a, b)| (a - b).abs() < 0.02));
+        // Half a file is no reason to fail.
+        let bytes = fs::read(&file).unwrap();
+        fs::write(&file, &bytes[..bytes.len() - 331]).unwrap();
+        assert_eq!(Taught::load(&file).words[2].len(), TIMES - 1);
+        let _ = fs::remove_file(file);
     }
 }

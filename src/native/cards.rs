@@ -101,6 +101,10 @@ pub(super) enum Do {
     Tone,
     Sound(usize),
     Band(usize),
+    /// What Rusty should know in the voice of the user, and all of it forgotten.
+    Voice,
+    Teach(Option<usize>),
+    Unlearn,
     /// What it can be heard with, and one of them.
     Outs,
     Out(Option<usize>),
@@ -217,6 +221,8 @@ pub(super) enum What {
     },
     /// The equalizer.
     Tones,
+    /// The words Rusty learns.
+    Teach,
     /// Headphones and speakers.
     Outs {
         at: (f32, f32),
@@ -296,7 +302,7 @@ impl Card {
     }
     /// It has a head that stays when the rest is turned.
     fn has_top(&self) -> bool {
-        matches!(self.what, What::Settings | What::Buttons | What::Keys | What::Tones | What::Finder | What::Chrome | What::Tune)
+        matches!(self.what, What::Settings | What::Buttons | What::Keys | What::Tones | What::Teach | What::Finder | What::Chrome | What::Tune)
     }
 }
 
@@ -455,7 +461,7 @@ impl Player {
         let c = &self.cards[n];
         let grow = if from.is_some() && !matches!(c.what, What::Tune) { 0.6 } else { 0.95 };
         let from = from.unwrap_or(if matches!(c.what, What::Settings) { (c.area.right(), c.area.y) } else { (c.area.cx(), c.area.cy()) });
-        if self.live && matches!(c.what, What::Buttons | What::Keys | What::Tones) && n > 0 {
+        if self.live && matches!(c.what, What::Buttons | What::Keys | What::Tones | What::Teach) && n > 0 {
             // A page comes from the side.
             if let Ok(v) = c.layer.visual.cast::<Visual>() {
                 self.slide(&v, c.layer.placed(), (64.0, 0.0), false, 380);
@@ -491,9 +497,12 @@ impl Player {
         if matches!(c.what, What::Finder | What::Chrome) {
             self.library.closed(c.is_chrome());
         }
+        if matches!(c.what, What::Teach) {
+            self.lesson(None);
+        }
         if let Ok(v) = c.layer.visual.cast::<Visual>() {
             let k = self.scale();
-            if matches!(c.what, What::Buttons | What::Keys | What::Tones) && !self.cards.is_empty() {
+            if matches!(c.what, What::Buttons | What::Keys | What::Tones | What::Teach) && !self.cards.is_empty() {
                 self.slide(&v, c.layer.placed(), (64.0, 0.0), true, 260);
             } else {
                 self.grow(&v, (c.area.w * k, c.area.h * k), 1.0, 0.95, 260);
@@ -546,7 +555,7 @@ impl Player {
         let own = if matches!(c.what, What::Tune) { self.tune_covers() } else { HashMap::new() };
         let (scale, p, a, mut spots) = (self.scale(), self.palette, c.area, vec![]);
         let round = match c.what {
-            What::Settings | What::Buttons | What::Keys | What::Tones | What::Finder | What::Chrome | What::Tune => 24.0,
+            What::Settings | What::Buttons | What::Keys | What::Tones | What::Teach | What::Finder | What::Chrome | What::Tune => 24.0,
             What::Song { .. } | What::Queue { .. } | What::Outs { .. } | What::Shelves { .. } | What::Into { .. } | What::Words { .. } => 14.0,
             _ => 16.0,
         };
@@ -572,6 +581,7 @@ impl Player {
                 What::Rename { path, known, fields, on } => me.draw_rename(g, a, web::of(path).is_some(), *known, fields, *on, &mut spots),
                 What::Outs { .. } => me.draw_menu(g, a, y, None, None, &me.outs_menu(), &mut spots),
                 What::Tones => me.draw_tones(g, a, y, &mut spots),
+                What::Teach => me.draw_teach(g, a, y, &mut spots),
                 What::Phone => me.draw_phone(g, a, y, &mut spots),
                 What::Words { line, .. } => me.draw_menu(g, a, y, None, None, &me.words_menu(*line), &mut spots),
                 What::Share { path, first, count } => me.draw_share(g, a, (path, *first, *count), thumb.as_deref(), &mut spots),
@@ -625,6 +635,7 @@ impl Player {
             What::Rename { known, .. } => middle(380.0, 16.0 + 40.0 + if *known { 30.0 } else { 0.0 } + 2.0 * 74.0 + 36.0 + 18.0),
             What::Outs { at } => near(*at, 272.0, 12.0 + menu_high(&self.outs_menu())),
             What::Tones => panel(self.tones_high(wide)),
+            What::Teach => panel(self.teach_high(wide)),
             What::Phone => middle(320.0, self.phone_high(320f32.min(w - 32.0)).1),
             What::Words { at, line } => near(*at, 236.0, self.words_menu_high(*line)),
             What::Share { .. } => middle(340.0, self.share_high()),
@@ -744,11 +755,16 @@ impl Player {
             Group {
                 title: "Voice",
                 cells: {
-                    let mut all = vec![switch("mic", 0xff375f, "Hey Rusty", "call", on("call", false))];
+                    let mut all = vec![switch("mic", 0xff375f, "Rusty, next", "call", on("call", false))];
                     all.extend(on("call", false).then(|| Cell { tile: "tile-loud", color: 0x5e5ce6, label: "Listens".into(), kind: Kind::Says(self.calls_state()), act: None }));
+                    let known = match self.calls.knows() {
+                        0 => "New".into(),
+                        n => format!("{n} words"),
+                    };
+                    all.extend(on("call", false).then(|| Cell { tile: "tile-star", color: 0x34c759, label: "Teach it your voice".into(), kind: Kind::State(known), act: Some(Do::Voice) }));
                     all
                 },
-                note: "Say “Hey Rusty” and then: next, go back, pause, play, louder, quieter, volume fifty, mute, shuffle, repeat this song, start again, I love this song, or what song is this. In one go or after a pause, in English. While this is on, the microphone is used all the time, but only on this PC: nothing is recorded or sent. The first time, 9 MB are fetched for it.",
+                note: "Say “Rusty” and then: next, go back, pause, play, louder, quieter, volume fifty, mute, shuffle, repeat this song, start again, I love this song, or what song is this. In Arabic: رستي التالي، السابق، توقف، تشغيل، ارفع الصوت، اخفض الصوت. If it does not understand you, teach it your voice. While this is on, the microphone is used all the time, but only on this PC: nothing is recorded or sent. The first time, 9 MB are fetched for it.",
             },
             Group {
                 title: "Music",
@@ -1431,6 +1447,12 @@ impl Player {
                 }
                 self.open_tones();
             }
+            Do::Voice => self.open(What::Teach),
+            Do::Teach(word) => self.teach(word),
+            Do::Unlearn => {
+                self.lesson(None);
+                self.calls.ask(crate::call::Ask::Forget);
+            }
             Do::Tone => self.switch_tones(),
             Do::Sound(i) => self.pick_tone(i),
             // It followed the pointer already.
@@ -1660,7 +1682,7 @@ impl Player {
     }
     /// Away with it, and nothing else. The pages of the settings go with them.
     pub(super) fn dismiss(&mut self) {
-        if self.cards.last().is_some_and(|c| matches!(c.what, What::Buttons | What::Keys | What::Tones)) {
+        if self.cards.last().is_some_and(|c| matches!(c.what, What::Buttons | What::Keys | What::Tones | What::Teach)) {
             self.close_all();
         } else {
             self.close();

@@ -1,10 +1,12 @@
 # Rusty Music 0.1.23 (beta)
 
-**Hey Rusty, next.**
+**Rusty, next.**
 
-- **Speak to it:** say *Hey Rusty* and then *next*, *go back*, *pause*, *play*, *louder*, *quieter*, *volume fifty*, *mute*, *shuffle*, *repeat this song*, *start again*, *I love this song* or *what song is this*. In one go, or with a pause, in English. Switch it on in the settings under *Voice*
+- **Speak to it:** say *Rusty* and then *next*, *go back*, *pause*, *play*, *louder*, *quieter*, *volume fifty*, *mute*, *shuffle*, *repeat this song*, *start again*, *I love this song* or *what song is this*. In one go, or with a pause. Switch it on in the settings under *Voice*
+- **In Arabic too:** رستي، التالي – السابق – توقف – تشغيل – ارفع الصوت – اخفض الصوت – كتم الصوت – عشوائي – كرر الأغنية – من البداية – أحب هذه الأغنية
+- **Teach it your voice:** say each word three times, with your accent, in your language or with a word of your own, and Rusty knows it from then on. *Settings → Voice → Teach it your voice*
 - **It hears you over the music:** the player knows what it plays, and takes that out of what the microphone hears
-- **Private:** all of it happens on your PC. Nothing is recorded or sent, and it is off until you switch it on. The first time, 9 MB are fetched for it
+- **Private:** all of it happens on your PC. Nothing is recorded or sent, and it is off until you switch it on. Of your voice only a pattern is kept, no sound. The first time, 9 MB are fetched for it
 
 Since 0.1.22: **it opens on Windows 10.**
 
