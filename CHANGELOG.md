@@ -1,6 +1,13 @@
-# Rusty Music 0.1.18 (beta)
+# Rusty Music 0.1.19 (beta)
 
-**Lyrics that sing along.**
+**Karaoke, and the lyrics on your phone.**
+
+- **Karaoke:** press **F**, or the microphone beside *Lyrics*. The words fill the whole screen over the colours of the cover, and they jump and shine with the singer
+- **Quiet voice (V):** makes the singer quieter while the music goes on, so that you can sing. It works with most songs in stereo, and nothing is downloaded for it. The singer does not go away completely
+- **Lyrics on the phone:** the remote shows the words too, moving with the voice, with the light behind them. Tap a word and the song goes on from there
+- **Share a line:** right-click the lyrics to make a picture of the lines you like, or to copy them
+
+Since 0.1.18: **lyrics that sing along.**
 
 - **Words jump with the voice:** the player listens for the singer, and the louder a word is, the higher it jumps. Very loud ones shine
 - **In the colours of the cover:** the colour runs through each word as it is sung, and words that are over keep it

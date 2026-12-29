@@ -2,6 +2,7 @@
 mod afar;
 mod cards;
 mod chant;
+mod chorus;
 mod disc;
 mod film;
 mod library;
@@ -140,6 +141,8 @@ enum Spot {
     Record,
     Film,
     Full,
+    /// Who sings, quiet or not.
+    Voice,
     Seek,
     Shuffle,
     Prev,
@@ -396,6 +399,7 @@ struct Player {
     place: usize,
     /// The phones.
     afar: afar::Afar,
+    chorus: chorus::Chorus,
     diary: Option<(PathBuf, crate::diary::Diary)>,
     /// What was left when it ended badly.
     fell: Option<String>,
@@ -815,9 +819,12 @@ impl Player {
             self.shade = Some((old.0, old.1, Instant::now()));
             self.cards.iter().for_each(|c| drop(c.layer.melt(320)));
         }
-        self.palette = Palette::new(self.dark, rgb(HUES[self.prefs.number("hue", 0.0) as usize % HUES.len()]), 0.62);
+        self.palette = Palette::new(self.dark, self.hue(), 0.62);
         self.draw_record();
         self.dirty = true;
+    }
+    fn hue(&self) -> Color {
+        rgb(HUES[self.prefs.number("hue", 0.0) as usize % HUES.len()])
     }
     fn draw_record(&mut self) {
         let (scale, p, l) = (self.scale(), self.palette, self.places());
@@ -938,7 +945,9 @@ impl Player {
         let max = self.window.is_maximized();
         let covered = self.covered();
         let there = self.now.is_some();
-        if on(BACK) {
+        if on(BACK) && self.karaoke() {
+            self.draw_karaoke();
+        } else if on(BACK) {
             self.part.set(BACK);
             let glass = self.glass();
             let goal = [0.78 - 0.1 * dark, 0.45, 1.0][glass];
@@ -1024,22 +1033,27 @@ impl Player {
         }
         let _ = self.record.visual.SetIsVisible(there);
         let _ = self.left.visual.SetIsVisible(there);
-        for i in [WAVE, WORDS] {
-            let _ = self.layers[i].place(at(l.scope.x, l.scope.y, scale));
-        }
+        let _ = self.layers[WAVE].place(at(l.scope.x, l.scope.y, scale));
+        let words = self.words_in(&l);
+        let _ = self.layers[WORDS].place(at(words.x, words.y, scale));
         self.place_film(l.scope);
         // All that a video in full screen covers.
         let bare = !self.full;
-        for i in [BACK, HEAD, SONG] {
+        for i in [HEAD, SONG] {
             let _ = self.layers[i].visual.SetIsVisible(bare);
         }
+        let _ = self.layers[BACK].visual.SetIsVisible(bare || self.karaoke());
         let _ = self.side.SetIsVisible(bare);
         if self.full {
-            for v in [&self.layers[NAME].visual, &self.layers[SCOPE].visual, &self.record.visual, &self.left.visual] {
+            for v in [&self.layers[NAME].visual, &self.layers[SCOPE].visual, &self.layers[WAVE].visual, &self.record.visual, &self.left.visual] {
                 let _ = v.SetIsVisible(false);
             }
-            for i in [HEAD, SONG, SCOPE, NAME, WAVE, WORDS] {
+            // Those of the words stay as long as the words do, which are not painted again each time.
+            for i in [HEAD, SONG, SCOPE, NAME, WAVE] {
                 self.spots[i].clear();
+            }
+            if !self.karaoke() {
+                self.spots[WORDS].clear();
             }
         }
         if there && !covered && self.filmed() {
@@ -1079,7 +1093,9 @@ impl Player {
         }
         let k = self.scale();
         let size = |a: Rect| (a.w * k, a.h * k);
-        self.show_light(now.2 && self.chants(), l.scope, l.song);
+        let (words, all) = (self.words_in(l), self.size());
+        let panel = if self.karaoke() { rect(0.0, 0.0, all.0, all.1) } else { l.song };
+        self.show_light(now.2 && self.chants(), words, panel);
         if was.2 != now.2 {
             for (i, on) in [(SCOPE, !now.2), (WAVE, !now.2), (WORDS, now.2)] {
                 let Ok(v) = self.layers[i].visual.cast::<Visual>() else { continue };
@@ -1250,10 +1266,22 @@ impl Player {
                 spots.push((b, Spot::Lyrics));
             }
         }
+        // And the one to sing along.
+        let mic = come > 0.0 && line.w > 260.0;
+        if mic {
+            let b = rect(line.right() - 98.0, line.y, 28.0, 24.0);
+            let size = self.size_of(Spot::Full) * (0.7 + 0.3 * come);
+            let faint = |c: Color| c.alpha(c.a * come);
+            g.fill(b.center(b.w * size, b.h * size), 12.0, faint(p.card.mix(p.track, self.warm(Spot::Full))));
+            g.icon("mic", b.center(14.0 * size, 14.0 * size), faint(p.text), false);
+            if has {
+                spots.push((b, Spot::Full));
+            }
+        }
         // When they come, for those that were timed for another recording.
-        let moves = has && self.singing && matches!(self.sheet, Sheet::Timed(_)) && line.w > 330.0;
+        let moves = has && self.singing && matches!(self.sheet, Sheet::Timed(_)) && line.w > 366.0;
         if moves {
-            let b = rect(line.right() - 166.0, line.y, 96.0, 24.0);
+            let b = rect(line.right() - 202.0, line.y, 96.0, 24.0);
             g.fill(b, 12.0, p.text.alpha(0.08));
             g.text(&format!("{}{:.1} s", if self.late > 0.0 { "+" } else { "" }, self.late), b, style(12.0, 400, p.dim).middle());
             for (sign, spot, x) in [("−", Spot::Sooner, b.x), ("+", Spot::Later, b.right() - 26.0)] {
@@ -1263,7 +1291,7 @@ impl Player {
                 spots.push((r, spot));
             }
         }
-        let come = come + if moves { 104.0 / 74.0 } else { 0.0 };
+        let come = come * if mic { 110.0 / 74.0 } else { 1.0 } + if moves { 104.0 / 74.0 } else { 0.0 };
         g.text(&t.format(), rect(line.right() - (74.0 * come).max(if film { 42.0 } else { 0.0 }) - 90.0, line.y, 90.0, line.h), style(12.0, MONO, p.dim).right());
     }
     /// What the song is called.
@@ -1398,6 +1426,21 @@ impl Player {
                 }
             }
             spots.push((b, spot));
+        }
+        if self.karaoke() {
+            for (spot, icon, name, wide, on) in [(Spot::Voice, "mic", "Quiet voice", 122.0, self.chorus.hush), (Spot::Full, "remove", "Leave", 82.0, false)] {
+                if x + 12.0 + wide > l.strip.right() - 232.0 {
+                    continue;
+                }
+                let b = rect(x + 12.0, y - 17.0, wide, 34.0);
+                x += wide + 8.0;
+                let (lit, size) = (self.lit(spot, on), self.size_of(spot));
+                g.fill(b.center(b.w * size, b.h * size), 17.0, p.card.mix(p.track, self.warm(spot)).mix(p.accent, lit));
+                let ink = p.text.mix(p.on_accent, lit);
+                g.icon(icon, rect(b.x + 12.0, b.cy() - 8.0, 16.0, 16.0), ink, false);
+                g.text(name, rect(b.x + 33.0, b.y, b.w - 36.0, b.h), style(13.0, 500, ink));
+                spots.push((b, spot));
+            }
         }
         let wide = (l.strip.right() - x - 12.0).min(208.0);
         if wide > 110.0 {
@@ -1667,7 +1710,10 @@ impl Player {
     fn sing(&mut self, time: f64) {
         self.part.set(WORDS);
         let heard = time;
-        let (scale, (p, _), a) = (self.scale(), self.tone(), self.places().scope);
+        let (scale, (p, _), a) = (self.scale(), self.tone(), self.words_in(&self.places()));
+        // For a whole screen they are larger, white, and in the middle.
+        let (big, letter) = (self.karaoke(), self.words_size());
+        let (k, bright) = (letter / 20.0, if big { Color::WHITE } else { p.text });
         let free = self.leafed.is_none_or(|l| l.elapsed().as_secs() >= 4);
         let time = time + 0.3;
         let wide = a.w - 24.0;
@@ -1676,8 +1722,9 @@ impl Player {
         let (leaf, me) = (self.glide(Go::Leaf, self.leaf, self.leaf, if free { 150.0 } else { 60.0 }), &*self);
         // How high the lines are changes only with the song and the window, and is slow to find out.
         let mut highs = self.highs.borrow_mut();
-        if (highs.0, highs.1) != (self.turn, wide as u32) {
-            *highs = (self.turn, wide as u32, vec![]);
+        let kind = wide as u32 * 100 + letter as u32;
+        if (highs.0, highs.1) != (self.turn, kind) {
+            *highs = (self.turn, kind, vec![]);
         }
         let (mut now, mut done, mut line) = (None, 0.0, rect(0.0, 0.0, 0.0, 0.0));
         if let Sheet::Timed(all) = &me.sheet {
@@ -1698,7 +1745,7 @@ impl Player {
         let mut highs = self.highs.borrow_mut();
         let chant = me.chant.as_ref().filter(|_| chants);
         let own = chant.map_or(vec![], |c| c.own());
-        let state: Sung = (self.turn, now, leaf, a, scale, p.text, own.clone(), chant.map_or(p.text, |c| c.tint(0, 0)));
+        let state: Sung = (self.turn, now, leaf, a, scale, bright, own.clone(), chant.map_or(bright, |c| c.tint(0, 0)));
         // Most of the time only the line that is sung changes, or nothing.
         let same = me.sung.as_ref().filter(|s| s.0 == state && me.layers[WORDS].lasts());
         if same.is_some_and(|s| s.1 == done) {
@@ -1713,14 +1760,14 @@ impl Player {
                     for (i, v) in all.iter().enumerate() {
                         let far = on.map_or(i as f32 + 1.0, |o| (i as f32 - o as f32).abs());
                         // Near the edges they fade away.
-                        let edge = chant::edge_of(y, a.h);
-                        let quiet = p.text.alpha(edge * chant::quiet_of(far));
+                        let edge = chant::edge_of(y, a.h, k);
+                        let quiet = bright.alpha(edge * chant::quiet_of(far, big));
                         if let Some(high) = highs.2.get(i).filter(|h| y > a.h || y + **h < 0.0 || some.is_some() && on != Some(i)) {
                             // Nobody sees it.
                             if on == Some(i) {
                                 goal = Some(y + leaf - a.h * 0.4);
                             }
-                            y += high + 15.0;
+                            y += high + 15.0 * k;
                             continue;
                         }
                         let words: Vec<(&str, Color)> = v
@@ -1733,30 +1780,42 @@ impl Player {
                                     return (w.as_str(), c.tint(i, j).alpha(quiet.a));
                                 }
                                 let part = if on == Some(i) { ((time - from) / (to - from).max(0.05)).clamp(0.0, 1.0) as f32 } else { 0.0 };
-                                (w.as_str(), quiet.mix(p.text.alpha(edge), part))
+                                (w.as_str(), quiet.mix(bright.alpha(edge), part))
                             })
                             .collect();
-                        let high = if words.is_empty() { 26.0 } else { g.verse(&words, rect(12.0, y, wide, 0.0), 20.0, 600, !own.contains(&i)) };
+                        let place = rect(12.0, y, wide, 0.0);
+                        let shown = !own.contains(&i);
+                        let high = match words.len() {
+                            0 => 26.0 * k,
+                            _ if big => g.verse_mid(&words, place, letter, 700, shown),
+                            _ => g.verse(&words, place, letter, 600, shown),
+                        };
                         if highs.2.len() == i {
                             highs.2.push(high);
                         }
                         if on == Some(i) {
                             goal = Some(y + leaf - a.h * 0.4);
-                            line = rect(0.0, y - 3.0, a.w, high + 6.0);
+                            line = rect(0.0, y - 3.0 * k, a.w, high + 6.0 * k);
                         }
                         if y > 0.0 && y + high < a.h {
                             spots.push((rect(a.x, a.y + y, a.w, high), Spot::Line(i)));
                         }
-                        y += high + 15.0;
+                        y += high + 15.0 * k;
                     }
                 }
                 Sheet::Plain(all) => {
                     let mut y = 8.0 - leaf;
-                    g.text("These lyrics have no times. Scroll to follow", rect(12.0, y, wide, 20.0), style(12.0, 400, p.dim));
-                    y += 32.0;
+                    let told = style(if big { 16.0 } else { 12.0 }, 400, if big { bright.alpha(0.6) } else { p.dim });
+                    g.text("These lyrics have no times. Scroll to follow", rect(12.0, y, wide, 20.0), if big { told.middle() } else { told });
+                    y += 32.0 * k;
                     for row in all {
-                        let edge = ((y + 14.0).min(a.h - y - 14.0) / 40.0).clamp(0.0, 1.0);
-                        y += if row.is_empty() { 16.0 } else { g.verse(&[(row, p.text.alpha(0.86 * edge))], rect(12.0, y, wide, 0.0), 17.0, 500, true) + 8.0 };
+                        let edge = ((y + 14.0 * k).min(a.h - y - 14.0 * k) / (40.0 * k)).clamp(0.0, 1.0);
+                        let (words, place) = ([(&row[..], bright.alpha(0.86 * edge))], rect(12.0, y, wide, 0.0));
+                        y += match big {
+                            _ if row.is_empty() => 16.0 * k,
+                            true => g.verse_mid(&words, place, letter * 0.8, 600, true) + 8.0 * k,
+                            false => g.verse(&words, place, 17.0, 500, true) + 8.0,
+                        };
                     }
                 }
                 Sheet::None => (),
@@ -1914,7 +1973,13 @@ impl Player {
                     self.fill(!self.full);
                 }
             }
-            Spot::Full => self.fill(!self.full),
+            Spot::Full => self.sing_along(),
+            Spot::Voice => {
+                self.quiet_voice(!self.chorus.hush);
+                if !self.karaoke() {
+                    self.say(if self.chorus.hush { "The voice gets quieter" } else { "The voice is back" });
+                }
+            }
             Spot::Clear => self.open(What::Clear),
             Spot::Lyrics => {
                 self.singing = !self.singing;
@@ -1971,9 +2036,9 @@ impl Player {
                 }
                 if let Sheet::Timed(all) = &self.sheet {
                     // Where the pointer is, if its words are known.
-                    let a = self.places().scope;
+                    let (a, k) = (self.words_in(&self.places()), self.words_size() / 20.0);
                     let highs = self.highs.borrow();
-                    let y = a.y + a.h * 0.4 - self.leaf_now.get() + highs.2.iter().take(i).map(|h| h + 15.0).sum::<f32>();
+                    let y = a.y + a.h * 0.4 - self.leaf_now.get() + highs.2.iter().take(i).map(|h| h + 15.0 * k).sum::<f32>();
                     let word = self.chant.as_ref().filter(|_| self.chants()).and_then(|c| c.word_at(i, self.pointer.0 - a.x, self.pointer.1 - y));
                     drop(highs);
                     let to = word.unwrap_or(all[i].at);
@@ -2094,6 +2159,7 @@ impl Player {
                 '[' => Spot::Sooner,
                 ']' => Spot::Later,
                 'f' => Spot::Full,
+                'v' if self.now.is_some() => Spot::Voice,
                 _ => return,
             },
         };
@@ -2106,7 +2172,7 @@ impl Player {
         match self.spot().map(|s| s.1) {
             Some(Spot::Row(_) | Spot::Remove(_) | Spot::Heart(_) | Spot::List) => self.scroll = (self.scroll - by).max(0.0),
             Some(Spot::Volume | Spot::Mute) => self.set_volume(self.volume + by.signum() * 0.05),
-            _ if self.lyrics_on() && self.places().scope.contains(self.pointer.0, self.pointer.1) => {
+            _ if self.lyrics_on() && self.words_in(&self.places()).contains(self.pointer.0, self.pointer.1) => {
                 self.leaf = (self.leaf - by).max(0.0);
                 self.leafed = Some(Instant::now());
             }
@@ -2258,6 +2324,7 @@ impl Player {
         if at as i64 != self.second {
             self.second = at as i64;
             self.again(1 << STRIP);
+            self.heed_voice();
             // The sleep timer counts down there.
             self.fresh |= self.sleep.is_some();
         }
@@ -2522,6 +2589,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
         lies: RefCell::default(),
         place: 0,
         afar: Default::default(),
+        chorus: Default::default(),
         diary: None,
         fell,
         now: None,
@@ -2723,6 +2791,9 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                     }
                     if on && side == 256 {
                         p.draw_record();
+                    }
+                    if on && p.karaoke() {
+                        p.again(1 << BACK);
                     }
                     p.fresh = true;
                     p.again(1 << HEAD | 1 << SCOPE | 1 << ROWS | 1 << NEXT);

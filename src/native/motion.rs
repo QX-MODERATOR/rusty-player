@@ -191,6 +191,10 @@ impl Player {
 
     /// The colours of this moment, and how dark it is.
     pub(super) fn tone(&self) -> (Palette, f32) {
+        if self.karaoke() {
+            // The whole screen is dark, whatever the window is.
+            return (Palette::new(true, self.hue(), 0.62), 1.0);
+        }
         let dark = self.dark as u8 as f32;
         let Some((old, was, at)) = &self.shade else { return (self.palette, dark) };
         let k = part(*at, SHADE.as_millis() as f32);

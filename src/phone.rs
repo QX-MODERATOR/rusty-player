@@ -1,7 +1,7 @@
 //! The player on a phone in the same network. The phone opens a page that this program gives it; everything else is
 //! only answered to somebody who has the key, which is in the code on the screen. The key is behind a `#` there, so
 //! the phone never sends it as part of an address.
-use crate::{cover, draw, music, online, web, Action, Covers};
+use crate::{cover, draw, ear::Ear, music, online, sound::Tap, web, Action, Covers};
 use serde_json::{json, Value};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
@@ -40,6 +40,8 @@ pub enum Order {
     /// The lists, or the songs of one.
     Lists(Sender<Value>),
     Songs(String, Sender<Value>),
+    /// The words of the song that is on.
+    Words(Sender<Value>),
     Where(String, Sender<PathBuf>),
 }
 /// What the player does now, as far as a phone is told.
@@ -65,6 +67,7 @@ struct Shared {
     guests: AtomicUsize,
     proxy: Mutex<EventLoopProxy<Action>>,
     covers: Covers,
+    tap: Tap,
 }
 pub struct Phone {
     all: Arc<Shared>,
@@ -109,7 +112,7 @@ fn near(ip: IpAddr) -> bool {
 }
 
 impl Phone {
-    pub fn open(key: String, port: u16, proxy: EventLoopProxy<Action>, covers: Covers) -> io::Result<Phone> {
+    pub fn open(key: String, port: u16, proxy: EventLoopProxy<Action>, covers: Covers, tap: Tap) -> io::Result<Phone> {
         // For tests, which must not make Windows ask about its firewall.
         let only: Option<Ipv4Addr> = if cfg!(debug_assertions) { std::env::var("RUSTY_PHONE").ok().and_then(|a| a.parse().ok()) } else { None };
         let on = only.unwrap_or(Ipv4Addr::UNSPECIFIED);
@@ -128,7 +131,7 @@ impl Phone {
         let port = door.local_addr()?.port();
         let ip = only.or_else(here).ok_or_else(|| io::Error::other("this PC is in no network"))?;
         let told = Told { state: State::default(), since: Instant::now(), version: 1, asked: None };
-        let all = Arc::new(Shared { key, told: Mutex::new(told), news: Condvar::new(), over: false.into(), guests: 0.into(), proxy: Mutex::new(proxy), covers });
+        let all = Arc::new(Shared { key, told: Mutex::new(told), news: Condvar::new(), over: false.into(), guests: 0.into(), proxy: Mutex::new(proxy), covers, tap });
         let shared = all.clone();
         thread::spawn(move || {
             for guest in door.incoming() {
@@ -250,6 +253,7 @@ impl Shared {
         guest.set_read_timeout(Some(Duration::from_secs(5)))?;
         guest.set_write_timeout(Some(Duration::from_secs(10)))?;
         let Answer(how, kind, body) = match read(&guest) {
+            Ok(asked) if asked.path == "/voice" && asked.what == "GET" && self.knows(&asked) => return self.voice(guest),
             Ok(asked) => self.answer(&asked),
             Err(_) => no("400 Bad Request"),
         };
@@ -261,13 +265,36 @@ impl Shared {
         guest.write_all(&body)?;
         guest.flush()
     }
+    fn knows(&self, a: &Asked) -> bool {
+        !self.over.load(Relaxed) && same(&a.key, &self.key)
+    }
+    /// How loud the singing is, again and again until the phone goes: only numbers, nothing that could be listened to.
+    fn voice(&self, mut guest: TcpStream) -> io::Result<()> {
+        guest.set_nodelay(true)?;
+        write!(guest, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n")?;
+        // Some browsers keep the first bytes until there are more of them.
+        guest.write_all(&[b' '; 1024])?;
+        let (mut ear, mut last, mut told) = (Ear::default(), Instant::now(), Instant::now());
+        while !self.over.load(Relaxed) {
+            let (playing, at, seen) = self.tap.now();
+            let gone = std::mem::replace(&mut last, Instant::now()).elapsed().as_secs_f32().min(0.3);
+            // While it is paused only now and then, to notice when the phone has gone.
+            if playing || told.elapsed() > Duration::from_secs(2) {
+                let [voice, deep, high] = if playing { ear.hear(&seen, gone) } else { [0.0; 3] };
+                guest.write_all(format!("{at:.3} {voice:.2} {deep:.2} {high:.2} {}\n", playing as u8).as_bytes())?;
+                told = Instant::now();
+            }
+            thread::sleep(Duration::from_millis(33));
+        }
+        Ok(())
+    }
     fn answer(&self, a: &Asked) -> Answer {
         match (&a.what[..], &a.path[..]) {
             ("GET", "/") => return Answer("200 OK", "text/html; charset=utf-8", PAGE.into()),
             ("GET", "/icon.png") => return Answer("200 OK", "image/png", include_bytes!("../assets/toolbar.png").to_vec()),
             _ => (),
         }
-        if self.over.load(Relaxed) || !same(&a.key, &self.key) {
+        if !self.knows(a) {
             return no("401 Unauthorized");
         }
         let gone = || no("404 Not Found");
@@ -275,6 +302,7 @@ impl Shared {
             ("GET", "/state") => self.state(a.get("since").parse().unwrap_or(0)),
             ("GET", "/lists") => self.ask(Order::Lists).map_or_else(gone, Answer::from),
             ("GET", "/songs") => self.ask(|to| Order::Songs(a.get("list").into(), to)).map_or_else(gone, Answer::from),
+            ("GET", "/words") => self.ask(Order::Words).map_or_else(gone, Answer::from),
             ("GET", "/cover") => self.cover(a.get("song"), a.get("side").parse().unwrap_or(96)).unwrap_or_else(gone),
             ("GET", "/find") if !a.get("q").trim().is_empty() => match music::find(a.get("q").trim()) {
                 Ok(all) => json!(all.iter().map(|k| json!({"video": k.id, "title": k.title, "artist": k.artist})).collect::<Vec<_>>()).into(),
@@ -320,7 +348,7 @@ impl Shared {
         let art = cover::own(&path).or_else(|| online::kept(&self.covers.0, &path)).unwrap_or_else(|| cover::drawn_for(&path));
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let side = side.clamp(48, 800);
-        let small = draw::decode(&art.bytes, side).and_then(|p| draw::jpeg(&p, side)).map_err(|e| eprintln!("No cover for the phone {e}")).ok()?;
+        let small = draw::decode(&art.bytes, side).and_then(|p| draw::jpeg(&p, (side, side))).map_err(|e| eprintln!("No cover for the phone {e}")).ok()?;
         Some(Answer("200 OK", "image/jpeg", small))
     }
 }

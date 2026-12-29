@@ -120,11 +120,12 @@ impl Film {
 impl Player {
     /// The picture of the song that is on now, if it is a video.
     pub(super) fn new_film(&mut self) {
+        let sings = self.karaoke();
         self.film = self.track().filter(|t| is_film(&t.path)).and_then(|t| Film::open(&self.gfx, &self.stage, &t.path, self.proxy.clone()).map_err(|e| eprintln!("No picture for a video {e}")).ok());
         match &self.film {
-            None => self.fill(false),
+            None if !sings => self.fill(false),
             // It is dark until the picture comes.
-            Some(f) if self.full => drop(f.ground.SetOpacity(1.0)),
+            Some(f) if self.full && !sings => drop(f.ground.SetOpacity(1.0)),
             _ => (),
         }
     }
@@ -141,7 +142,9 @@ impl Player {
             f.ratio = Some(w as f32 / h as f32);
             let v = f.ground.cast::<Visual>();
             self.dirty = true;
-            if let Some(v) = v.ok().filter(|_| !self.full) {
+            // The video takes the place of the words.
+            let sang = std::mem::take(&mut self.chorus.on);
+            if let Some(v) = v.ok().filter(|_| !self.full || sang) {
                 self.fade(&v, Some(0.0), 1.0, 420);
             }
         }
@@ -156,6 +159,9 @@ impl Player {
     }
     pub(super) fn run_film(&mut self) {
         if self.film.is_none() {
+            if self.full {
+                self.rest();
+            }
             return;
         }
         let seen = self.sight && self.window.is_visible() && !self.window.is_minimized() && !(self.covered());
@@ -171,14 +177,25 @@ impl Player {
     }
     /// All of the screen, or the window again.
     pub(super) fn fill(&mut self, full: bool) {
-        if self.full == full || full && !self.filmed() {
+        if self.full == full || full && !self.filmed() && !self.lyrics_on() {
             return;
         }
         self.full = full;
+        self.chorus.on = full && !self.filmed();
+        (self.ground, self.chorus.ground) = (None, None);
+        if !full {
+            self.quiet_voice(false);
+        } else if let Some(v) = self.layers[BACK].visual.cast::<Visual>().ok().filter(|_| self.chorus.on) {
+            self.fade(&v, Some(0.0), 1.0, 420);
+        }
         self.close_all();
-        self.window.set_fullscreen(full.then_some(Fullscreen::Borderless(None)));
+        // A test does not take the whole screen.
+        if !cfg!(debug_assertions) || std::env::var_os("RUSTY_SMALL").is_none() {
+            self.window.set_fullscreen(full.then_some(Fullscreen::Borderless(None)));
+        }
         self.moved = Instant::now();
         self.dirty = true;
+        self.draw_record();
         self.rest();
     }
     /// The controls go when nobody needs them.

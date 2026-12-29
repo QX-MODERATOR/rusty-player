@@ -12,6 +12,9 @@ use qrcodegen::{QrCode, QrCodeEcc};
 /// The side of the code on the screen.
 const CODE: f32 = 208.0;
 
+/// The song, its words with times, how many lines without, how they move, whether there is light, and the covers so far.
+type Told = (u64, Option<Rc<Vec<Verse>>>, usize, usize, bool, u32);
+
 #[derive(Default)]
 pub(super) struct Afar {
     phone: Option<Phone>,
@@ -22,6 +25,9 @@ pub(super) struct Afar {
     /// Counts what changes without a name: covers and lists.
     pub(super) arts: u32,
     pub(super) lists: u32,
+    /// What the words were that the phone knows of, and how often there were others.
+    sheet: Option<Told>,
+    words: u32,
 }
 
 impl Player {
@@ -36,7 +42,7 @@ impl Player {
             self.prefs.set("phoneKey", k);
         }
         let key = self.prefs.all["phoneKey"].as_str().unwrap_or_default().to_owned();
-        match Phone::open(key, self.prefs.number("phonePort", 0.0) as u16, self.proxy.clone(), self.covers.clone()) {
+        match Phone::open(key, self.prefs.number("phonePort", 0.0) as u16, self.proxy.clone(), self.covers.clone(), self.sound.tap()) {
             Ok(p) => {
                 // The same the next time, so that the page on the phone finds it again.
                 self.prefs.set("phonePort", p.address.port());
@@ -65,6 +71,10 @@ impl Player {
     }
     /// Only if something is not as it was.
     pub(super) fn tell_phone(&mut self) {
+        if self.afar.phone.is_none() {
+            return;
+        }
+        self.count_words();
         let Some(p) = &self.afar.phone else { return };
         let (at, length) = self.sound.at();
         let on = self.track();
@@ -74,12 +84,54 @@ impl Player {
             "song": on.map(|t| remote::id(&t.path)), "title": on.map(|t| &t.title), "artist": on.map(|t| &t.artist),
             "length": length, "playing": self.playing && self.ready, "speed": self.speed, "volume": if self.muted { 0.0 } else { self.volume },
             "shuffled": self.shuffled, "repeat": self.repeat, "loved": self.now.is_some_and(|i| self.loves(i)), "from": self.shelf_name(self.from),
-            "art": self.afar.arts, "lists": self.afar.lists, "accent": self.dark.then(|| format!("#{:02x}{:02x}{:02x}", part(hue.r), part(hue.g), part(hue.b)))
+            "art": self.afar.arts, "lists": self.afar.lists, "words": if matches!(self.sheet, Sheet::None) { 0 } else { self.afar.words }, "accent": self.dark.then(|| format!("#{:02x}{:02x}{:02x}", part(hue.r), part(hue.g), part(hue.b)))
         });
         if what != self.afar.told || (p.believes() - at).abs() > 1.2 {
             p.tell(State { what: what.clone(), playing: self.playing && self.ready, at, speed: self.speed });
             self.afar.told = what;
         }
+    }
+    /// Others get another number, and so do those that are to move in another way.
+    fn count_words(&mut self) {
+        let (timed, plain) = match &self.sheet {
+            Sheet::Timed(v) => (Some(v.clone()), 0),
+            Sheet::Plain(v) => (None, v.len()),
+            Sheet::None => (None, 0),
+        };
+        let new = (self.turn, timed, plain, self.phone_sway(), self.wants_light(), self.afar.arts);
+        let same = self.afar.sheet.as_ref().is_some_and(|o| {
+            let alike = match (&o.1, &new.1) {
+                (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+                (a, b) => a.is_none() && b.is_none(),
+            };
+            alike && (o.0, o.2, o.3, o.4, o.5) == (new.0, new.2, new.3, new.4, new.5)
+        });
+        if !same {
+            self.afar.sheet = Some(new);
+            self.afar.words += 1;
+        }
+    }
+    fn phone_sway(&self) -> usize {
+        if self.prefs.on("calm", false) {
+            0
+        } else {
+            self.sways()
+        }
+    }
+    /// The words, when each of them is sung, and the colours they have here.
+    fn words_for_phone(&mut self) -> Value {
+        let path = self.track().map(|t| t.path.clone());
+        let cover = path.as_ref().and_then(|p| self.picture(p, 72));
+        let [light, tints] = chant::dark_tints(cover.as_deref(), self.palette.accent);
+        let part = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let names = |all: [Color; 12]| all.map(|c| [part(c.r), part(c.g), part(c.b)]);
+        let round = |t: f64| (t * 1000.0).round() / 1000.0;
+        let (lines, plain) = match &self.sheet {
+            Sheet::Timed(all) => (all.iter().map(|v| json!([round(v.at), v.words.iter().map(|w| json!([w.0, round(w.1), round(w.2)])).collect::<Vec<_>>()])).collect(), json!(null)),
+            Sheet::Plain(all) => (vec![], json!(all)),
+            Sheet::None => (vec![], json!(null)),
+        };
+        json!({"song": path.map(|p| remote::id(&p)), "lines": lines, "plain": plain, "tints": names(tints), "light": self.wants_light().then(|| names(light)), "sway": self.phone_sway()})
     }
     pub(super) fn has_phone(&self) -> bool {
         self.afar.phone.is_some()
@@ -104,6 +156,9 @@ impl Player {
                 let some = self.shelf_of(&key).map_or(vec![], |s| self.on_shelf(s));
                 let one = |i: usize| json!({"id": remote::id(&self.files[i].path), "title": self.files[i].title, "artist": self.files[i].artist, "loved": self.loves(i)});
                 let _ = to.send(some.into_iter().map(one).collect::<Vec<_>>().into());
+            }
+            Order::Words(to) => {
+                let _ = to.send(self.words_for_phone());
             }
             Order::Where(id, to) => {
                 if let Some(i) = find(self, &id) {

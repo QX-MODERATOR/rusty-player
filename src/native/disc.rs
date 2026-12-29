@@ -1355,7 +1355,7 @@ impl Disc {
         let (words, next) = self.lines_of(s.line);
         let _ = s.words[0].paint(VERSE.w, VERSE.h, self.scale, |g| {
             let all: Vec<&str> = words.iter().map(String::as_str).collect();
-            s.boxes = g.verse_boxes(&all, VERSE, 17.0, 600, self.left);
+            s.boxes = g.verse_boxes(&all, VERSE, 17.0, 600, Some(self.left));
             let y = s.boxes.last().map_or(0.0, |b| b.bottom()) + 3.0;
             let long = g.measure(&next, 13.0, 400).min(VERSE.w);
             s.boxes.push(rect(if self.left { 0.0 } else { VERSE.w - long }, y, long, if next.is_empty() { 0.0 } else { 19.0 }));

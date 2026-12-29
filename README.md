@@ -13,13 +13,14 @@
 - **Shows covers.** From the file, from a picture beside it, or from Deezer. A song without one gets a drawing that is always the same.
 - **Sounds good.** Songs blend into each other and are equally loud, and a sleep timer ends the evening quietly. The files are not changed.
 - **Finds any song:** write its name in the bar at the top, press Enter, and it plays from YouTube in the program.
-- **Shows lyrics** that light up word by word, from the file itself, [LRCLIB](https://lrclib.net) or YouTube Music, also for Arabic songs. Click a line to play from there. *Rusty Music AI* writes missing ones itself with [Whisper](https://github.com/ggml-org/whisper.cpp), on your PC.
+- **Shows lyrics** whose words jump and shine with the singer, from the file itself, [LRCLIB](https://lrclib.net) or YouTube Music, also for Arabic songs. Click a word to play from there. *Rusty Music AI* writes missing ones itself with [Whisper](https://github.com/ggml-org/whisper.cpp), on your PC.
+- **Karaoke:** the words on the whole screen, and a button that makes the singer quieter so that you can sing. A right click on the lyrics makes a picture of the lines you like.
 - **Keeps songs from the web offline,** if you want: one by one from their menu, or all that you play. It is off until you switch it on. YouTube's terms do not allow downloading without permission, so this is your decision.
 - **Goes on when you close it,** beside the clock.
 - **A record in three dimensions** in the window, and **on your desktop**, behind your windows, that turns and glows with the music. Put the needle on to play and take it off to pause, turn the record to another part of the song, double-click to keep a moment, scroll to flick through what you played last. *Settings → Show on desktop* turns it off, and *Show over windows* lays it over other programs, clear of their buttons. Its words turn dark or light with what is behind them; for that the program looks at the brightness of that part of the screen, which never leaves your PC.
 - **Updates itself,** never in the middle of a song. You can turn that off.
 - **Favourites and playlists.** A heart on every song, playlists of your own from its menu, and lists that make themselves: *Most played* and *Not heard for a month*. The name above the queue opens them all.
-- **Your phone is the remote,** if you want. *Settings → Phone remote* shows a code; scan it, and the browser of the phone has the cover, playlists, volume and the search. Nothing has to be installed.
+- **Your phone is the remote,** if you want. *Settings → Phone remote* shows a code; scan it, and the browser of the phone has the cover, the moving lyrics, playlists, volume and the search. Nothing has to be installed.
 - **Suggests what could come next** from your queue: what fits, what you forgot and what you never played.
 - **Remembers your place**, to the second.
 - **Looks the way you like.** Light and dark, three accents, glass, and a toolbar you can arrange.
@@ -43,7 +44,8 @@ Download `rusty-music.exe` from the [releases](https://github.com/QX-MODERATOR/r
 | H | Favourite |
 | S / R | Shuffle, repeat |
 | Q | Queue |
-| F | Full-screen video |
+| F | Karaoke, or full-screen video |
+| V | Quiet voice |
 | Ctrl+O | Add files |
 | Ctrl+Shift+O | Add a folder |
 | Ctrl+K | Find any song and play it |
@@ -70,7 +72,7 @@ There is no account and no telemetry. These are asked over the internet, and nob
 
 What you played is counted on your computer only, for the suggestions and the lists that make themselves. *Settings → Suggest songs* turns that off and forgets it. How long you listened to each song on each day is written down there as well, for a look back at your year; *Settings → Remember listening time* turns that off and deletes it. Everything is kept in `%LOCALAPPDATA%\Rusty Player Native`, and what the player before 0.1.16 had in `%LOCALAPPDATA%\Rusty Player`; delete both folders to remove it all.
 
-**The phone remote** is off until you switch it on. Then the player answers in your own network, and only phones that scanned the code; they get names, covers and lists of songs, never where the files are. What is sent there is not encrypted, so use it at home and not in a foreign Wi-Fi. *New code* locks out all phones that had the old one.
+**The phone remote** is off until you switch it on. Then the player answers in your own network, and only phones that scanned the code; they get names, covers, lyrics and lists of songs, and how loud the singing is, never where the files are. What is sent there is not encrypted, so use it at home and not in a foreign Wi-Fi. *New code* locks out all phones that had the old one.
 
 **If the player fails,** it writes down where, and shows you that report the next time it opens. It is never sent anywhere. You can save or copy it and give it to somebody yourself; your user name is taken out, but names of songs may be in it, so read it first.
 

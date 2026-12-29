@@ -28,6 +28,7 @@ use windows::{
 
 const TEXT: u32 = 13;
 const FILES: u32 = 15;
+const PIXELS: u32 = 8;
 
 fn wide(p: &Path) -> Vec<u16> {
     p.as_os_str().encode_wide().collect()
@@ -124,6 +125,21 @@ pub fn paste_text(h: isize) -> Option<String> {
 pub fn copy_file(h: isize, p: &Path) -> Result<()> {
     to_clipboard(h, FILES, &dropped(p))
 }
+/// A picture, given as BGRA.
+pub fn copy_picture(h: isize, size: (u32, u32), bgra: &[u8]) -> Result<()> {
+    to_clipboard(h, PIXELS, &pixels(size, bgra))
+}
+/// As programs exchange pictures: a head, then the rows from the last to the first, three bytes for each point.
+fn pixels((w, h): (u32, u32), bgra: &[u8]) -> Vec<u8> {
+    let long = (w as usize * 3).next_multiple_of(4);
+    let head = [40, w, h, 1 | 24 << 16, 0, (long * h as usize) as u32, 0, 0, 0, 0];
+    let mut b: Vec<u8> = head.iter().flat_map(|n| n.to_le_bytes()).collect();
+    for row in bgra.chunks_exact(w as usize * 4).rev() {
+        b.extend(row.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]));
+        b.resize(b.len() + long - w as usize * 3, 0);
+    }
+    b
+}
 fn dropped(p: &Path) -> Vec<u8> {
     // DROPFILES: where the names begin, a point, whether it counts, and that they are UTF-16.
     let mut b: Vec<u8> = [20u32, 0, 0, 0, 1].iter().flat_map(|n| n.to_le_bytes()).collect();
@@ -205,6 +221,13 @@ pub fn details(p: &Path) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_picture_goes_upside_down() {
+        // Two rows of one point: the lower one comes first, and each is filled up to four bytes.
+        let b = pixels((1, 2), &[1, 2, 3, 255, 4, 5, 6, 255]);
+        assert_eq!((b.len(), &b[40..]), (48, &[4, 5, 6, 0, 1, 2, 3, 0][..]));
+        assert_eq!((b[0], b[14], b[20]), (40, 24, 8));
+    }
     #[test]
     fn a_file_gets_a_new_name_and_never_replaces_another() {
         let dir = std::env::temp_dir().join(format!("rusty-name-{}", std::process::id()));

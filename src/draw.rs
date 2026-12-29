@@ -77,6 +77,8 @@ pub fn icon(name: &str) -> &'static str {
         "playlist" => "M3 6h14M3 12h9M3 18h7M18 11v8M14 15h8",
         "plus" => "M12 5v14M5 12h14",
         "chart" => "M5 20v-6M12 20V5M19 20V10",
+        "mic" => "M12 3q3 0 3 3v5q0 3-3 3q-3 0-3-3V6q0-3 3-3ZM6 11q0 6 6 6q6 0 6-6M12 17v4M9 21h6",
+        "share" => "M12 15V4M8 8l4-4 4 4M6 12v6q0 2 2 2h8q2 0 2-2v-6",
         "phone" => "M8 3h8q2 0 2 2v14q0 2-2 2H8q-2 0-2-2V5q0-2 2-2ZM11 18h2",
         "searchIcon" => "M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6",
         "remove" => "M6 6l12 12M18 6 6 18",
@@ -285,10 +287,10 @@ pub fn decode(bytes: &[u8], side: u32) -> Result<Vec<u8>> {
 }
 
 /// Such pixels as a picture that is quick to send.
-pub fn jpeg(pixels: &[u8], side: u32) -> Result<Vec<u8>> {
+pub fn jpeg(pixels: &[u8], (w, h): (u32, u32)) -> Result<Vec<u8>> {
     unsafe {
         let all: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-        let picture = all.CreateBitmapFromMemory(side, side, &GUID_WICPixelFormat32bppBGR, side * 4, pixels)?;
+        let picture = all.CreateBitmapFromMemory(w, h, &GUID_WICPixelFormat32bppBGR, w * 4, pixels)?;
         let out = windows::Win32::UI::Shell::SHCreateMemStream(None).ok_or_else(Error::empty)?;
         let coder = all.CreateEncoder(&GUID_ContainerFormatJpeg, std::ptr::null())?;
         coder.Initialize(&out, WICBitmapEncoderNoCache)?;
@@ -296,7 +298,7 @@ pub fn jpeg(pixels: &[u8], side: u32) -> Result<Vec<u8>> {
         coder.CreateNewFrame(&mut page, std::ptr::null_mut())?;
         let page = page.ok_or_else(Error::empty)?;
         page.Initialize(None)?;
-        page.SetSize(side, side)?;
+        page.SetSize(w, h)?;
         let mut kind = GUID_WICPixelFormat24bppBGR;
         page.SetPixelFormat(&mut kind)?;
         let to = all.CreateFormatConverter()?;
@@ -404,6 +406,32 @@ impl Gfx {
     pub fn trim(&self) {
         if let Ok(d) = self.d3d.borrow().cast::<IDXGIDevice3>() {
             unsafe { d.Trim() }
+        }
+    }
+    /// What is painted for a file or for others, as BGRA.
+    pub fn picture(&self, w: u32, h: u32, draw: impl FnOnce(&mut Painter)) -> Result<Vec<u8>> {
+        unsafe {
+            let dc = self.device.borrow().CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+            let of = |options| D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: options,
+                ..Default::default()
+            };
+            let size = D2D_SIZE_U { width: w, height: h };
+            let on = dc.CreateBitmap(size, None, 0, &of(D2D1_BITMAP_OPTIONS_TARGET))?;
+            dc.SetTarget(&on);
+            dc.BeginDraw();
+            dc.Clear(None);
+            draw(&mut Painter::new(&dc, self, Matrix3x2::identity(), 1.0, rect(0.0, 0.0, w as f32, h as f32)));
+            dc.EndDraw(None, None)?;
+            let seen = dc.CreateBitmap(size, None, 0, &of(D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW))?;
+            seen.CopyFromBitmap(None, &on, None)?;
+            let m = seen.Map(D2D1_MAP_OPTIONS_READ)?;
+            let all = (0..h).flat_map(|y| std::slice::from_raw_parts(m.bits.add((y * m.pitch) as usize), w as usize * 4).iter().copied()).collect();
+            seen.Unmap()?;
+            Ok(all)
         }
     }
     /// Let go what has faded away. Says when the next one will have.
@@ -874,8 +902,12 @@ impl<'a> Painter<'a> {
         let own = words.iter().map(|w| w.0).collect::<Vec<_>>().join(" ");
         self.verse_from(words, a, size, weight, true, if leftwards(&own) == left { Align::Right } else { Align::Left })
     }
-    /// Where each word of it is.
-    pub fn verse_boxes(&self, words: &[&str], a: Rect, size: f32, weight: u16, left: bool) -> Vec<Rect> {
+    /// The same in the middle.
+    pub fn verse_mid(&self, words: &[(&str, Color)], a: Rect, size: f32, weight: u16, show: bool) -> f32 {
+        self.verse_from(words, a, size, weight, show, Align::Center)
+    }
+    /// Where each word of it is. `left`: from which side, or in the middle.
+    pub fn verse_boxes(&self, words: &[&str], a: Rect, size: f32, weight: u16, left: Option<bool>) -> Vec<Rect> {
         let mut at = 0;
         let ends = words.iter().map(|w| {
             let long = w.encode_utf16().count() as u32;
@@ -885,7 +917,7 @@ impl<'a> Painter<'a> {
         self.parts_of(&words.join(" "), &ends.collect::<Vec<_>>(), a, size, weight, left)
     }
     /// Where each letter of one word of it is.
-    pub fn verse_letters(&self, words: &[&str], which: usize, a: Rect, size: f32, weight: u16, left: bool) -> Vec<Rect> {
+    pub fn verse_letters(&self, words: &[&str], which: usize, a: Rect, size: f32, weight: u16, left: Option<bool>) -> Vec<Rect> {
         let mut at: u32 = words[..which].iter().map(|w| w.encode_utf16().count() as u32 + 1).sum();
         let each = words[which].chars().map(|c| {
             let long = c.len_utf16() as u32;
@@ -894,10 +926,14 @@ impl<'a> Painter<'a> {
         });
         self.parts_of(&words.join(" "), &each.collect::<Vec<_>>(), a, size, weight, left)
     }
-    fn parts_of(&self, text: &str, parts: &[(u32, u32)], a: Rect, size: f32, weight: u16, left: bool) -> Vec<Rect> {
+    fn parts_of(&self, text: &str, parts: &[(u32, u32)], a: Rect, size: f32, weight: u16, left: Option<bool>) -> Vec<Rect> {
         let utf: Vec<u16> = text.encode_utf16().collect();
         let sh = &self.gfx.shared;
-        let align = if leftwards(text) == left { Align::Right } else { Align::Left };
+        let align = match left {
+            None => Align::Center,
+            Some(left) if leftwards(text) == left => Align::Right,
+            _ => Align::Left,
+        };
         let Ok(l) = sh.format(size, weight, align, true).and_then(|f| unsafe { sh.dwrite.CreateTextLayout(&utf, &f, a.w, 1e4) }) else { return vec![] };
         if leftwards(text) {
             let _ = unsafe { l.SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT) };

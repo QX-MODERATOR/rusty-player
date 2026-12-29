@@ -19,7 +19,7 @@ const GLASS: [&str; 3] = ["frost", "clear", "solid"];
 const SLEEP: [(&str, u64); 7] = [("Off", 0), ("15 minutes", 15), ("30 minutes", 30), ("45 minutes", 45), ("1 hour", 60), ("1½ hours", 90), ("After this song", 0)];
 /// The last seconds get quieter.
 const DROWSY: f32 = 20.0;
-const KEYS: [(&str, &str); 16] = [
+const KEYS: [(&str, &str); 17] = [
     ("Find a song", "Ctrl+K"),
     ("Play or pause", "Space / K"),
     ("Previous / next", "P / N"),
@@ -29,7 +29,8 @@ const KEYS: [(&str, &str); 16] = [
     ("Lyrics", "L"),
     ("Favourite", "H"),
     ("Lyrics sooner / later", "[ / ]"),
-    ("Full screen video", "F"),
+    ("Karaoke / full screen video", "F"),
+    ("Quiet voice", "V"),
     ("Shuffle / repeat", "S / R"),
     ("Queue / search", "Q / Ctrl+F"),
     ("Add files / folder", "Ctrl+O / Ctrl+Shift+O"),
@@ -88,6 +89,12 @@ pub(super) enum Do {
     SaveReport,
     Phone,
     NewCode,
+    /// A line of the lyrics as a picture, with fewer or more of them, and as text.
+    Share(usize),
+    Lines(bool),
+    CopyQuote,
+    KeepQuote,
+    CopyLine(Option<usize>),
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Act {
@@ -198,6 +205,16 @@ pub(super) enum What {
     },
     /// The code for a phone.
     Phone,
+    /// What can be done with lyrics, and some of them as a picture.
+    Words {
+        at: (f32, f32),
+        line: Option<usize>,
+    },
+    Share {
+        path: PathBuf,
+        first: usize,
+        count: usize,
+    },
     Clear,
     /// A playlist goes.
     Drop(usize),
@@ -389,7 +406,7 @@ impl Player {
         self.typing = false;
         // Those that come from a point grow out of it.
         let from = match &what {
-            What::Song { at, .. } | What::Queue { at } | What::Shelves { at } | What::Into { at, .. } => Some(*at),
+            What::Song { at, .. } | What::Queue { at } | What::Shelves { at } | What::Into { at, .. } | What::Words { at, .. } => Some(*at),
             What::Pick { by, .. } => Some((by.right() - 24.0, by.cy())),
             What::Tune => Some((self.tunes_room().0.cx(), 0.0)),
             _ => None,
@@ -475,6 +492,7 @@ impl Player {
         let mut c = self.cards.remove(n);
         let thumb = match &c.what {
             What::Song { path, .. } => self.picture(&path.clone(), 72),
+            What::Share { path, .. } => self.picture(&path.clone(), 480),
             What::Details { path, .. } => self.picture(&path.clone(), 256),
             _ => None,
         };
@@ -493,7 +511,7 @@ impl Player {
         let (scale, p, a, mut spots) = (self.scale(), self.palette, c.area, vec![]);
         let round = match c.what {
             What::Settings | What::Buttons | What::Keys | What::Finder | What::Chrome | What::Tune => 24.0,
-            What::Song { .. } | What::Queue { .. } | What::Shelves { .. } | What::Into { .. } => 14.0,
+            What::Song { .. } | What::Queue { .. } | What::Shelves { .. } | What::Into { .. } | What::Words { .. } => 14.0,
             _ => 16.0,
         };
         let me = &*self;
@@ -517,6 +535,8 @@ impl Player {
                 What::Details { path, rows } => me.draw_details(g, a, y, path, rows, thumb.as_deref(), &mut spots),
                 What::Rename { path, known, fields, on } => me.draw_rename(g, a, web::of(path).is_some(), *known, fields, *on, &mut spots),
                 What::Phone => me.draw_phone(g, a, y, &mut spots),
+                What::Words { line, .. } => me.draw_menu(g, a, y, None, None, &me.words_menu(*line), &mut spots),
+                What::Share { path, first, count } => me.draw_share(g, a, (path, *first, *count), thumb.as_deref(), &mut spots),
                 What::Clear => me.draw_clear(g, a, None, &mut spots),
                 What::Drop(n) => me.draw_clear(g, a, Some(*n), &mut spots),
                 What::Shelves { .. } => me.draw_menu(g, a, y, None, None, &me.shelves_menu(), &mut spots),
@@ -566,6 +586,8 @@ impl Player {
             What::Details { rows, .. } => middle(380.0, 16.0 + 38.0 + 100.0 + self.facts_high(rows, 380f32.min(w - 32.0)) + 32.0 + 44.0),
             What::Rename { known, .. } => middle(380.0, 16.0 + 40.0 + if *known { 30.0 } else { 0.0 } + 2.0 * 74.0 + 36.0 + 18.0),
             What::Phone => middle(320.0, self.phone_high(320f32.min(w - 32.0)).1),
+            What::Words { at, line } => near(*at, 236.0, self.words_menu_high(*line)),
+            What::Share { .. } => middle(340.0, self.share_high()),
             What::Clear | What::Drop(_) => middle(320.0, 158.0),
             What::Shelves { at } => near(*at, 268.0, 12.0 + menu_high(&self.shelves_menu())),
             What::Into { path, at } => near(*at, 236.0, 12.0 + menu_high(&self.menu_into(path))),
@@ -1333,6 +1355,17 @@ impl Player {
             }
             Do::Phone => self.open_phone(),
             Do::NewCode => self.new_code(),
+            Do::Share(i) => {
+                self.close();
+                self.share(i);
+            }
+            Do::Lines(more) => self.more_lines(more),
+            Do::CopyQuote => self.copy_quote(),
+            Do::KeepQuote => self.keep_quote(),
+            Do::CopyLine(i) => {
+                self.close();
+                self.copy_line(i);
+            }
             Do::Report => self.report_now(),
             Do::CopyReport => self.copy_report(),
             Do::SaveReport => self.save_report(),
@@ -1578,6 +1611,13 @@ impl Player {
         let (at, l) = (self.pointer, self.places());
         let inside = |a: Rect| a.contains(at.0, at.1);
         let info = rect(l.song.x, l.song.y, l.song.w, l.record.bottom() - l.song.y);
+        if self.lyrics_on() && !self.covered() && inside(self.words_in(&l)) {
+            let line = match self.spot() {
+                Some((_, Spot::Line(i))) => self.words_at(i),
+                _ => None,
+            };
+            return self.open(What::Words { at, line });
+        }
         let song = match self.spot().map(|s| s.1) {
             Some(Spot::Row(i) | Spot::Remove(i) | Spot::Heart(i)) => Some(i),
             Some(Spot::Idea(i)) => self.ideas.get(i).and_then(|s| self.files.iter().position(|t| t.path == s.0)),
@@ -1729,7 +1769,9 @@ impl Player {
             Spot::Lyrics => "Lyrics (L)",
             Spot::Sooner => "Lyrics sooner ([)",
             Spot::Later => "Lyrics later (])",
-            Spot::Full => "Full screen (F)",
+            Spot::Full if self.filmed() => "Full screen (F)",
+            Spot::Full => "Karaoke (F)",
+            Spot::Voice => "Makes the singing quiet (V)",
             Spot::Shuffle => "Shuffle (S)",
             Spot::Prev => "Previous (P)",
             Spot::Next => "Next (N)",
@@ -1775,7 +1817,7 @@ impl Player {
 fn stays(s: Spot) -> bool {
     matches!(s, Spot::Do(Do::Done | Do::NoTune | Do::Ask(Which::Person))) || matches!(s, Spot::Do(Do::Get(g)) if g.stays())
 }
-fn menu_high(all: &[Option<Item>]) -> f32 {
+pub(super) fn menu_high(all: &[Option<Item>]) -> f32 {
     all.iter().map(|i| if i.is_some() { 29.0 } else { 11.0 }).sum()
 }
 

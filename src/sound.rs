@@ -1,6 +1,6 @@
 //! What is heard. Every song is a `Voice`: a thread decodes it, brings it to the rate of the output and to
 //! the speed that was asked for, and keeps half a second ready. One more thread mixes the voices for Windows.
-use crate::opus;
+use crate::{hush::Hush, opus};
 use std::{
     collections::VecDeque,
     f32::consts::{FRAC_PI_2, PI},
@@ -396,6 +396,8 @@ struct Mix {
     /// Quieter towards sleep.
     sleep: f32,
     seen: VecDeque<Pair>,
+    /// Who sings can be made quiet.
+    hush: Hush,
 }
 impl Mix {
     /// Fills `out`, and says which songs ended.
@@ -436,6 +438,9 @@ impl Mix {
         while self.seen.len() > SEEN {
             self.seen.pop_front();
         }
+        if self.playing || first > 0.0 {
+            self.hush.run(out);
+        }
         for o in out.iter_mut() {
             self.now += (goal - self.now).clamp(-slope, slope);
             // Louder than possible is bent, not cut.
@@ -468,7 +473,7 @@ pub struct Sound {
 }
 impl Sound {
     pub fn new(tell: impl Fn(Heard) + Send + Sync + 'static) -> Sound {
-        let mix = Mix { voices: vec![], playing: false, volume: 0.75, now: 0.0, sleep: 1.0, seen: VecDeque::new() };
+        let mix = Mix { voices: vec![], playing: false, volume: 0.75, now: 0.0, sleep: 1.0, seen: VecDeque::new(), hush: Hush::new(RATE as f32) };
         let sound = Sound { mix: Arc::new((Mutex::new(mix), Condvar::new())), tell: Arc::new(tell), speed: 1.0, quit: Default::default() };
         let (mix, tell, quit) = (sound.mix.clone(), sound.tell.clone(), sound.quit.clone());
         thread::spawn(move || {
@@ -533,6 +538,14 @@ impl Sound {
     pub fn sleep(&self, part: f32) {
         self.with(|m| m.sleep = part.clamp(0.0, 1.0));
     }
+    /// The music without who sings.
+    pub fn hush(&self, on: bool) {
+        self.with(|m| m.hush.on = on);
+    }
+    /// The singing cannot be told from the music.
+    pub fn flat(&self) -> bool {
+        lock(&self.mix.0).hush.flat()
+    }
     pub fn loud(&self, by: f32) {
         self.with(|m| m.voices.last_mut().map(|v| v.goal = by));
     }
@@ -550,12 +563,28 @@ impl Sound {
     pub fn at(&self) -> (f64, f64) {
         self.flow(|f| (f.at(), f.length)).unwrap_or_default()
     }
+    pub fn tap(&self) -> Tap {
+        Tap(self.mix.clone())
+    }
     /// What was heard last, for the pictures.
     pub fn seen(&self) -> Vec<Pair> {
         let m = lock(&self.mix.0);
         let mut all = vec![[0.0; 2]; SEEN - m.seen.len().min(SEEN)];
         all.extend(&m.seen);
         all
+    }
+}
+/// For who listens from another thread.
+#[derive(Clone)]
+pub struct Tap(Arc<(Mutex<Mix>, Condvar)>);
+impl Tap {
+    /// Whether it plays, where it is, and what was heard last.
+    pub fn now(&self) -> (bool, f64, Vec<Pair>) {
+        let m = lock(&self.0 .0);
+        let (playing, seen) = (m.playing, m.seen.iter().copied().collect());
+        let flow = m.voices.last().map(|v| v.flow.clone());
+        drop(m);
+        (playing, flow.map_or(0.0, |f| lock(&f.0).at()), seen)
     }
 }
 impl Drop for Sound {
@@ -782,7 +811,7 @@ mod tests {
         s.extend(wave(44100, 500.0, 44100));
         let to = wav("sought", &s, 44100);
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut m = Mix { voices: vec![voice(file(to.clone()), move |h| drop(tx.send(h)))], playing: true, volume: 1.0, now: 1.0, sleep: 1.0, seen: VecDeque::new() };
+        let mut m = Mix { voices: vec![voice(file(to.clone()), move |h| drop(tx.send(h)))], playing: true, volume: 1.0, now: 1.0, sleep: 1.0, seen: VecDeque::new(), hush: Hush::new(RATE as f32) };
         ready(&m.voices[0]);
         assert!(matches!(rx.recv().unwrap(), Heard::Ready(1, l) if (l - 3.0).abs() < 0.01));
         let mut out = vec![[0.0; 2]; 4800];
@@ -823,7 +852,15 @@ mod tests {
     #[test]
     fn a_song_that_goes_leaves_the_new_one() {
         let to = wav("blend", &wave(48000, 300.0, 96000), 48000);
-        let mut m = Mix { voices: vec![voice(file(to.clone()), |_| ()), voice(file(to.clone()), |_| ())], playing: true, volume: 1.0, now: 1.0, sleep: 1.0, seen: VecDeque::new() };
+        let mut m = Mix {
+            voices: vec![voice(file(to.clone()), |_| ()), voice(file(to.clone()), |_| ())],
+            playing: true,
+            volume: 1.0,
+            now: 1.0,
+            sleep: 1.0,
+            seen: VecDeque::new(),
+            hush: Hush::new(RATE as f32),
+        };
         m.voices.iter().for_each(ready);
         m.voices[0].step = -1.0 / 9600.0;
         (m.voices[1].fade, m.voices[1].step, m.voices[1].id) = (0.0, 1.0 / 4800.0, 2);
@@ -896,6 +933,52 @@ mod tests {
         assert_eq!(rx.recv_timeout(Duration::from_secs(20)).unwrap().0, Heard::Ended(7));
     }
     /// `RUSTY_SONGS` has a folder with the same sound as `.wav` and in other formats.
+    /// How much of the middle, of the sides and of the bass is left in real songs when who sings is quiet.
+    #[test]
+    #[ignore = "needs songs"]
+    fn voices_get_quiet() {
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let songs = std::env::var("RUSTY_SONGS").unwrap();
+        for path in songs.split('|') {
+            let mut song = Song::open(file(path.into())().unwrap()).unwrap();
+            let mut old: Vec<Pair> = vec![];
+            while let Some(p) = song.next().unwrap() {
+                old.extend(p);
+                if old.len() > 60 * RATE as usize {
+                    break;
+                }
+            }
+            let mut new = old.clone();
+            let mut h = Hush::new(RATE as f32);
+            h.on = true;
+            let begun = Instant::now();
+            new.chunks_mut(480).for_each(|c| h.run(c));
+            let cost = begun.elapsed().as_secs_f32() / (old.len() as f32 / RATE as f32) * 100.0;
+            // The voice, the sides and the bass, from the 20th second on.
+            let powers = |all: &[Pair]| {
+                let mut sum = [0f32; 3];
+                for c in all[(20 * RATE as usize).min(all.len() / 2)..].as_chunks::<1024>().0 {
+                    let mut re: Vec<f32> = c.iter().map(|s| s[0] + s[1]).collect();
+                    let mut im: Vec<f32> = c.iter().map(|s| s[0] - s[1]).collect();
+                    crate::heed::fft(&mut re, &mut im);
+                    for k in 1..86 {
+                        let n = 1024 - k;
+                        let mid = (re[k] + re[n]).powi(2) + (im[k] - im[n]).powi(2);
+                        let side = (im[k] + im[n]).powi(2) + (re[n] - re[k]).powi(2);
+                        match k {
+                            1..=2 => sum[2] += mid,
+                            6.. => (sum[0], sum[1]) = (sum[0] + mid, sum[1] + side),
+                            _ => (),
+                        }
+                    }
+                }
+                sum
+            };
+            let (a, b) = (powers(&old), powers(&new));
+            let db = |i: usize| 10.0 * ((b[i] + 1e-9) / (a[i] + 1e-9)).log10();
+            println!("middle {:.1} dB, sides {:.1}, bass {:.1}, flat {}, {cost:.1} % of a core", db(0), db(1), db(2), h.flat());
+        }
+    }
     #[test]
     #[ignore = "needs songs"]
     fn formats_sound_the_same() {

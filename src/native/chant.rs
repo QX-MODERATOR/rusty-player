@@ -3,7 +3,10 @@
 //! one shines, and the letters of one that is held go up and down like a wave. Behind all of it is a light in the
 //! colours of the cover.
 use super::*;
-use crate::draw::leftwards;
+use crate::{
+    draw::leftwards,
+    ear::{ramp, Ear},
+};
 use windows::UI::Composition::{CompositionColorBrush, CompositionColorGradientStop, ContainerVisual, DropShadow, InsetClip, SpriteVisual};
 
 /// Room above and below a line, for what is higher than its letters.
@@ -30,10 +33,6 @@ fn paint(c: Color) -> windows::UI::Color {
     let v = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
     windows::UI::Color { A: v(c.a), R: v(c.r), G: v(c.g), B: v(c.b) }
 }
-fn ramp(d: f32, a: f32, b: f32) -> f32 {
-    let d = ((d - a) / (b - a)).clamp(0.0, 1.0);
-    d * d * (3.0 - 2.0 * d)
-}
 /// Livelier than the cover has it, and a little further around the circle of colours, so that not all of them are alike.
 fn lively(c: Color, turn: f32) -> Color {
     // As the filters of pictures turn colours: around grey.
@@ -56,71 +55,6 @@ fn legible(c: Color, dark: f32) -> Color {
     down.mix(up, dark)
 }
 
-/// How loud something is, measured by itself: one half is as loud as usual in this song.
-#[derive(Default)]
-struct Gauge {
-    usual: Option<f32>,
-    /// By how much it usually goes up and down, in decibels.
-    sway: f32,
-    now: f32,
-}
-impl Gauge {
-    fn hear(&mut self, power: f32, time: f32) -> f32 {
-        let db = 10.0 * (power + 1e-9).log10();
-        let mut loud = 0.0;
-        if db > -55.0 {
-            let usual = self.usual.get_or_insert_with(|| {
-                self.sway = 5.0;
-                db
-            });
-            let k = 1.0 - (-time / 6.0).exp();
-            self.sway += ((db - *usual).abs() - self.sway) * k;
-            *usual += (db - *usual) * k;
-            loud = ramp((db - *usual) / self.sway.clamp(2.5, 9.0), -2.2, 2.2);
-        }
-        // It comes at once and goes slowly.
-        let pace = if loud > self.now { 0.022 } else { 0.15 };
-        self.now += (loud - self.now) * (1.0 - (-time / pace).exp());
-        self.now
-    }
-}
-/// What is heard of the voice, of the deep notes and of the high ones, 0 to 1.
-#[derive(Default)]
-struct Ear {
-    all: [Gauge; 3],
-}
-impl Ear {
-    fn hear(&mut self, seen: &[[f32; 2]], time: f32) -> [f32; 3] {
-        const N: usize = 1024;
-        let Some(last) = seen.len().checked_sub(N) else { return [0.0; 3] };
-        // Who sings is in the middle, the same on both sides. The middle and the difference go through it together.
-        let (mut re, mut im) = (vec![0.0; N], vec![0.0; N]);
-        for (i, s) in seen[last..].iter().enumerate() {
-            let w = 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / N as f32).cos();
-            (re[i], im[i]) = ((s[0] + s[1]) * 0.5 * w, (s[0] - s[1]) * 0.5 * w);
-        }
-        heed::fft(&mut re, &mut im);
-        let part = |from: usize, to: usize, voice: bool| -> f32 {
-            (from..to)
-                .map(|k| {
-                    let (a, b, c, d) = (re[k], im[k], re[N - k], im[N - k]);
-                    let mid = ((a + c).powi(2) + (b - d).powi(2)).sqrt() / 2.0;
-                    let side = ((b + d).powi(2) + (c - a).powi(2)).sqrt() / 2.0;
-                    if voice {
-                        (mid - side).max(0.0).powi(2)
-                    } else {
-                        mid * mid + side * side
-                    }
-                })
-                .sum::<f32>()
-                / (N * N / 16) as f32
-        };
-        // A voice is between some 230 and 4000 vibrations a second.
-        let powers = [part(5, 86, true), part(1, 4, false), part(86, 260, false)];
-        std::array::from_fn(|i| self.all[i].hear(powers[i], time))
-    }
-}
-
 /// Something that jumps and lands softly.
 #[derive(Clone, Copy, Default)]
 struct Bounce {
@@ -139,6 +73,20 @@ impl Bounce {
         if to == 0.0 && self.at.abs() < 0.002 && self.speed.abs() < 0.02 {
             *self = Bounce::default();
         }
+    }
+}
+
+/// How large the words are, how bold, and whether they are in the middle.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Letters {
+    pub size: f32,
+    pub weight: u16,
+    pub middle: bool,
+}
+impl Letters {
+    /// So many times what they are in the window.
+    fn times(&self) -> f32 {
+        self.size / 20.0
     }
 }
 
@@ -192,10 +140,11 @@ struct Now {
     text: Color,
     bright: Color,
     scale: f32,
+    times: f32,
 }
 pub(super) struct Chant {
     /// The song, the width and the scale they were made for.
-    made: (u64, u32, f32),
+    made: (u64, u32, f32, Letters),
     lines: Vec<Line>,
     light: ContainerVisual,
     /// It ends where the panel does.
@@ -247,7 +196,7 @@ impl Chant {
             blobs.push((v, stops));
         }
         Ok(Chant {
-            made: (0, 0, 0.0),
+            made: (0, 0, 0.0, Letters { size: 20.0, weight: 600, middle: false }),
             lines: vec![],
             light,
             frame,
@@ -293,20 +242,24 @@ impl Line {
         let all = self.boxes.iter().enumerate();
         all.map(|(i, b)| (i, off(b))).filter(|o| o.1 < 14.0).min_by(|a, b| a.1.total_cmp(&b.1)).map(|o| o.0)
     }
-    fn new(gfx: &Rc<Gfx>, on: &SpriteVisual, nth: usize, v: &Verse, wide: f32, scale: f32) -> Win<Line> {
+    fn new(gfx: &Rc<Gfx>, on: &SpriteVisual, nth: usize, v: &Verse, wide: f32, scale: f32, s: Letters) -> Win<Line> {
         let c = &gfx.compositor;
         let (sheet, all) = (gfx.layer()?, c.CreateContainerVisual()?);
         let words: Vec<(&str, Color)> = v.words.iter().map(|w| (w.0.as_str(), Color::WHITE)).collect();
         let bare: Vec<&str> = words.iter().map(|w| w.0).collect();
-        let left = !leftwards(&bare.join(" "));
+        let (left, room) = ((!s.middle).then(|| !leftwards(&bare.join(" "))), ROOM * s.times());
         let area = rect(12.0, 0.0, wide - 24.0, 0.0);
         // How high it is has to be known before there is something to paint on.
-        let high = gfx.shared.measure(&bare.join(" "), 20.0, 600, Some(area.w)).1;
+        let high = gfx.shared.measure(&bare.join(" "), s.size, s.weight, Some(area.w)).1;
         let (mut boxes, mut letters) = (vec![], vec![]);
-        sheet.paint_part(rect(0.0, -ROOM, wide, high + 2.0 * ROOM), scale, |g| {
-            g.verse(&words, area, 20.0, 600, true);
-            boxes = g.verse_boxes(&bare, area, 20.0, 600, left);
-            letters = v.words.iter().enumerate().map(|(i, (w, from, to))| if to - from > HELD && alone(w) { g.verse_letters(&bare, i, area, 20.0, 600, left) } else { vec![] }).collect();
+        sheet.paint_part(rect(0.0, -room, wide, high + 2.0 * room), scale, |g| {
+            if s.middle {
+                g.verse_mid(&words, area, s.size, s.weight, true);
+            } else {
+                g.verse(&words, area, s.size, s.weight, true);
+            }
+            boxes = g.verse_boxes(&bare, area, s.size, s.weight, left);
+            letters = v.words.iter().enumerate().map(|(i, (w, from, to))| if to - from > HELD && alone(w) { g.verse_letters(&bare, i, area, s.size, s.weight, left) } else { vec![] }).collect();
         })?;
         let mut pieces = vec![];
         for (word, (b, all_letters)) in boxes.iter().zip(&letters).enumerate() {
@@ -317,7 +270,7 @@ impl Line {
                 let (first, last) = (i == 0, i + 1 == parts.len());
                 let x0 = ((r.x - if first { 2.0 } else { 0.0 }) * scale).round();
                 let x1 = ((r.right() + if last { 2.0 } else { 0.0 }) * scale).round().max(x0 + 1.0);
-                let (y0, y1) = (((r.y + ROOM - 3.0) * scale).floor(), ((r.bottom() + ROOM + 3.0) * scale).ceil());
+                let (y0, y1) = (((r.y + room - 3.0) * scale).floor(), ((r.bottom() + room + 3.0) * scale).ceil());
                 let (w, h) = (x1 - x0, y1 - y0);
                 let size = Vector2 { X: w, Y: h };
                 let cut = || sheet.cut(x0, y0);
@@ -334,7 +287,7 @@ impl Line {
                 under.SetSize(size)?;
                 under.SetIsVisible(false)?;
                 shine.SetMask(&cut()?)?;
-                shine.SetBlurRadius(16.0 * scale)?;
+                shine.SetBlurRadius(16.0 * s.times() * scale)?;
                 under.SetShadow(&shine)?;
                 lit.SetClip(&clip)?;
                 own.SetSize(size)?;
@@ -406,7 +359,7 @@ impl Line {
             let old = p.told.replace(new);
             if new[..2] != old[..2] {
                 // At rest it lies on whole pixels.
-                p.all.SetOffset(flat(p.at.0, p.at.1 - up * scale))?;
+                p.all.SetOffset(flat(p.at.0, p.at.1 - up * n.times * scale))?;
                 p.all.SetScale(Vector3 { X: grown, Y: grown, Z: 1.0 })?;
             }
             if new[2] != old[2] {
@@ -491,7 +444,8 @@ impl Player {
         let (all, scale, (p, dark)) = (all.clone(), self.scale(), self.tone());
         let on = &self.layers[WORDS].visual.clone();
         let gone = std::mem::replace(&mut c.at, Instant::now()).elapsed().as_secs_f32().min(0.1);
-        let made = (self.turn, a.w as u32, scale);
+        let (s, big) = (self.words_look(), self.karaoke());
+        let (made, times) = ((self.turn, a.w as u32, scale, s), s.times());
         if c.made != made || c.lines.iter().any(|l| !l.sheet.lasts()) {
             if c.made.0 != made.0 {
                 c.ear = Ear::default();
@@ -513,7 +467,7 @@ impl Player {
         };
         for nth in [now, over].into_iter().flatten() {
             if !c.lines.iter().any(|l| l.nth == nth) && all.get(nth).is_some_and(|v| !v.words.is_empty()) {
-                c.lines.push(Line::new(&self.gfx, on, nth, &all[nth], a.w, scale)?);
+                c.lines.push(Line::new(&self.gfx, on, nth, &all[nth], a.w, scale, s)?);
             }
         }
         let much = [0.0, 0.75, 1.3][self.sways()];
@@ -523,20 +477,20 @@ impl Player {
         let top = a.h * 0.4 - self.leaf_now.get();
         let (tints, mut rest) = (&c.tints, vec![]);
         for l in &mut c.lines {
-            let y = top + highs.2.iter().take(l.nth).map(|h| h + 15.0).sum::<f32>();
+            let y = top + highs.2.iter().take(l.nth).map(|h| h + 15.0 * times).sum::<f32>();
             let far = now.map_or(l.nth as f32 + 1.0, |o| (l.nth as f32 - o as f32).abs());
-            let edge = edge_of(y, a.h);
-            l.all.SetOffset(flat(0.0, ((y - ROOM) * scale).round()))?;
+            let edge = edge_of(y, a.h, times);
+            l.all.SetOffset(flat(0.0, ((y - ROOM * times) * scale).round()))?;
             l.all.SetOpacity(edge)?;
             let mine = now == Some(l.nth);
             l.over = now.is_some_and(|o| l.nth < o);
             let pointer = (over == Some(l.nth)).then_some((self.pointer.0 - a.x, self.pointer.1 - a.y - y));
-            let n = Now { time, gone, voice: heard[0], much, pointer, text: p.text, bright, scale };
+            let n = Now { time, gone, voice: heard[0], much, pointer, text: if big { bright } else { p.text }, bright, scale, times };
             let nth = l.nth;
             if let Some(b) = l.words.iter().rposition(|w| w.from <= time + EARLY).filter(|_| mine).and_then(|i| l.boxes.get(i)) {
                 c.mouth = (b.cx(), y + b.cy());
             }
-            let moves = l.go(&n, mine, quiet_of(far), |w| tint_of(tints, nth, w))?;
+            let moves = l.go(&n, mine, quiet_of(far, big), |w| tint_of(tints, nth, w))?;
             busy |= moves;
             rest.push(moves || mine || over == Some(l.nth));
         }
@@ -561,12 +515,8 @@ impl Player {
         let accent = self.palette.accent;
         let key = (path, cover.is_some(), accent);
         if c.tinted.as_ref() != Some(&key) {
-            let all = disc::colours(cover.as_deref(), accent);
             let first = c.tinted.is_none();
-            c.goals = std::array::from_fn(|i| {
-                let [r, g, b] = all[i * all.len() / TINTS];
-                lively(Color { r, g, b, a: 1.0 }, 0.62 * (i as f32 * std::f32::consts::TAU * 2.0 / TINTS as f32).sin())
-            });
+            c.goals = goals_of(cover.as_deref(), accent);
             c.tinted = Some(key);
             if first {
                 c.tints = c.goals.map(|t| legible(t, dark));
@@ -649,41 +599,35 @@ impl Player {
         Ok(())
     }
 }
+/// The colours that the light of a cover has.
+fn goals_of(cover: Option<&Bitmap>, accent: Color) -> [Color; TINTS] {
+    let all = disc::colours(cover, accent);
+    std::array::from_fn(|i| {
+        let [r, g, b] = all[i * all.len() / TINTS];
+        lively(Color { r, g, b, a: 1.0 }, 0.62 * (i as f32 * std::f32::consts::TAU * 2.0 / TINTS as f32).sin())
+    })
+}
+/// Those of its light and those of its words, for what is always dark.
+pub(super) fn dark_tints(cover: Option<&Bitmap>, accent: Color) -> [[Color; TINTS]; 2] {
+    let all = goals_of(cover, accent);
+    [all, all.map(|c| legible(c, 1.0))]
+}
 fn tint_of(tints: &[Color; TINTS], line: usize, word: usize) -> Color {
     let at = (line as f32 * 2.6 + word as f32 * 0.55) % TINTS as f32;
     tints[at as usize % TINTS].mix(tints[(at as usize + 1) % TINTS], at.fract())
 }
 /// Near the edges the lines fade away.
-pub(super) fn edge_of(y: f32, high: f32) -> f32 {
-    ((y + 14.0).min(high - y - 14.0) / 46.0).clamp(0.0, 1.0)
+pub(super) fn edge_of(y: f32, high: f32, times: f32) -> f32 {
+    ((y / times + 14.0).min((high - y) / times - 14.0) / 46.0).clamp(0.0, 1.0)
 }
 /// How strong a line is that is so far from the one that is sung.
-pub(super) fn quiet_of(far: f32) -> f32 {
-    (0.5 - 0.07 * far).max(0.16)
+pub(super) fn quiet_of(far: f32, big: bool) -> f32 {
+    (0.5 - if big { 0.1 } else { 0.07 } * far).max(0.16)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn tone(hertz: f32, much: f32, sides: [f32; 2]) -> Vec<[f32; 2]> {
-        (0..2048).map(|i| (i as f32 * hertz * std::f32::consts::TAU / 48000.0).sin() * much).map(|s| [s * sides[0], s * sides[1]]).collect()
-    }
-    fn last(ear: &mut Ear, s: &[[f32; 2]], times: usize) -> [f32; 3] {
-        (0..times).map(|_| ear.hear(s, 0.012)).last().unwrap()
-    }
-    #[test]
-    fn a_voice_is_heard_in_the_middle() {
-        let mut ear = Ear::default();
-        let usual = last(&mut ear, &tone(700.0, 0.1, [1.0; 2]), 400)[0];
-        assert!((0.3..0.7).contains(&usual), "{usual}");
-        // Louder, it is more; a deep note or something at one side is no voice.
-        let loud = last(&mut ear, &tone(700.0, 0.5, [1.0; 2]), 12)[0];
-        assert!(loud > 0.9, "{loud}");
-        assert!(last(&mut ear, &tone(60.0, 0.5, [1.0; 2]), 60)[0] < 0.1);
-        assert!(last(&mut ear, &tone(700.0, 0.5, [1.0, -1.0]), 60)[0] < 0.1);
-        assert!(last(&mut ear, &[[0.0; 2]; 2048], 60)[0] < 0.01);
-        assert_eq!(ear.hear(&[[0.0; 2]; 9], 0.01), [0.0; 3]);
-    }
     #[test]
     fn a_jump_ends_where_it_began() {
         let mut b = Bounce::default();
