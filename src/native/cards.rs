@@ -19,7 +19,7 @@ const GLASS: [&str; 3] = ["frost", "clear", "solid"];
 const SLEEP: [(&str, u64); 7] = [("Off", 0), ("15 minutes", 15), ("30 minutes", 30), ("45 minutes", 45), ("1 hour", 60), ("1½ hours", 90), ("After this song", 0)];
 /// The last seconds get quieter.
 const DROWSY: f32 = 20.0;
-const KEYS: [(&str, &str); 15] = [
+const KEYS: [(&str, &str); 16] = [
     ("Find a song", "Ctrl+K"),
     ("Play or pause", "Space / K"),
     ("Previous / next", "P / N"),
@@ -27,6 +27,7 @@ const KEYS: [(&str, &str); 15] = [
     ("Volume", "↓ / ↑"),
     ("Mute", "M"),
     ("Lyrics", "L"),
+    ("Favourite", "H"),
     ("Lyrics sooner / later", "[ / ]"),
     ("Full screen video", "F"),
     ("Shuffle / repeat", "S / R"),
@@ -75,6 +76,15 @@ pub(super) enum Do {
     Own(usize),
     Found(usize),
     NoTune,
+    /// Another list, and what is done with one.
+    Shelf(Shelf),
+    Start(bool),
+    Put(usize),
+    Name(Option<usize>),
+    Drop(usize),
+    Report,
+    CopyReport,
+    SaveReport,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Act {
@@ -98,6 +108,10 @@ pub(super) enum Act {
     Recycle,
     Keep,
     Drop,
+    Love,
+    /// Into a playlist.
+    Into,
+    Queue,
 }
 
 /// A line of text that somebody writes.
@@ -109,7 +123,7 @@ pub(super) struct Field {
     all: bool,
 }
 impl Field {
-    fn new(s: &str, all: bool) -> Field {
+    pub(super) fn new(s: &str, all: bool) -> Field {
         let text: Vec<char> = s.chars().collect();
         Field { at: text.len(), text, all }
     }
@@ -180,6 +194,25 @@ pub(super) enum What {
         on: usize,
     },
     Clear,
+    /// A playlist goes.
+    Drop(usize),
+    Name {
+        list: Option<usize>,
+        song: Option<PathBuf>,
+        field: Field,
+    },
+    /// All lists, and those a song can be put in.
+    Shelves {
+        at: (f32, f32),
+    },
+    Into {
+        path: PathBuf,
+        at: (f32, f32),
+    },
+    Report {
+        text: String,
+        fell: bool,
+    },
     News,
     /// The songs on this PC.
     Finder,
@@ -192,7 +225,7 @@ pub(super) enum What {
     },
 }
 pub(super) struct Card {
-    what: What,
+    pub(super) what: What,
     pub(super) layer: Layer,
     area: Rect,
     /// In the window, also of what is scrolled away.
@@ -238,7 +271,7 @@ enum Kind {
 struct Cell {
     tile: &'static str,
     color: u32,
-    label: String,
+    pub(super) label: String,
     kind: Kind,
     act: Option<Do>,
 }
@@ -250,14 +283,22 @@ struct Group {
 const CELL: f32 = 46.0;
 pub(super) const TOP: f32 = 52.0;
 
-struct Item {
-    icon: &'static str,
-    label: String,
-    act: Spot,
-    bad: bool,
+pub(super) struct Item {
+    pub(super) icon: &'static str,
+    pub(super) label: String,
+    pub(super) act: Spot,
+    pub(super) bad: bool,
+    /// It is the one that is chosen.
+    pub(super) on: bool,
+    pub(super) note: String,
 }
-fn item(icon: &'static str, label: impl Into<String>, act: Act) -> Option<Item> {
-    Some(Item { icon, label: label.into(), act: Spot::Do(Do::Song(act)), bad: false })
+impl Item {
+    pub(super) fn new(icon: &'static str, label: impl Into<String>, act: Do) -> Item {
+        Item { icon, label: label.into(), act: Spot::Do(act), bad: false, on: false, note: String::new() }
+    }
+}
+pub(super) fn item(icon: &'static str, label: impl Into<String>, act: Act) -> Option<Item> {
+    Some(Item::new(icon, label, Do::Song(act)))
 }
 
 impl Player {
@@ -343,7 +384,7 @@ impl Player {
         self.typing = false;
         // Those that come from a point grow out of it.
         let from = match &what {
-            What::Song { at, .. } | What::Queue { at } => Some(*at),
+            What::Song { at, .. } | What::Queue { at } | What::Shelves { at } | What::Into { at, .. } => Some(*at),
             What::Pick { by, .. } => Some((by.right() - 24.0, by.cy())),
             What::Tune => Some((self.tunes_room().0.cx(), 0.0)),
             _ => None,
@@ -447,7 +488,7 @@ impl Player {
         let (scale, p, a, mut spots) = (self.scale(), self.palette, c.area, vec![]);
         let round = match c.what {
             What::Settings | What::Buttons | What::Keys | What::Finder | What::Chrome | What::Tune => 24.0,
-            What::Song { .. } | What::Queue { .. } => 14.0,
+            What::Song { .. } | What::Queue { .. } | What::Shelves { .. } | What::Into { .. } => 14.0,
             _ => 16.0,
         };
         let me = &*self;
@@ -470,7 +511,12 @@ impl Player {
                 What::Queue { .. } => me.draw_menu(g, a, y, None, None, &me.queue_menu(), &mut spots),
                 What::Details { path, rows } => me.draw_details(g, a, y, path, rows, thumb.as_deref(), &mut spots),
                 What::Rename { path, known, fields, on } => me.draw_rename(g, a, web::of(path).is_some(), *known, fields, *on, &mut spots),
-                What::Clear => me.draw_clear(g, a, &mut spots),
+                What::Clear => me.draw_clear(g, a, None, &mut spots),
+                What::Drop(n) => me.draw_clear(g, a, Some(*n), &mut spots),
+                What::Shelves { .. } => me.draw_menu(g, a, y, None, None, &me.shelves_menu(), &mut spots),
+                What::Into { path, .. } => me.draw_menu(g, a, y, None, None, &me.menu_into(path), &mut spots),
+                What::Name { list, field, .. } => me.draw_naming(g, a, *list, field, &mut spots),
+                What::Report { text, fell } => me.draw_report(g, a, y, text, *fell, &mut spots),
                 What::News => me.draw_news(g, a, y, &mut spots),
                 What::Finder => me.draw_finder(g, a, y, &mut spots),
                 What::Chrome => me.draw_chrome(g, a, y, &covers, &mut spots),
@@ -513,7 +559,16 @@ impl Player {
             What::Queue { at } => near(*at, 236.0, 12.0 + menu_high(&self.queue_menu())),
             What::Details { rows, .. } => middle(380.0, 16.0 + 38.0 + 100.0 + self.facts_high(rows, 380f32.min(w - 32.0)) + 32.0 + 44.0),
             What::Rename { known, .. } => middle(380.0, 16.0 + 40.0 + if *known { 30.0 } else { 0.0 } + 2.0 * 74.0 + 36.0 + 18.0),
-            What::Clear => middle(320.0, 158.0),
+            What::Clear | What::Drop(_) => middle(320.0, 158.0),
+            What::Shelves { at } => near(*at, 268.0, 12.0 + menu_high(&self.shelves_menu())),
+            What::Into { path, at } => near(*at, 236.0, 12.0 + menu_high(&self.menu_into(path))),
+            What::Name { .. } => middle(340.0, 168.0),
+            What::Report { text, .. } => {
+                let (told, text) = self.report_high(text, 460f32.min(w - 32.0));
+                let all = 64.0 + told + text + 66.0;
+                let (r, _) = middle(460.0, all.min(440.0));
+                (r, all)
+            }
             What::Finder => middle(400.0, self.finder_high()),
             What::Chrome => middle(420.0, self.chrome_high()),
             What::Tune => self.tunes_room(),
@@ -596,8 +651,8 @@ impl Player {
             },
             Group {
                 title: "For you",
-                cells: vec![switch("tile-star", 0xff2d92, "Suggest songs", "suggest", on("suggest", true))],
-                note: "Counts on this PC what you play. Point at the record on the desktop, and three songs of the queue that could come next appear around it. Switching it off forgets the counts.",
+                cells: vec![switch("tile-star", 0xff2d92, "Suggest songs", "suggest", on("suggest", true)), switch("chart", 0x5e5ce6, "Remember listening time", "diary", on("diary", true))],
+                note: "Counts on this PC what you play, for this and for the lists “Most played” and “Not heard for a month”. Point at the record on the desktop, and three songs of the queue that could come next appear around it. Listening time is kept for each day on this PC only, for a look back at your year. Switching either off forgets it.",
             },
             Group {
                 title: "Music",
@@ -621,6 +676,7 @@ impl Player {
                     switch("tile-battery", 0x34c759, "Save power on battery", "spares", on("spares", true)),
                     switch("tile-bell", 0xff3b30, "Update automatically", "updates", on("updates", true)),
                     Cell { tile: "tile-update", color: 0x34c759, label: "Check for updates".into(), kind: Kind::State(self.news.state.clone()), act: Some(Do::News) },
+                    go("info", 0x8e8e93, "Report a problem", Do::Report),
                     go("tile-back", 0x8e8e93, "Open the old player", Do::Before),
                 ],
                 note: "Closed, the player goes on beside the clock; right-click its icon to quit. It asks GitHub for a new version when it opens and every six hours, and changes to it once nothing plays.",
@@ -867,9 +923,10 @@ impl Player {
         self.files.iter().position(|t| t.path == path)
     }
     fn song_menu(&self, path: &Path, sure: bool) -> Vec<Option<Item>> {
-        let Some(t) = self.place_of(path).map(|i| &self.files[i]) else { return vec![] };
-        let file = web::of(path).is_none();
-        let mut all = vec![];
+        let Some(i) = self.place_of(path) else { return vec![] };
+        let (t, file) = (&self.files[i], web::of(path).is_none());
+        let mut all = self.love_items(i);
+        all.push(None);
         if file {
             all.extend([
                 item("folder", "Show in folder", Act::Reveal),
@@ -913,9 +970,12 @@ impl Player {
         all
     }
     fn queue_menu(&self) -> Vec<Option<Item>> {
-        let of = |icon, label: &str, act, bad| Some(Item { icon, label: label.into(), act, bad });
+        if self.shelf != Shelf::Queue {
+            return self.shelf_menu();
+        }
+        let of = |icon, label: &str, act, bad| Some(Item { act, bad, ..Item::new(icon, label, Do::Done) });
         let mut all = vec![of("openTop", "Add files…", Spot::Add, false), of("folder", "Add a folder…", Spot::Folder, false)];
-        if !self.files.is_empty() {
+        if self.queued > 0 {
             all.extend([None, of("remove", "Clear the queue…", Spot::Clear, true)]);
         }
         all
@@ -942,9 +1002,9 @@ impl Player {
             for (k, (name, act, may)) in [
                 (if on && self.playing { "pause" } else { "play" }, Act::Play, true),
                 ("playNext", Act::Next, !on),
-                ("toTop", Act::First, i > 0),
-                ("toEnd", Act::Last, i + 1 < self.files.len()),
-                ("remove", Act::Remove, true),
+                ("toTop", Act::First, !self.at_end(i, true)),
+                ("toEnd", Act::Last, !self.at_end(i, false)),
+                ("remove", Act::Remove, self.held_by(i).is_some()),
             ]
             .into_iter()
             .enumerate()
@@ -968,9 +1028,20 @@ impl Player {
             };
             let r = rect(6.0, y, a.w - 12.0, 29.0);
             g.fill(r, 8.0, p.track.alpha(p.track.a * self.warm(i.act)));
-            let col = if i.bad { self.bad() } else { p.text };
+            let col = if i.bad {
+                self.bad()
+            } else if i.on {
+                p.accent
+            } else {
+                p.text
+            };
             g.icon(i.icon, rect(r.x + 10.0, r.cy() - 8.0, 16.0, 16.0), col, false);
-            g.text(&i.label, rect(r.x + 37.0, r.y, r.w - 47.0, r.h), style(13.0, 400, col));
+            let end = if i.on { 24.0 } else { 0.0 } + if i.note.is_empty() { 0.0 } else { g.measure(&i.note, 12.0, MONO) + 8.0 };
+            g.text(&i.label, rect(r.x + 37.0, r.y, r.w - 47.0 - end, r.h), style(13.0, if i.on { 600 } else { 400 }, col));
+            g.text(&i.note, rect(r.right() - 70.0, r.y, 60.0, r.h), style(12.0, MONO, p.dim).right());
+            if i.on {
+                g.icon("tick", rect(r.right() - end - 2.0, r.cy() - 7.5, 15.0, 15.0), p.accent, false);
+            }
             spots.push((r, i.act));
             y += 29.0;
         }
@@ -1010,7 +1081,7 @@ impl Player {
         self.button(g, b, "Copy path", false, Do::Song(Act::CopyPath), spots);
         self.button(g, rect(a.w - 156.0, b.y, 140.0, 36.0), "Show in folder", true, Do::Song(Act::Reveal), spots);
     }
-    fn headline(&self, g: &Painter, a: Rect, title: &str, spots: &mut Vec<(Rect, Spot)>) {
+    pub(super) fn headline(&self, g: &Painter, a: Rect, title: &str, spots: &mut Vec<(Rect, Spot)>) {
         let p = self.palette;
         g.text(title, rect(16.0, 14.0, a.w - 70.0, 32.0), style(19.0, 600, p.text));
         let x = rect(a.w - 48.0, 14.0, 32.0, 32.0);
@@ -1018,7 +1089,7 @@ impl Player {
         g.icon("remove", x.center(16.0, 16.0), p.text, false);
         spots.push((x, Spot::Do(Do::Done)));
     }
-    fn button(&self, g: &Painter, b: Rect, label: &str, main: bool, act: Do, spots: &mut Vec<(Rect, Spot)>) {
+    pub(super) fn button(&self, g: &Painter, b: Rect, label: &str, main: bool, act: Do, spots: &mut Vec<(Rect, Spot)>) {
         let (p, warm) = (self.palette, self.warm(Spot::Do(act)));
         let size = 1.0 - (1.0 - self.size_of(Spot::Do(act))) * 0.4;
         g.fill(b.center(b.w * size, b.h * size), 8.0, if main { p.accent.alpha(1.0 - 0.12 * warm) } else { p.card.mix(p.track, warm) });
@@ -1047,16 +1118,22 @@ impl Player {
         self.button(g, rect(16.0, y, 90.0, 36.0), "Cancel", false, Do::Done, spots);
         self.button(g, rect(a.w - 116.0, y, 100.0, 36.0), "Rename", true, Do::Save, spots);
     }
-    fn draw_clear(&self, g: &mut Painter, a: Rect, spots: &mut Vec<(Rect, Spot)>) {
-        let (p, n) = (self.palette, self.files.len());
-        g.text("Clear the queue?", rect(16.0, 16.0, a.w - 32.0, 26.0), style(17.0, 600, p.text).middle());
-        let text = if n == 1 { "The song leaves the queue. Its file stays on this PC.".into() } else { format!("All {n} songs leave the queue. Your files stay on this PC.") };
+    fn draw_clear(&self, g: &mut Painter, a: Rect, list: Option<usize>, spots: &mut Vec<(Rect, Spot)>) {
+        let (p, n) = (self.palette, self.queued);
+        g.text(if list.is_some() { "Delete the playlist?" } else { "Clear the queue?" }, rect(16.0, 16.0, a.w - 32.0, 26.0), style(17.0, 600, p.text).middle());
+        let text = if let Some(n) = list {
+            format!("“{}” is gone then. Its songs stay.", self.shelf_name(Shelf::Own(n)))
+        } else if n == 1 {
+            "The song leaves the queue. Its file stays on this PC.".into()
+        } else {
+            format!("All {n} songs leave the queue. Your files stay on this PC.")
+        };
         g.text(&text, rect(20.0, 48.0, a.w - 40.0, 44.0), TextStyle { wrap: true, ..style(13.0, 400, p.dim).middle() });
         let half = (a.w - 40.0) / 2.0;
         self.button(g, rect(16.0, a.h - 52.0, half, 36.0), "Cancel", false, Do::Done, spots);
         let b = rect(24.0 + half, a.h - 52.0, half, 36.0);
         g.fill(b, 8.0, rgb(0xe5484d).alpha(1.0 - 0.12 * self.warm(Spot::Do(Do::Clear))));
-        g.text("Clear", b, style(14.0, 600, Color::WHITE).middle());
+        g.text(if list.is_some() { "Delete" } else { "Clear" }, b, style(14.0, 600, Color::WHITE).middle());
         spots.push((b, Spot::Do(Do::Clear)));
     }
 
@@ -1119,6 +1196,7 @@ impl Player {
                             self.forget_plays();
                         }
                     }
+                    "diary" if !on => self.forget_time(),
                     "updates" => self.updates_changed(),
                     "words" if on => self.find_words(),
                     "words" => self.sheet = Sheet::None,
@@ -1194,18 +1272,52 @@ impl Player {
                     *on = n;
                 }
             }
+            Do::Save if matches!(self.cards.last(), Some(Card { what: What::Name { .. }, .. })) => self.name_list(),
             Do::Save => self.rename(),
+            Do::Shelf(s) => {
+                self.close();
+                self.show_shelf(s);
+            }
+            Do::Start(shuffled) => {
+                self.close_all();
+                self.play_shelf(shuffled);
+            }
+            Do::Put(n) => {
+                if let Some(Card { what: What::Into { path, .. }, .. }) = self.cards.last() {
+                    let path = path.clone();
+                    self.close();
+                    self.put_into(n, &path);
+                }
+            }
+            Do::Name(list) => {
+                let song = match self.cards.last() {
+                    Some(Card { what: What::Into { path, .. }, .. }) => Some(path.clone()),
+                    _ => None,
+                };
+                self.close_all();
+                let name = list.map_or(String::new(), |n| self.shelf_name(Shelf::Own(n)));
+                self.open(What::Name { list, song, field: Field::new(&name, !name.is_empty()) });
+            }
+            Do::Drop(n) => {
+                self.close_all();
+                self.open(What::Drop(n));
+            }
+            Do::Report => self.report_now(),
+            Do::CopyReport => self.copy_report(),
+            Do::SaveReport => self.save_report(),
             Do::Pin => self.pin(),
             Do::News => self.ask_for_news(),
             Do::Fetch => self.get_news(),
             Do::Clear => {
+                let list = match self.cards.last() {
+                    Some(Card { what: What::Drop(n), .. }) => Some(*n),
+                    _ => None,
+                };
                 self.close_all();
-                self.sound.stop();
-                self.files.clear();
-                self.now = None;
-                self.play(false);
-                self.new_film();
-                self.save();
+                match list {
+                    Some(n) => self.drop_list(n),
+                    None => self.clear_queue(),
+                }
             }
             Do::Song(act) => self.song(act),
             Do::Own(i) => self.play_own(i),
@@ -1215,7 +1327,7 @@ impl Player {
         (self.dirty, self.fresh) = (true, true);
     }
     fn song(&mut self, act: Act) {
-        let Some(Card { what: What::Song { path, sure, .. }, .. }) = self.cards.last_mut() else {
+        let Some(Card { what: What::Song { path, sure, at }, .. }) = self.cards.last_mut() else {
             // The details have two of these as well.
             if let Some(Card { what: What::Details { path, .. }, .. }) = self.cards.last() {
                 let path = path.clone();
@@ -1227,10 +1339,13 @@ impl Player {
         if act == Act::Recycle && !std::mem::replace(sure, true) {
             return;
         }
-        let path = path.clone();
+        let (path, at) = (path.clone(), *at);
         self.close();
         let Some(i) = self.place_of(&path) else { return };
         match act {
+            Act::Love => self.love(i),
+            Act::Into => self.open(What::Into { path, at }),
+            Act::Queue => self.add_to_queue(path),
             Act::Play if self.now == Some(i) => self.play(!self.playing),
             Act::Play => self.select(i, true, None),
             Act::Next => {
@@ -1239,8 +1354,8 @@ impl Player {
                 let title = self.files[i].title.clone();
                 self.say(&format!("Plays next · {title}"));
             }
-            Act::First | Act::Last => self.move_to(i, if act == Act::First { 0 } else { self.files.len() - 1 }),
-            Act::Remove => self.remove(i),
+            Act::First | Act::Last => self.shift(i, act == Act::First),
+            Act::Remove => self.take_out(i),
             Act::Keep => self.keeper.keep(&path),
             Act::Drop => {
                 if self.keeper.forget(&path).is_err() {
@@ -1249,6 +1364,7 @@ impl Player {
             }
             Act::More => {
                 self.queue_open = true;
+                self.show_shelf(Shelf::Queue);
                 (self.find, self.scroll) = (self.files[i].artist.clone(), 0.0);
                 self.draw_record();
             }
@@ -1269,7 +1385,7 @@ impl Player {
                     self.film = None;
                 }
                 if song::recycle(self.window.hwnd(), &path) {
-                    self.remove(i);
+                    self.lose(&path);
                 } else {
                     self.say("The file was not removed");
                 }
@@ -1348,14 +1464,6 @@ impl Player {
             }
         }
     }
-    fn move_to(&mut self, from: usize, to: usize) {
-        let on = self.track().map(|t| t.path.clone());
-        let t = self.files.remove(from);
-        self.files.insert(to, t);
-        self.now = on.and_then(|p| self.place_of(&p));
-        self.before.clear();
-        self.save();
-    }
     fn rename(&mut self) {
         let Some(Card { what: What::Rename { path, fields, .. }, .. }) = self.cards.last() else { return };
         let (old, [title, artist]) = (path.clone(), [0, 1].map(|i| fields[i].string().trim().to_owned()));
@@ -1376,7 +1484,8 @@ impl Player {
             Ok(new) => {
                 online::follow(&self.covers.0, &old, &new);
                 self.files[i] = Track::new(new.clone());
-                self.up_next.iter_mut().filter(|p| **p == old).for_each(|p| *p = new.clone());
+                self.up_next.iter_mut().chain(&mut self.frozen).filter(|p| **p == old).for_each(|p| *p = new.clone());
+                self.follow_name(&old, &new);
                 self.save();
                 if self.may_find.load(Relaxed) {
                     let _ = self.finder.send(online::Ask::Again(new.clone()));
@@ -1439,7 +1548,7 @@ impl Player {
         let inside = |a: Rect| a.contains(at.0, at.1);
         let info = rect(l.song.x, l.song.y, l.song.w, l.record.bottom() - l.song.y);
         let song = match self.spot().map(|s| s.1) {
-            Some(Spot::Row(i) | Spot::Remove(i)) => Some(i),
+            Some(Spot::Row(i) | Spot::Remove(i) | Spot::Heart(i)) => Some(i),
             Some(Spot::Idea(i)) => self.ideas.get(i).and_then(|s| self.files.iter().position(|t| t.path == s.0)),
             Some(Spot::Play) if inside(l.head) => self.now,
             _ if !self.covered() && inside(info) => self.now,
@@ -1447,7 +1556,7 @@ impl Player {
         };
         match song {
             Some(i) => self.menu_of(i, at),
-            None if l.list.is_some_and(inside) => self.open(What::Queue { at }),
+            None if l.list.is_some_and(inside) && !self.queue_menu().is_empty() => self.open(What::Queue { at }),
             None => (),
         }
     }
@@ -1473,6 +1582,14 @@ impl Player {
                     }
                 }
             }
+        }
+        if let What::Name { field, .. } = &mut c.what {
+            match key {
+                Key::Escape => self.close(),
+                Key::Enter => self.perform(Do::Save),
+                _ => field.key(key),
+            }
+            return;
         }
         if let What::Rename { fields, on, .. } = &mut c.what {
             match key {
@@ -1517,6 +1634,7 @@ impl Player {
         let tune = self.cards.last().is_some_and(|c| matches!(c.what, What::Tune));
         let field = match self.cards.last_mut().map(|c| &mut c.what) {
             Some(What::Rename { fields, on, .. }) => Some(&mut fields[*on]),
+            Some(What::Name { field, .. }) => Some(field),
             Some(What::Tune) => Some(&mut self.tunes.field),
             // The space bar presses what the arrows lead to, unless somebody is writing.
             Some(What::Chrome) if c != ' ' || self.library.on.is_some() => self.library.write(),
@@ -1556,7 +1674,8 @@ impl Player {
                 Act::Next => "Play next",
                 Act::First => "Move to the top",
                 Act::Last => "Move to the end",
-                Act::Remove => "Remove from the queue",
+                Act::Remove if self.shelf == Shelf::Queue => "Remove from the queue",
+                Act::Remove => "Remove from the list",
                 _ => return None,
             },
             Spot::Tune => "Find a song (Ctrl+K)",
@@ -1571,7 +1690,11 @@ impl Player {
             Spot::Minimize => "Minimize",
             Spot::Maximize => "Maximize",
             Spot::Close => "Close",
-            Spot::Remove(_) => "Remove from the queue",
+            Spot::Remove(_) if self.shelf == Shelf::Queue => "Remove from the queue",
+            Spot::Remove(_) => "Remove from the list",
+            Spot::Heart(_) | Spot::Love => "Favourite (H)",
+            Spot::Shelves => "Playlists",
+            Spot::Do(Do::Start(shuffled)) => ["Play all", "Shuffle"][shuffled as usize],
             Spot::Lyrics => "Lyrics (L)",
             Spot::Sooner => "Lyrics sooner ([)",
             Spot::Later => "Lyrics later (])",

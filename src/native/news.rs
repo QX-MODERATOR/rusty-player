@@ -98,7 +98,7 @@ impl Player {
     /// Files that somebody opens with the player: the first one plays, also if it was in the queue before.
     pub(super) fn open_files(&mut self, files: Vec<PathBuf>) {
         let first = files.first().cloned();
-        if files.iter().any(|f| f.is_dir() || !self.files.iter().any(|t| t.path == *f)) {
+        if files.iter().any(|f| f.is_dir() || !self.files[..self.queued].iter().any(|t| t.path == *f)) {
             self.add(files);
         }
         if let Some(i) = first.and_then(|f| self.files.iter().position(|t| t.path == f || t.path.starts_with(&f))) {

@@ -18,6 +18,7 @@
 - **Goes on when you close it,** beside the clock.
 - **A record in three dimensions** in the window, and **on your desktop**, behind your windows, that turns and glows with the music. Put the needle on to play and take it off to pause, turn the record to another part of the song, double-click to keep a moment, scroll to flick through what you played last. *Settings → Show on desktop* turns it off, and *Show over windows* lays it over other programs, clear of their buttons. Its words turn dark or light with what is behind them; for that the program looks at the brightness of that part of the screen, which never leaves your PC.
 - **Updates itself,** never in the middle of a song. You can turn that off.
+- **Favourites and playlists.** A heart on every song, playlists of your own from its menu, and lists that make themselves: *Most played* and *Not heard for a month*. The name above the queue opens them all.
 - **Suggests what could come next** from your queue: what fits, what you forgot and what you never played.
 - **Remembers your place**, to the second.
 - **Looks the way you like.** Light and dark, three accents, glass, and a toolbar you can arrange.
@@ -38,6 +39,7 @@ Download `rusty-music.exe` from the [releases](https://github.com/QX-MODERATOR/r
 | Up / Down | Volume |
 | M | Mute |
 | L | Lyrics |
+| H | Favourite |
 | S / R | Shuffle, repeat |
 | Q | Queue |
 | F | Full-screen video |
@@ -65,7 +67,9 @@ There is no account and no telemetry. These are asked over the internet, and nob
 
 **Your Chrome history** is read only after you click *Allow*, and only while you have its window open. A copy of the history file is made in the folder below, only the YouTube and Spotify pages are read from it, and it is deleted right after. Nothing of it is kept or sent, except the songs you add or play, and the numbers of uncertain videos if you click *Let YouTube sort these*. *Stop reading* takes the permission back.
 
-What you played is counted on your computer only, for the suggestions. *Settings → Suggest songs* turns that off and forgets it. Everything is kept in `%LOCALAPPDATA%\Rusty Player Native`, and what the player before 0.1.16 had in `%LOCALAPPDATA%\Rusty Player`; delete both folders to remove it all.
+What you played is counted on your computer only, for the suggestions and the lists that make themselves. *Settings → Suggest songs* turns that off and forgets it. How long you listened to each song on each day is written down there as well, for a look back at your year; *Settings → Remember listening time* turns that off and deletes it. Everything is kept in `%LOCALAPPDATA%\Rusty Player Native`, and what the player before 0.1.16 had in `%LOCALAPPDATA%\Rusty Player`; delete both folders to remove it all.
+
+**If the player fails,** it writes down where, and shows you that report the next time it opens. It is never sent anywhere. You can save or copy it and give it to somebody yourself; your user name is taken out, but names of songs may be in it, so read it first.
 
 *Listen and identify* in the menu of a song asks AcoustID as well, whenever you click it.
 

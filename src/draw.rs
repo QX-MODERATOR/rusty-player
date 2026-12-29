@@ -73,6 +73,10 @@ impl Rect {
 /// The icons, drawn on a square of 24.
 pub fn icon(name: &str) -> &'static str {
     match name {
+        "heart" => "M12 20.500C5 15.500 3 12 3 8.800C3 6 5 4 7.500 4C9.500 4 11 5 12 6.800C13 5 14.500 4 16.500 4C19 4 21 6 21 8.800C21 12 19 15.500 12 20.500Z",
+        "playlist" => "M3 6h14M3 12h9M3 18h7M18 11v8M14 15h8",
+        "plus" => "M12 5v14M5 12h14",
+        "chart" => "M5 20v-6M12 20V5M19 20V10",
         "searchIcon" => "M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6",
         "remove" => "M6 6l12 12M18 6 6 18",
         "tick" => "m5 12.500 4.500 4.500L19 7.500",

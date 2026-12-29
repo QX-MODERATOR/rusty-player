@@ -1,13 +1,15 @@
-# Rusty Music 0.1.16 (beta)
+# Rusty Music 0.1.17 (beta)
 
-**The player written in Rust is now the one that opens.** It starts faster, needs less memory, and no longer needs WebView2. The first time, it brings over your queue, settings, covers, lyrics, counts and kept moments; the old player keeps its own. If something is missing, *Settings → Program → Open the old player* still has it for a version or two.
+**Favourites and playlists.**
 
-- **The 3D record in the window:** songs from the web show it in place of their cover, and files have it beside *Waveform* and *Spectrum*. Click it to play or pause
-- **Songs from YouTube begin at once:** the next three are made ready while you listen, and so is the one you point at
-- **Keep songs offline:** a right click on a song from the web keeps it on this PC, and *Settings → Keep played songs offline* keeps all you play. It is off until you switch it on. YouTube's terms do not allow downloading without permission, so whether you use it is up to you
-- **Lyrics by AI** now work in this player too, in *Rusty Music AI*
-- **Gentle on the battery:** without the charger the 3D records are drawn half as often
-- Covers are found for all songs of the queue in this player too, a few at a time, and one that is found while its song plays shows everywhere, also in the media controls of Windows
+- **A heart on every song:** in the list, beside the title, in the menu of a song, or with the key `H`
+- **Your own playlists:** right-click a song and choose *Add to a playlist*. Click *Queue* above the list to see them all. They play from beginning to end or shuffled, and your queue stays as it is
+- **Lists that make themselves:** *Most played* and *Not heard for a month*
+- **Reports you can read:** if the player fails, the next start shows what happened. You can save or copy that and give it to somebody; it is never sent by itself. *Settings → Program → Report a problem* shows one at any time
+- **Listening time** is written down for each day, on your PC only, for a look back at your year later on. *Settings → For you* turns it off and deletes it
+- Your place in a song is kept while it plays, not only when you close the player
+
+Since 0.1.16: **the player written in Rust is the one that opens.** It starts faster, needs less memory and no longer needs WebView2. The first time, it brings over everything from the old player, which is still under *Settings → Program → Open the old player*. The 3D record is in the window too, songs from YouTube begin at once, songs from the web can be kept offline if you want, and the 3D records need less power on battery.
 
 Since 0.1.15: **the record on the desktop is a real thing in space.** The graphics card draws its rim, its label and its needle of metal, with light that slides over the grooves and shadows that fall where they should. It leans towards the pointer, the bass pushes the light outwards, and high notes glitter on the rim. A new record falls from above and the old one is taken off. It rests while the music is paused; *Settings → Desktop → Record in 3D* switches back to the flat one.
 

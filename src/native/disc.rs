@@ -1909,6 +1909,8 @@ pub(super) struct Listened {
     time: f64,
     kept: bool,
     done: bool,
+    /// Seconds by the clock that nobody wrote down yet.
+    pub(super) real: f64,
 }
 
 impl Player {
@@ -2026,7 +2028,7 @@ impl Player {
                     suggest::Why::Artist => "Same artist".into(),
                     suggest::Why::Forgotten(weeks) => format!("{weeks} weeks ago"),
                     suggest::Why::New => "Never played".into(),
-                    suggest::Why::Queue => "In your queue".into(),
+                    suggest::Why::Queue => "One of yours".into(),
                 };
                 ideas.push((i, why));
             }
@@ -2063,6 +2065,7 @@ impl Player {
         let step = at - std::mem::replace(&mut self.listened.at, at);
         if (0.0..2.0).contains(&step) {
             self.listened.time += step;
+            self.heard_for(step / self.speed);
         }
         let Some(path) = self.track().map(|t| t.path.clone()) else { return };
         if self.listened.time > 8.0 && !std::mem::replace(&mut self.listened.kept, true) {
@@ -2071,6 +2074,8 @@ impl Player {
             let all: Vec<Value> = std::iter::once(Value::from(name.clone())).chain(old.into_iter().filter(|p| p.as_str() != Some(&name))).take(40).collect();
             self.prefs.set("crate", all);
             self.fill_crate();
+            // It may end without a word.
+            self.keep_place();
         }
         if length > 1.0 && self.listened.time >= (length / 2.0).min(30.0) && !std::mem::replace(&mut self.listened.done, true) && self.prefs.on("suggest", true) {
             self.plays.heard(&remote::id(&path), suggest::now());

@@ -310,7 +310,7 @@ impl Player {
             return;
         }
         self.library.hunt = None;
-        let (all, known): (usize, Vec<PathBuf>) = (songs.len(), self.files.iter().map(|t| t.path.clone()).collect());
+        let (all, known): (usize, Vec<PathBuf>) = (songs.len(), self.files[..self.queued].iter().map(|t| t.path.clone()).collect());
         let place = |(dir, songs): (PathBuf, Vec<PathBuf>)| Found {
             name: dir.file_name().map_or(dir.to_string_lossy(), |n| n.to_string_lossy()).into_owned(),
             some: songs.iter().take(4).map(|s| remote::names(s).0).collect::<Vec<_>>().join(" · "),
@@ -368,7 +368,7 @@ impl Player {
             return;
         }
         self.fresh = true;
-        let mine: HashSet<String> = self.files.iter().map(|t| remote::id(&t.path)).collect();
+        let mine: HashSet<String> = self.files[..self.queued].iter().map(|t| remote::id(&t.path)).collect();
         let l = &mut self.library;
         (l.people, l.who) = (people, who);
         let all = match what {

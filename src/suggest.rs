@@ -78,6 +78,10 @@ impl Plays {
         let c = self.songs.entry(id.to_owned()).or_default();
         (c.times, c.last) = (c.times + 1, now);
     }
+    /// How often it was heard, and when for the last time.
+    pub fn count(&self, id: &str) -> (u32, u64) {
+        self.songs.get(id).map_or((0, 0), |c| (c.times, c.last))
+    }
     /// What another player on this computer has counted.
     pub fn join(&mut self, other: Plays) {
         for (id, c) in other.songs {

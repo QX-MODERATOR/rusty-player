@@ -34,6 +34,11 @@ jobs:
         with:
           name: rusty-music
           path: target/release/rusty-music.exe
+      # It turns the places in a report into names.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: names
+          path: target/release/rusty_music.pdb
 
   # A tag makes a draft. Somebody has to look at it and publish it.
   release:

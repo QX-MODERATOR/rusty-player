@@ -5,8 +5,10 @@ mod film;
 mod library;
 mod motion;
 mod news;
+mod shelf;
 mod tune;
 
+use crate::lists::{Lists, Shelf};
 use crate::{
     art,
     color::{rgb, Color, Palette},
@@ -114,6 +116,11 @@ enum Spot {
     /// One of the songs that could come next.
     Idea(usize),
     Remove(usize),
+    Heart(usize),
+    /// The heart of the song that is on.
+    Love,
+    /// Another list.
+    Shelves,
     List,
     Search,
     Clear,
@@ -357,7 +364,20 @@ struct Player {
     sung: Option<(Sung, f32, Rect)>,
     turning: Option<AnimationController>,
     dir: PathBuf,
+    /// The queue, and after it what is only in a playlist.
     files: Vec<Track>,
+    queued: usize,
+    lists: Lists,
+    /// What the list shows, and what plays. Those that follow from what was heard stay as they were chosen.
+    shelf: Shelf,
+    from: Shelf,
+    frozen: Vec<PathBuf>,
+    lies: RefCell<Option<Rc<Vec<usize>>>>,
+    /// Where the song is in the list it came from.
+    place: usize,
+    diary: Option<(PathBuf, crate::diary::Diary)>,
+    /// What was left when it ended badly.
+    fell: Option<String>,
     now: Option<usize>,
     sound: Sound,
     playing: bool,
@@ -518,7 +538,7 @@ impl Player {
     }
     fn shown(&self) -> Vec<usize> {
         let find = self.find.to_lowercase();
-        (0..self.files.len()).filter(|i| find.is_empty() || self.files[*i].title.to_lowercase().contains(&find) || self.files[*i].artist.to_lowercase().contains(&find)).collect()
+        self.lies().iter().copied().filter(|i| find.is_empty() || self.files[*i].title.to_lowercase().contains(&find) || self.files[*i].artist.to_lowercase().contains(&find)).collect()
     }
     fn picture(&mut self, path: &Path, side: u32) -> Option<Rc<Bitmap>> {
         let key = (path.to_owned(), side);
@@ -539,7 +559,7 @@ impl Player {
 
     // What the music does.
     fn save(&self) {
-        let all: Vec<&PathBuf> = self.files.iter().map(|t| &t.path).collect();
+        let all: Vec<&PathBuf> = self.files[..self.queued].iter().map(|t| &t.path).collect();
         let half = self.dir.join("queue.part");
         let done = serde_json::to_vec(&all).map_err(std::io::Error::other).and_then(|b| fs::write(&half, b)).and_then(|()| fs::rename(&half, self.dir.join("queue.json")));
         if let Err(e) = done {
@@ -561,8 +581,11 @@ impl Player {
     fn select(&mut self, i: usize, play: bool, blend: Option<f32>) {
         let Some(t) = self.files.get(i) else { return };
         let path = t.path.clone();
+        self.note_time();
         self.came = Some(if self.now.is_none_or(|n| i >= n) { 1.0 } else { -1.0 });
         self.now = Some(i);
+        self.follow_song(i);
+        crate::report::trim(&self.dir);
         self.turn += 1;
         self.new_film();
         (self.ready, self.blended) = (false, false);
@@ -606,6 +629,9 @@ impl Player {
             // It had ended.
             self.sound.seek(0.0);
         }
+        if !on {
+            self.note_time();
+        }
         self.playing = on && self.now.is_some();
         self.sound.play(self.playing);
         self.turn_record();
@@ -616,7 +642,11 @@ impl Player {
         self.publish();
     }
     fn next(&mut self, by: i64, ended: bool, blend: Option<f32>) {
-        let (Some(now), n) = (self.now, self.files.len()) else { return };
+        let (Some(now), all) = (self.now, self.around()) else { return };
+        let n = all.len();
+        if n == 0 {
+            return self.play(false);
+        }
         if ended && self.repeat == 2 {
             self.sound.seek(0.0);
             return self.play(true);
@@ -631,11 +661,11 @@ impl Player {
         let to = if self.shuffled && n > 1 {
             if by < 0 {
                 match self.before.pop() {
-                    Some(b) if b < n => b,
+                    Some(b) if b < self.files.len() => b,
                     _ => return self.sound.seek(0.0),
                 }
             } else {
-                let drawn = self.drawn.take().and_then(|p| self.files.iter().position(|t| t.path == p)).filter(|i| *i != now && !self.before.contains(i));
+                let drawn = self.drawn.take().and_then(|p| self.files.iter().position(|t| t.path == p)).filter(|i| *i != now && !self.before.contains(i) && all.contains(i));
                 let to = match drawn.or_else(|| self.draw_lot(now)) {
                     Some(to) => to,
                     None if ended && self.repeat == 0 => return self.play(false),
@@ -648,22 +678,23 @@ impl Player {
                 to
             }
         } else {
-            if ended && self.repeat == 0 && now + 1 == n {
+            let to = self.onwards(&all, by);
+            if ended && self.repeat == 0 && to >= n as i64 {
                 return self.play(false);
             }
-            (now as i64 + by).rem_euclid(n as i64) as usize
+            all[to.rem_euclid(n as i64) as usize]
         };
         self.select(to, true, blend);
     }
     /// One of those not heard yet.
     fn draw_lot(&self, now: usize) -> Option<usize> {
-        let left: Vec<usize> = (0..self.files.len()).filter(|i| *i != now && !self.before.contains(i)).collect();
+        let left: Vec<usize> = self.around().into_iter().filter(|i| *i != now && !self.before.contains(i)).collect();
         let dice = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() as usize / 100);
         left.get(dice % left.len().max(1)).copied()
     }
     /// Where a song of the web is takes seconds to find out, so it is done for those that come next.
     fn prepare(&mut self) {
-        let (Some(now), n) = (self.now, self.files.len()) else { return };
+        let (Some(now), all) = (self.now, self.around()) else { return };
         let mut next = self.up_next.clone();
         if self.shuffled {
             if self.drawn.as_ref().is_none_or(|p| self.files.get(now).is_some_and(|t| t.path == *p)) {
@@ -671,7 +702,8 @@ impl Player {
             }
             next.extend(self.drawn.clone());
         } else {
-            next.extend((1..n.min(4)).map(|i| self.files[(now + i) % n].path.clone()));
+            let to = self.onwards(&all, 1).max(0) as usize;
+            next.extend((0..all.len().min(4).saturating_sub(1)).map(|i| self.files[all[(to + i) % all.len()]].path.clone()));
         }
         next.retain(|p| web::of(p).is_some());
         next.truncate(if self.power.battery { 1 } else { 3 });
@@ -691,11 +723,13 @@ impl Player {
         self.publish();
     }
     fn add(&mut self, paths: Vec<PathBuf>) {
-        let first = self.files.len();
-        let known: std::collections::HashSet<PathBuf> = self.files.iter().map(|t| t.path.clone()).collect();
+        let mut queue = self.queue();
+        let first = queue.len();
+        let known: std::collections::HashSet<PathBuf> = queue.iter().cloned().collect();
         let new: Vec<PathBuf> = paths.into_iter().flat_map(|p| if p.is_dir() { scan_folder(p) } else { vec![p] }).filter(|p| kind(p).is_some() && !known.contains(p)).collect();
         let n = new.len();
-        self.files.extend(new.into_iter().map(Track::new));
+        queue.extend(new);
+        self.line_up(queue);
         self.rows_at = Instant::now();
         self.save();
         if n == 0 {
@@ -705,29 +739,6 @@ impl Player {
         if self.now.is_none() {
             self.select(first, true, None);
         }
-        self.dirty = true;
-    }
-    fn remove(&mut self, i: usize) {
-        if i >= self.files.len() {
-            return;
-        }
-        self.files.remove(i);
-        self.before.clear();
-        match self.now {
-            Some(n) if n == i => {
-                self.now = None;
-                self.sound.stop();
-                if self.files.is_empty() {
-                    self.play(false);
-                    self.new_film();
-                } else {
-                    self.select(i.min(self.files.len() - 1), self.playing, None);
-                }
-            }
-            Some(n) if n > i => self.now = Some(n - 1),
-            _ => (),
-        }
-        self.save();
         self.dirty = true;
     }
     fn set_volume(&mut self, v: f32) {
@@ -1192,6 +1203,10 @@ impl Player {
         } else {
             "Paused"
         };
+        let h = heart_in(l);
+        g.fill(h, 10.0, p.card.alpha(p.card.a * self.warm(Spot::Love)));
+        self.draw_heart(g, h, 21.0, Spot::Love, self.now.is_some_and(|i| self.loves(i)), p.dim);
+        spots.push((h, Spot::Love));
         g.text(status, rect(line.x + 16.0, line.y, 200.0, line.h), style(13.0, 400, p.dim));
         // The button of the words comes with them.
         let film = self.filmed();
@@ -1404,16 +1419,7 @@ impl Player {
         let (p, dark) = self.tone();
         self.pane(g, a);
         let inner = a.inset(10.0, 12.0);
-        g.text("Queue", rect(inner.x, inner.y, 80.0, 32.0), style(20.0, 600, p.text));
-        g.text(&self.files.len().to_string(), rect(inner.x + 68.0, inner.y, 60.0, 32.0), style(13.0, MONO, p.dim));
-        let add = rect(inner.right() - 76.0, inner.y, 76.0, 32.0);
-        let folder = rect(add.x - 70.0, inner.y, 62.0, 32.0);
-        for (b, name, spot) in [(folder, "Folder", Spot::Folder), (add, "Add files", Spot::Add)] {
-            let size = 1.0 - (1.0 - self.size_of(spot)) * 0.5;
-            g.fill(b.center(b.w * size, b.h * size), 8.0, p.card.mix(p.track, self.warm(spot)));
-            g.text(name, b, style(13.0, 600, p.text).middle());
-            spots.push((b, spot));
-        }
+        self.draw_shelf(g, inner, spots);
         let s = rect(inner.x, inner.y + 40.0, inner.w, 34.0);
         g.fill(s, 8.0, p.solid.alpha(0.31 + 0.17 * dark));
         let lit = self.lit(Spot::Search, self.typing);
@@ -1421,21 +1427,15 @@ impl Player {
         g.icon("searchIcon", rect(s.x + 12.0, s.cy() - 9.0, 18.0, 18.0), p.dim.mix(p.accent, lit), false);
         let words = rect(s.x + 38.0, s.y, s.w - 50.0, s.h);
         if self.find.is_empty() && !self.typing {
-            g.text("Search queue", words, style(14.0, 400, p.dim));
+            g.text(if self.shelf == Shelf::Queue { "Search queue" } else { "Search here" }, words, style(14.0, 400, p.dim));
         } else {
             g.text(&format!("{}{}", self.find, if self.typing { "▏" } else { "" }), words, style(14.0, 400, p.text));
         }
         spots.push((s, Spot::Search));
         if shown.is_empty() {
-            let text = if self.files.is_empty() { "Songs you add come here" } else { "No songs match" };
-            g.text(text, self.list_in(a), style(14.0, 400, p.dim).middle());
+            g.text(self.nothing_here(), self.list_in(a), TextStyle { wrap: true, ..style(14.0, 400, p.dim).middle() });
         }
-        if !self.files.is_empty() {
-            let c = rect(a.cx() - 50.0, a.bottom() - 36.0, 100.0, 28.0);
-            g.fill(c, 8.0, p.card.alpha(p.card.a * self.warm(Spot::Clear)));
-            g.text("Clear queue", c, style(13.0, 400, p.dim).middle());
-            spots.push((c, Spot::Clear));
-        }
+        self.draw_end(g, a, spots);
     }
     /// The songs of the queue. `a` is all of its plate.
     fn draw_rows(&mut self, a: Rect, shown: &[usize]) {
@@ -1449,6 +1449,7 @@ impl Player {
         let covers: Vec<_> = some.iter().map(|(_, i)| self.files[*i].path.clone()).collect::<Vec<_>>().iter().map(|p| self.picture(p, 72)).collect();
         let on = self.now.and_then(|now| shown.iter().position(|i| *i == now));
         self.beat.set(None);
+        let (lies, takes) = (self.lies(), !matches!(self.shelf, Shelf::Most | Shelf::Rested));
         self.put(ROWS, rect(list.x, list.y, list.w + 6.0, list.h), |me, g, spots| {
             let (p, _) = me.tone();
             spots.push((list, Spot::List));
@@ -1463,8 +1464,8 @@ impl Player {
                 let (y, there, clear) = me.row_at(&t.path, *n, nth, cover.is_some());
                 let r = rect(list.x + 14.0 * (1.0 - there), list.y + y - scroll, list.w, ROW);
                 let on = me.now == Some(*i);
-                let (warm, off) = (me.warm(Spot::Row(*i)), me.warm(Spot::Remove(*i)));
-                let (under, lit) = (warm.max(off), me.lit(Spot::Row(*i), on));
+                let (warm, off, held) = (me.warm(Spot::Row(*i)), me.warm(Spot::Remove(*i)), me.warm(Spot::Heart(*i)));
+                let (under, lit) = (warm.max(off).max(held), me.lit(Spot::Row(*i), on));
                 let faint = |c: Color| c.alpha(c.a * there);
                 g.fill(r, 10.0, p.card.alpha(p.card.a * under * (1.0 - lit)));
                 if on {
@@ -1475,7 +1476,8 @@ impl Player {
                         me.draw_beat(g, r.x + 14.0, r.cy());
                     }
                 } else {
-                    g.text(&(i + 1).to_string(), rect(r.x + 4.0, r.y, 32.0, ROW), style(12.0, MONO, faint(p.dim)).middle());
+                    let nth = lies.iter().skip(*n).position(|l| l == i).map_or(0, |k| k + n + 1);
+                    g.text(&nth.to_string(), rect(r.x + 4.0, r.y, 32.0, ROW), style(12.0, MONO, faint(p.dim)).middle());
                 }
                 let pic = rect(r.x + 44.0, r.cy() - 17.0, 34.0, 34.0);
                 g.fill(pic, 8.0, faint(p.track));
@@ -1483,27 +1485,39 @@ impl Player {
                     g.image(b, pic, 8.0, clear * there);
                 }
                 let (here, comes) = (me.keeper.has(&t.path), me.keeper.comes(&t.path));
-                let mark = if here || comes { 20.0 } else { 0.0 };
-                if mark > 0.0 {
+                let end = r.right() - if takes { 32.0 } else { 4.0 };
+                // The heart takes its room when it is there.
+                let heart = rect(end - 26.0, r.cy() - 14.0, 26.0, 28.0);
+                let loved = me.loves(*i);
+                let room = 26.0 * me.lit(Spot::Heart(*i), loved).max(under);
+                let mark = room + if here || comes { 20.0 } else { 0.0 };
+                if here || comes {
                     let col = p.dim.mix(p.accent, here as u8 as f32);
-                    g.icon("offline", rect(r.right() - 50.0, r.cy() - 7.5, 15.0, 15.0), faint(col.alpha(col.a * if here { 0.9 } else { 0.45 })), false);
+                    g.icon("offline", rect(end - room - 18.0, r.cy() - 7.5, 15.0, 15.0), faint(col.alpha(col.a * if here { 0.9 } else { 0.45 })), false);
                 }
-                let words = rect(pic.right() + 8.0, r.y, r.right() - pic.right() - 44.0 - mark, ROW);
+                let words = rect(pic.right() + 8.0, r.y, end - pic.right() - 12.0 - mark, ROW);
                 let two = !t.artist.is_empty();
                 let title = rect(words.x, words.y + if two { 6.0 } else { 0.0 }, words.w, if two { 18.0 } else { ROW });
                 g.text(&t.title, title, style(13.0, 600, faint(p.text.mix(p.accent, lit))));
                 if two {
                     g.text(&t.artist, rect(words.x, words.y + 24.0, words.w, 17.0), style(12.0, 400, faint(p.dim)));
                 }
+                me.draw_heart(g, heart, 15.0, Spot::Heart(*i), loved, p.dim.mix(rgb(shelf::PINK), held).alpha(under));
                 let x = rect(r.right() - 32.0, r.cy() - 14.0, 28.0, 28.0);
-                g.fill(x, 8.0, p.track.alpha(p.track.a * off));
-                let quiet = 0.48 + 0.52 * under.max(lit);
-                g.icon("remove", x.center(16.0, 16.0), faint(p.dim.alpha(p.dim.a * quiet)), false);
+                if takes {
+                    g.fill(x, 8.0, p.track.alpha(p.track.a * off));
+                    let quiet = 0.48 + 0.52 * under.max(lit);
+                    g.icon("remove", x.center(16.0, 16.0), faint(p.dim.alpha(p.dim.a * quiet)), false);
+                }
                 // Only the part in the list can be touched.
                 let (top, end) = (r.y.max(list.y), r.bottom().min(list.bottom()));
                 if end > top {
                     spots.push((rect(r.x, top, r.w, end - top), Spot::Row(*i)));
-                    spots.push((rect(x.x, x.y.max(list.y), x.w, (x.bottom().min(list.bottom()) - x.y.max(list.y)).max(0.0)), Spot::Remove(*i)));
+                    let seen = |x: Rect| rect(x.x, x.y.max(list.y), x.w, (x.bottom().min(list.bottom()) - x.y.max(list.y)).max(0.0));
+                    spots.push((seen(heart), Spot::Heart(*i)));
+                    if takes {
+                        spots.push((seen(x), Spot::Remove(*i)));
+                    }
                 }
             }
             let all = shown.len() as f32 * ROW;
@@ -1514,7 +1528,7 @@ impl Player {
             g.unclip();
         });
         self.next_round();
-        self.forget(|k| matches!(k, Go::On(Spot::Row(i)) if !some.iter().any(|s| s.1 == i)));
+        self.forget(|k| matches!(k, Go::On(Spot::Row(i) | Spot::Heart(i)) if !some.iter().any(|s| s.1 == i)));
         self.draw_bars();
     }
     fn draw_beat(&self, g: &Painter, x: f32, y: f32) {
@@ -1860,9 +1874,18 @@ impl Player {
                 self.prefs.set("queue", self.queue_open);
                 self.draw_record();
             }
-            Spot::Row(i) if self.now == Some(i) => self.play(!self.playing),
-            Spot::Row(i) => self.select(i, true, None),
-            Spot::Remove(i) => self.remove(i),
+            Spot::Row(i) => self.play_row(i),
+            Spot::Remove(i) => self.take_out(i),
+            Spot::Heart(i) => self.love(i),
+            Spot::Love => {
+                if let Some(i) = self.now {
+                    self.love(i);
+                }
+            }
+            Spot::Shelves => {
+                let at = self.places().list.map_or(self.pointer, |a| (a.x + 8.0, a.y + 48.0));
+                self.open(What::Shelves { at });
+            }
             Spot::Idea(i) => {
                 if let Some(i) = self.ideas.get(i).and_then(|s| self.files.iter().position(|t| t.path == s.0)) {
                     self.select(i, true, None);
@@ -1905,8 +1928,10 @@ impl Player {
             }
             Spot::Prev => self.next(-1, false, None),
             Spot::Next => self.next(1, false, None),
-            Spot::Play if self.now.is_none() && self.files.is_empty() => self.ask_files(),
-            Spot::Play if self.now.is_none() => self.select(0, true, None),
+            Spot::Play if self.now.is_none() => match self.around().first() {
+                Some(i) => self.select(*i, true, None),
+                None => self.ask_files(),
+            },
             Spot::Play => self.play(!self.playing),
             Spot::Repeat => {
                 self.repeat = (self.repeat + 1) % 3;
@@ -1973,8 +1998,8 @@ impl Player {
                 Key::Escape => (self.typing, self.find) = (false, String::new()),
                 Key::Enter => {
                     self.typing = false;
-                    if let Some(i) = self.shown().first().copied() {
-                        self.select(i, true, None);
+                    if let Some(i) = self.shown().first().copied().filter(|i| self.now != Some(*i) || !self.playing) {
+                        self.play_row(i);
                     }
                 }
                 Key::Backspace => drop(self.find.pop()),
@@ -2038,6 +2063,7 @@ impl Player {
                 'r' => Spot::Repeat,
                 'q' => Spot::Queue,
                 'l' => Spot::Lyrics,
+                'h' if self.now.is_some() => Spot::Love,
                 '[' => Spot::Sooner,
                 ']' => Spot::Later,
                 'f' => Spot::Full,
@@ -2051,7 +2077,7 @@ impl Player {
             return self.turn_card(by);
         }
         match self.spot().map(|s| s.1) {
-            Some(Spot::Row(_) | Spot::Remove(_) | Spot::List) => self.scroll = (self.scroll - by).max(0.0),
+            Some(Spot::Row(_) | Spot::Remove(_) | Spot::Heart(_) | Spot::List) => self.scroll = (self.scroll - by).max(0.0),
             Some(Spot::Volume | Spot::Mute) => self.set_volume(self.volume + by.signum() * 0.05),
             _ if self.lyrics_on() && self.places().scope.contains(self.pointer.0, self.pointer.1) => {
                 self.leaf = (self.leaf - by).max(0.0);
@@ -2151,7 +2177,7 @@ impl Player {
                 self.say(if web { &why } else { "Unable to open this file · Check location or codec" });
                 self.failures += 1;
                 // The next one, but not for ever.
-                if self.playing && self.failures < 4 && self.files.len() > 1 {
+                if self.playing && self.failures < 4 && self.around().len() > 1 {
                     self.next(1, false, None);
                 } else {
                     self.play(false);
@@ -2171,20 +2197,22 @@ impl Player {
                 self.expected = Some(self.turn);
                 self.prepare();
             }
-            let last = self.repeat == 0 && !self.shuffled && self.now == Some(self.files.len() - 1);
+            let all = self.around();
+            let to = self.onwards(&all, 1);
+            let last = self.repeat == 0 && !self.shuffled && to >= all.len() as i64;
             if left <= BLEND
                 && !self.blended
                 && self.repeat != 2
                 && !last
                 && length <= 900.0
                 && self.prefs.on("blend", true)
-                && self.files.len() > 1
+                && all.len() > 1
                 && !self.sleeps_after()
                 && !self.track().is_some_and(|t| alone(&t.path))
             {
                 self.blended = true;
                 // Quickly, before something that is not mixed with anything.
-                let then = self.up_next.first().cloned().or_else(|| self.now.filter(|_| !self.shuffled).and_then(|n| self.files.get(n + 1)).map(|t| t.path.clone()));
+                let then = self.up_next.first().cloned().or_else(|| all.get(to as usize).filter(|_| !self.shuffled).and_then(|n| self.files.get(*n)).map(|t| t.path.clone()));
                 self.next(1, true, Some(if then.is_some_and(|p| alone(&p)) { 0.6 } else { BLEND as f32 }));
             }
         }
@@ -2225,7 +2253,12 @@ fn line_in(l: &Places) -> Rect {
 }
 fn name_in(l: &Places) -> Rect {
     let line = line_in(l);
-    rect(line.x, line.bottom() + 3.0, line.w, letters(l) * 1.35 + 22.0)
+    rect(line.x, line.bottom() + 3.0, line.w - 42.0, letters(l) * 1.35 + 22.0)
+}
+/// The heart beside its name.
+fn heart_in(l: &Places) -> Rect {
+    let n = name_in(l);
+    rect(n.right() + 8.0, n.y + letters(l) * 0.675 - 17.0, 34.0, 34.0)
 }
 fn letters(l: &Places) -> f32 {
     if l.record.h < 70.0 {
@@ -2285,6 +2318,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
     if asked.is_some() {
         given.clear();
     }
+    let fell = crate::report::start(&dir);
     let page = dir.with_file_name("Rusty Player");
     if let Err(e) = crate::inherit::all(&page, &dir) {
         eprintln!("Cannot bring everything over {e}");
@@ -2433,7 +2467,16 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
         highs: RefCell::default(),
         sung: None,
         turning: None,
-        files: files.into_iter().filter(|p| kind(p).is_some()).map(Track::new).collect(),
+        files: vec![],
+        queued: 0,
+        lists: Lists::load(dir.join("lists.json")),
+        shelf: Shelf::Queue,
+        from: Shelf::Queue,
+        frozen: vec![],
+        lies: RefCell::default(),
+        place: 0,
+        diary: None,
+        fell,
         now: None,
         sound,
         playing: false,
@@ -2516,6 +2559,8 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
         quit: false,
         dir,
     };
+    p.line_up(files.into_iter().filter(|p| kind(p).is_some()).collect());
+    p.shelf_again();
     p.find_covers();
     p.sound.volume(volume);
     p.picture(Path::new(""), 64);
@@ -2771,6 +2816,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
             },
             Event::LoopDestroyed => {
                 p.keep_place();
+                p.note_time();
                 p.stop_writing();
                 p.tray = None;
             }
@@ -2782,6 +2828,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                 }
                 p.chars(&typed);
                 p.run_news();
+                p.tell_fall();
                 if p.library.offer.is_some_and(|t| t <= Instant::now()) {
                     p.offer_chrome();
                 }
