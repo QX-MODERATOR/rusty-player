@@ -40,8 +40,13 @@ impl Player {
         if self.prefs.on("call", false) {
             let proxy = self.proxy.clone();
             self.calls.own = Some(Call::new(self.dir.join("tools").join("call"), self.sound.tap(), move |t| drop(proxy.send_event(Action::Call(t)))));
+            self.calls_learn();
         }
         self.fresh = true;
+    }
+    /// Whether it gets to know the voice better with every command.
+    pub(super) fn calls_learn(&self) {
+        self.calls.ask(Ask::Learn(self.prefs.on("learns", true)));
     }
     /// For the settings: which microphone it is, or why there is none.
     pub(super) fn calls_state(&self) -> String {

@@ -762,9 +762,10 @@ impl Player {
                         n => format!("{n} words"),
                     };
                     all.extend(on("call", false).then(|| Cell { tile: "tile-star", color: 0x34c759, label: "Teach it your voice".into(), kind: Kind::State(known), act: Some(Do::Voice) }));
+                    all.extend(on("call", false).then(|| switch("tile-layers", 0xff9f0a, "Keep learning", "learns", on("learns", true))));
                     all
                 },
-                note: "Say “Rusty” and then: next, go back, pause, play, louder, quieter, volume fifty, mute, shuffle, repeat this song, start again, I love this song, or what song is this. In Arabic: رستي التالي، السابق، توقف، تشغيل، ارفع الصوت، اخفض الصوت. If it does not understand you, teach it your voice. While this is on, the microphone is used all the time, but only on this PC: nothing is recorded or sent. The first time, 9 MB are fetched for it.",
+                note: "Say “Rusty” and then: next, go back, pause, play, louder, quieter, volume fifty, mute, shuffle, repeat this song, start again, I love this song, or what song is this. In Arabic: رستي التالي، السابق، توقف، تشغيل، ارفع الصوت، اخفض الصوت. If it does not understand you, teach it your voice; with “Keep learning” it also remembers how you said what it understood, so it gets better by itself. While this is on, the microphone is used all the time, but only on this PC: no sound is kept, and nothing is sent. The first time, 9 MB are fetched for it.",
             },
             Group {
                 title: "Music",
@@ -1323,6 +1324,7 @@ impl Player {
                         }
                     }
                     "call" => self.calls_changed(),
+                    "learns" => self.calls_learn(),
                     "words" if on => self.find_words(),
                     "words" => self.sheet = Sheet::None,
                     "scribe" if on => self.write_words(),

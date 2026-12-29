@@ -31,6 +31,8 @@ const WORD: f32 = 0.30;
 const BOTH: f32 = 0.50;
 /// What is so near is taken at once; for anything else it waits whether something better follows.
 const SURE: f32 = 0.24;
+/// So near it has to be to be learned from.
+const CLEAR: f32 = 0.25;
 const SOON: usize = PACE / 5;
 const LATE: usize = PACE * 4 / 5;
 /// Two times of the same word are not so far from each other.
@@ -74,6 +76,7 @@ pub struct Taught {
     /// How these voices look as a whole, with the silence around the words. What is said differs from that.
     mean: Look,
 }
+const LAST: usize = 8;
 const HEAD: &[u8] = b"RM1";
 const MEAN: usize = u16::MAX as usize;
 /// One look in a file: how much its greatest number is, and all as parts of that.
@@ -120,6 +123,14 @@ impl Taught {
     }
     pub fn known(&self) -> Vec<bool> {
         self.words.iter().map(|w| w.len() >= TIMES).collect()
+    }
+    /// Heard once more in passing. Only the last ones are kept, so a mistake does not stay.
+    pub fn add(&mut self, word: usize, looks: Vec<Look>) {
+        let all = &mut self.words[word];
+        all.push(looks);
+        if all.len() > LAST {
+            all.remove(0);
+        }
     }
     /// A word is known from now on, instead of how it was shown before.
     pub fn learn(&mut self, word: usize, shown: Vec<Shown>) {
@@ -197,12 +208,12 @@ impl Trace {
     }
 }
 /// The two that fit best together say how near it is, and until when it was said.
-fn near(all: &[Trace], after: usize) -> (f32, usize) {
+fn near(all: &[Trace], after: usize) -> (f32, usize, usize) {
     let mut each: Vec<_> = all.iter().map(|t| t.least(after)).collect();
     each.sort_by(|a, b| a.0.total_cmp(&b.0));
     match each[..] {
-        [a, b, ..] => ((a.0 + b.0) / 2.0, a.2),
-        _ => (1e9, 0),
+        [a, b, ..] => ((a.0 + b.0) / 2.0, a.2, a.1),
+        _ => (1e9, 0, 0),
     }
 }
 /// How far one time is from another one; the same word stays well below 0.4.
@@ -254,6 +265,12 @@ impl Set {
         self.words.iter_mut().flat_map(|w| &mut w.1).for_each(Trace::clear);
     }
 }
+/// A command that was understood without doubt: how its name and its word looked this time.
+pub struct Heard {
+    pub say: Say,
+    pub name: Vec<Look>,
+    pub word: Vec<Look>,
+}
 /// Looks for what was shown.
 pub struct Pupil<'a> {
     net: &'a Net,
@@ -261,18 +278,28 @@ pub struct Pupil<'a> {
     eye: Option<Eye<'a>>,
     /// How many looks there were, and how many samples were heard.
     at: usize,
-    heard: usize,
+    samples: usize,
     /// What began before this was answered already.
     after: usize,
     /// Until when the name was said, and how far that was from what was shown.
     named: Option<usize>,
     far: f32,
+    /// The last looks as they were, where the name was among them, and what is worth to be kept.
+    raw: VecDeque<Look>,
+    said: (usize, usize),
+    pub heard: Option<Heard>,
 }
 impl<'a> Pupil<'a> {
-    pub fn new(net: &'a Net, own: &Taught) -> Pupil<'a> {
+    /// `own`: what the user has shown, `more`: what was heard since then.
+    pub fn new(net: &'a Net, own: &Taught, more: &Taught) -> Pupil<'a> {
         let arabic = Taught::read(include_bytes!("../../assets/call/arabic.bin"), ARABIC.len());
-        let sets = [Set::new(&arabic, ARABIC.iter().map(|a| a.1)), Set::new(own, WORDS.into_iter())].into_iter().flatten().collect();
-        Pupil { net, sets, eye: None, at: 0, heard: 0, after: 0, named: None, far: 0.0 }
+        let mut own = own.clone();
+        if own.words.iter().all(Vec::is_empty) {
+            own.mean = arabic.mean;
+        }
+        own.words.iter_mut().zip(&more.words).for_each(|(o, m)| o.extend(m.iter().cloned()));
+        let sets = [Set::new(&arabic, ARABIC.iter().map(|a| a.1)), Set::new(&own, WORDS.into_iter())].into_iter().flatten().collect();
+        Pupil { net, sets, eye: None, at: 0, samples: 0, after: 0, named: None, far: 0.0, raw: VecDeque::new(), said: (0, 0), heard: None }
     }
     /// It is silent; what comes then has nothing to do with this.
     pub fn rest(&mut self) {
@@ -281,18 +308,19 @@ impl<'a> Pupil<'a> {
                 s.names.iter_mut().flatten().for_each(Trace::clear);
                 s.last.clear();
             }
-            (self.at, self.heard, self.after, self.named) = (0, 0, 0, None);
+            (self.at, self.samples, self.after, self.named) = (0, 0, 0, None);
+            self.raw.clear();
         }
     }
     /// What was said until now is answered.
     pub fn forget(&mut self) {
-        (self.after, self.named) = (self.heard / (RATE / PACE), None);
+        (self.after, self.named) = (self.samples / (RATE / PACE), None);
     }
     /// The name was heard by other means.
     pub fn named(&mut self) {
         if self.named.is_none() {
-            self.far = BOTH - 0.21;
-            self.wait_for_word((self.heard / (RATE / PACE)).saturating_sub(PACE / 3));
+            (self.far, self.said) = (BOTH - 0.21, (0, 0));
+            self.wait_for_word((self.samples / (RATE / PACE)).saturating_sub(PACE / 3));
         }
     }
     /// What was said since the name belongs to the word.
@@ -310,7 +338,7 @@ impl<'a> Pupil<'a> {
     pub fn hear(&mut self, sound: &[f32], waits: bool) -> Option<Found> {
         let mut new = vec![];
         let net = self.net;
-        self.heard += sound.len();
+        self.samples += sound.len();
         if let Err(e) = self.eye.get_or_insert_with(|| Eye::new(net)).see(sound, &mut new) {
             eprintln!("What was said is not seen {e}");
             return None;
@@ -322,6 +350,10 @@ impl<'a> Pupil<'a> {
         for l in new {
             self.at += 1;
             let at = self.at;
+            self.raw.push_back(l);
+            if self.raw.len() > PACE * 8 {
+                self.raw.pop_front();
+            }
             for s in &mut self.sets {
                 let u = unit(&l, &s.mean);
                 s.names.iter_mut().flatten().for_each(|t| t.see(&u, at));
@@ -333,24 +365,30 @@ impl<'a> Pupil<'a> {
                     s.last.pop_front();
                 }
             }
-            let (far, until) = self.sets.iter().flat_map(|s| &s.names).map(|n| near(n, self.after)).min_by(|a, b| a.0.total_cmp(&b.0)).unwrap_or((1e9, 0));
+            let (far, until, from) = self.sets.iter().flat_map(|s| &s.names).map(|n| near(n, self.after)).min_by(|a, b| a.0.total_cmp(&b.0)).unwrap_or((1e9, 0, 0));
             if far < NAME && self.named.is_none_or(|n| until > n + PACE / 2) && at < until + PACE / 2 {
                 found = Some(Found::Name);
-                self.far = far;
+                (self.far, self.said) = (far, (from, until));
                 self.wait_for_word(until);
             }
-            if self.named.is_some_and(|n| until <= n + PACE / 2) {
-                self.far = self.far.min(far);
+            if far < self.far && self.named.is_some_and(|n| until <= n + PACE / 2) {
+                (self.far, self.said) = (far, (from, until));
             }
             let Some(named) = self.named else { continue };
             let after = named.saturating_sub(3).max(self.after);
             let mut all: Vec<_> = self.sets.iter().flat_map(|s| &s.words).map(|w| (near(&w.1, after), w.0)).collect();
             all.sort_by(|a, b| a.0 .0.total_cmp(&b.0 .0));
-            let Some(&((far, until), say)) = all.first() else { continue };
+            let Some(&((far, until, from), say)) = all.first() else { continue };
             let next = all.iter().find(|w| w.1 != say).map_or(1e9, |n| n.0 .0);
             let wait = if far < SURE { SOON } else { LATE };
             if far < WORD && self.far + far < BOTH && next - far > APART && at >= until + wait {
                 (self.after, self.named) = (until, None);
+                // What was hardly understood would only spoil it.
+                if self.said.1 > 0 && self.far < CLEAR && far < CLEAR && next - far > APART * 2.0 {
+                    let first = self.at + 1 - self.raw.len();
+                    let part = |(a, b): (usize, usize)| (a.max(first)..=b).filter_map(|i| self.raw.get(i - first).copied()).collect();
+                    self.heard = Some(Heard { say, name: part(self.said), word: part((from, until)) });
+                }
                 return Some(Found::Word(say));
             }
         }

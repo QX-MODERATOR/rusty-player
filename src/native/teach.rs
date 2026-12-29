@@ -32,8 +32,7 @@ impl Player {
         self.gfx.shared.measure(NOTE, 12.0, 400, Some(wide - 56.0)).1
     }
     pub(super) fn teach_high(&self, wide: f32) -> f32 {
-        let forget = if self.calls.knows() > 0 { ROW + 14.0 } else { 0.0 };
-        TOP + 12.0 + HEAD + 14.0 + NAMES.len() as f32 * ROW + 8.0 + self.teach_note(wide) + 14.0 + forget + 8.0
+        TOP + 12.0 + HEAD + 14.0 + NAMES.len() as f32 * ROW + 8.0 + self.teach_note(wide) + 14.0 + ROW + 14.0 + 8.0
     }
     pub(super) fn draw_teach(&self, g: &mut Painter, a: Rect, scroll: f32, spots: &mut Vec<(Rect, Spot)>) {
         let (p, (cell, press, split)) = (self.palette, self.cell_colors());
@@ -117,12 +116,10 @@ impl Player {
         let high = self.teach_note(a.w);
         g.text(NOTE, rect(28.0, y, a.w - 56.0, high), TextStyle { wrap: true, ..style(12.0, 400, p.dim) });
         y += high + 14.0;
-        if calls.knows() > 0 {
-            let (row, spot) = (rect(r.x, y, r.w, ROW), Spot::Do(Do::Unlearn));
-            g.fill(row, 14.0, cell.mix(press, self.warm(spot)));
-            g.text("Forget my voice", row, style(14.5, 400, self.bad()).middle());
-            spots.push((row, spot));
-        }
+        let (row, spot) = (rect(r.x, y, r.w, ROW), Spot::Do(Do::Unlearn));
+        g.fill(row, 14.0, cell.mix(press, self.warm(spot)));
+        g.text("Forget my voice", row, style(14.5, 400, self.bad()).middle());
+        spots.push((row, spot));
         g.unclip();
         self.draw_top(g, a, "Your voice", spots);
     }

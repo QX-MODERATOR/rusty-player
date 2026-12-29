@@ -10,7 +10,7 @@ mod words;
 use crate::{online, sound::Tap, update};
 use echo::{Echo, STEP};
 use engine::{Engine, Stream};
-use learn::{Found, Pupil, Taught, Teacher};
+use learn::{Found, Heard, Pupil, Taught, Teacher};
 pub use learn::{TIMES, WORDS};
 use net::Net;
 use std::{
@@ -142,6 +142,8 @@ pub enum Ask {
     /// Listen how this word is said, or no longer.
     Teach(Option<usize>),
     Forget,
+    /// Whether it learns from what it hears.
+    Learn(bool),
 }
 
 /// So much is heard once more when something begins: the engine wants to know what was before a word.
@@ -177,6 +179,10 @@ impl<'a> Listener<'a> {
     fn new(engine: &'a Engine, pupil: Option<Pupil<'a>>) -> Listener<'a> {
         let whole = all_spoken(&format!("{NAME} "), 1.5);
         Listener { engine, whole, rest: all_spoken("", 1.0), both: None, then: None, before: VecDeque::new(), floor: 1e-6, awake: 0, asleep: true, still: 0, told: false, pupil }
+    }
+    /// Nobody speaks, and it waits for nothing.
+    fn rests(&self) -> bool {
+        self.both.is_none() && self.then.is_none()
     }
     fn hear(&mut self, new: &[f32]) -> Option<Told> {
         self.before.extend(new);
@@ -334,26 +340,36 @@ impl Drop for Call {
         self.0.store(true, Relaxed);
     }
 }
+/// What was shown on purpose, and what was heard in passing.
+const OWN: &str = "voice.bin";
+const MORE: &str = "heard.bin";
 /// All that is done with what the microphone hears.
 struct Ear<'a> {
     engine: &'a Engine,
     net: &'a Net,
     listener: Listener<'a>,
-    file: PathBuf,
+    dir: PathBuf,
     own: Taught,
+    /// What was heard since then, whether that is wanted, and the last of it, which may still be taken back.
+    more: Taught,
+    learns: bool,
+    last: Option<(Heard, usize)>,
+    stale: bool,
     /// The word that is shown just now, and how it was said until now.
     teach: Option<(usize, Teacher, Vec<learn::Shown>)>,
     others: usize,
 }
 impl<'a> Ear<'a> {
     fn new(engine: &'a Engine, net: &'a Net, dir: &Path, tell: &dyn Fn(Told)) -> Ear<'a> {
-        let file = dir.join("voice.bin");
-        let own = Taught::load(&file);
+        let (own, more) = (Taught::load(&dir.join(OWN)), Taught::load(&dir.join(MORE)));
         tell(Told::Known(own.known()));
-        Ear { engine, net, listener: Listener::new(engine, Some(Pupil::new(net, &own))), file, own, teach: None, others: 0 }
+        let listener = Listener::new(engine, Some(Pupil::new(net, &own, &more)));
+        Ear { engine, net, listener, dir: dir.to_owned(), own, more, learns: false, last: None, stale: false, teach: None, others: 0 }
     }
     fn renew(&mut self) {
-        self.listener = Listener::new(self.engine, Some(Pupil::new(self.net, &self.own)));
+        let nothing = Taught::read(b"", WORDS.len());
+        self.listener = Listener::new(self.engine, Some(Pupil::new(self.net, &self.own, if self.learns { &self.more } else { &nothing })));
+        self.stale = false;
     }
     fn asked(&mut self, what: Ask, tell: &dyn Fn(Told)) {
         match what {
@@ -361,17 +377,52 @@ impl<'a> Ear<'a> {
                 (self.teach, self.others) = (word.filter(|w| *w < WORDS.len()).map(|w| (w, Teacher::default(), vec![])), 0);
                 self.renew();
             }
+            Ask::Learn(on) => {
+                (self.learns, self.last) = (on, None);
+                self.renew();
+            }
             Ask::Forget => {
-                let _ = fs::remove_file(&self.file);
-                self.own = Taught::load(&self.file);
+                for f in [OWN, MORE] {
+                    let _ = fs::remove_file(self.dir.join(f));
+                }
+                (self.own, self.more, self.last) = (Taught::load(&self.dir.join(OWN)), Taught::load(&self.dir.join(MORE)), None);
                 self.renew();
                 tell(Told::Known(self.own.known()));
             }
         }
     }
+    /// Who says something else right afterwards was misunderstood, and nothing is learned from that.
+    fn follow(&mut self, told: Option<&Told>, long: usize) -> Tried<()> {
+        if !self.learns {
+            return Ok(());
+        }
+        if let Some(Told::Do(s)) = told {
+            self.last = self.last.take().filter(|l| l.0.say == *s).map(|l| (l.0, 0));
+        }
+        if let Some((h, _)) = self.last.take_if(|l| {
+            l.1 = l.1.saturating_sub(long);
+            l.1 == 0
+        }) {
+            if let Some(i) = WORDS.iter().position(|w| *w == Some(h.say)) {
+                self.more.add(0, h.name);
+                self.more.add(i, h.word);
+                self.more.save(&self.dir.join(MORE))?;
+                self.stale = true;
+            }
+        }
+        if let Some(Told::Do(_)) = told {
+            self.last = self.listener.pupil.as_mut().and_then(|p| p.heard.take()).map(|h| (h, RATE * 5));
+        }
+        if self.stale && self.listener.rests() {
+            self.renew();
+        }
+        Ok(())
+    }
     fn hear(&mut self, sound: &[f32], tell: &dyn Fn(Told)) -> Tried<()> {
         let Some((word, teacher, shown)) = &mut self.teach else {
-            if let Some(t) = self.listener.hear(sound) {
+            let told = self.listener.hear(sound);
+            self.follow(told.as_ref(), sound.len())?;
+            if let Some(t) = told {
                 tell(t);
             }
             return Ok(());
@@ -400,7 +451,10 @@ impl<'a> Ear<'a> {
         let (word, n) = (*word, shown.len());
         if n >= TIMES {
             self.own.learn(word, std::mem::take(shown));
-            self.own.save(&self.file)?;
+            self.own.save(&self.dir.join(OWN))?;
+            // It is said in another way from now on.
+            self.more.words[word].clear();
+            self.more.save(&self.dir.join(MORE))?;
             self.teach = None;
         }
         tell(Told::Shown(word, n));
@@ -509,8 +563,11 @@ mod tests {
         let (engine, net) = (Engine::new(&dir, TOKENS).unwrap(), Net::new(&dir).unwrap());
         // For comparing: without what was shown, or with the patterns of some voices only.
         let own = std::env::var_os("RUSTY_OWN").map_or_else(|| Taught::read(b"", WORDS.len()), |f| Taught::load(Path::new(&f)));
-        let pupil = || std::env::var_os("RUSTY_ENGLISH").is_none().then(|| Pupil::new(&net, &own));
+        let more = std::env::var_os("RUSTY_MORE").map_or_else(|| Taught::read(b"", WORDS.len()), |f| Taught::load(Path::new(&f)));
+        let pupil = || std::env::var_os("RUSTY_ENGLISH").is_none().then(|| Pupil::new(&net, &own, &more));
         let gain: f32 = std::env::var("RUSTY_GAIN").map_or(1.0, |g| g.parse().unwrap());
+        // With `RUSTY_OUT` what was understood is kept there, as if nobody had taken it back.
+        let (out, mut kept) = (std::env::var_os("RUSTY_OUT"), more.clone());
         let (mut time, mut busy) = (0.0, Duration::ZERO);
         for f in fs::read_to_string(std::env::var("RUSTY_CALLS").unwrap()).unwrap().lines() {
             // Afterwards it is quiet for a moment, as in a room.
@@ -521,13 +578,23 @@ mod tests {
             for s in all.as_chunks::<STEP>().0 {
                 at += STEP;
                 match l.hear(&s.map(|s| s * gain)) {
-                    Some(Told::Do(s)) => println!("DO|{f}|{s:?}|{:.2}|{:.2}", at as f32 / RATE as f32, all.len() as f32 / RATE as f32 - 1.0),
+                    Some(Told::Do(s)) => {
+                        println!("DO|{f}|{s:?}|{:.2}|{:.2}", at as f32 / RATE as f32, all.len() as f32 / RATE as f32 - 1.0);
+                        if let Some(h) = l.pupil.as_mut().and_then(|p| p.heard.take()) {
+                            println!("KEPT|{f}|{:?}", h.say);
+                            kept.add(0, h.name);
+                            kept.add(WORDS.iter().position(|w| *w == Some(h.say)).unwrap(), h.word);
+                        }
+                    }
                     Some(Told::Name) => println!("NAME|{f}|{:.2}", at as f32 / RATE as f32),
                     _ => (),
                 }
             }
             busy += began.elapsed();
             time += all.len() as f32 / RATE as f32;
+        }
+        if let Some(o) = out {
+            kept.save(Path::new(&o)).unwrap();
         }
         println!("BUSY {:.1} % of {time:.0} s", busy.as_secs_f32() / time * 100.0);
     }
