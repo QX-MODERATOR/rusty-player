@@ -14,9 +14,12 @@ pub enum Shelf {
     /// These two follow from what was played.
     Most,
     Rested,
+    /// Songs of one artist, or like one song, that go on without end.
+    Radio,
     Own(usize),
 }
 #[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct List {
     pub name: String,
     pub songs: Vec<PathBuf>,
@@ -26,6 +29,7 @@ pub struct List {
 struct Kept {
     loved: Vec<PathBuf>,
     lists: Vec<List>,
+    radio: List,
 }
 pub struct Lists {
     file: PathBuf,
@@ -57,6 +61,7 @@ impl Lists {
     pub fn songs(&self, s: Shelf) -> Option<&Vec<PathBuf>> {
         match s {
             Shelf::Loved => Some(&self.all.loved),
+            Shelf::Radio => Some(&self.all.radio.songs),
             Shelf::Own(i) => self.all.lists.get(i).map(|l| &l.songs),
             _ => None,
         }
@@ -64,9 +69,16 @@ impl Lists {
     fn songs_mut(&mut self, s: Shelf) -> Option<&mut Vec<PathBuf>> {
         match s {
             Shelf::Loved => Some(&mut self.all.loved),
+            Shelf::Radio => Some(&mut self.all.radio.songs),
             Shelf::Own(i) => self.all.lists.get_mut(i).map(|l| &mut l.songs),
             _ => None,
         }
+    }
+    pub fn radio(&self) -> &List {
+        &self.all.radio
+    }
+    pub fn tune(&mut self, radio: List) {
+        self.all.radio = radio;
     }
     pub fn has(&self, s: Shelf, song: &Path) -> bool {
         self.songs(s).is_some_and(|l| l.iter().any(|p| p == song))
@@ -112,13 +124,13 @@ impl Lists {
     }
     /// A song has another name now.
     pub fn follow(&mut self, old: &Path, new: &Path) {
-        for l in self.all.lists.iter_mut().map(|l| &mut l.songs).chain([&mut self.all.loved]) {
+        for l in self.all.lists.iter_mut().map(|l| &mut l.songs).chain([&mut self.all.loved, &mut self.all.radio.songs]) {
             l.iter_mut().filter(|p| **p == old).for_each(|p| *p = new.into());
         }
     }
     /// Its file is gone.
     pub fn lose(&mut self, song: &Path) {
-        for l in self.all.lists.iter_mut().map(|l| &mut l.songs).chain([&mut self.all.loved]) {
+        for l in self.all.lists.iter_mut().map(|l| &mut l.songs).chain([&mut self.all.loved, &mut self.all.radio.songs]) {
             l.retain(|p| p != song);
         }
     }

@@ -1,6 +1,6 @@
 //! "Rusty, play …": whatever comes then is written down, by a larger model that knows Arabic as well as English. It is
 //! fetched only when somebody wants this, and it is in the memory only while it is needed.
-use super::{net::Model, Tried, RATE};
+use super::{net::Model, phrase::Phrases, Say, Tried, RATE};
 use crate::{online, update};
 use std::{
     fs::{self, File},
@@ -22,15 +22,15 @@ const SIZE: u64 = 365_841_453;
 const SUM: &str = "e3042b2f3b3ef0af2211bf99d2b4bf94a21f5ac0e9898827e7dd6d003a860e91";
 
 /// The model knows the letters of 1600 languages. These are the ones for here, with their places in what it says.
-const LETTERS: usize = 10_288;
-const SPACE: usize = 4;
+pub const LETTERS: usize = 10_288;
+pub const SPACE: usize = 4;
 #[rustfmt::skip]
-const LATIN: [(char, usize); 27] = [
+pub const LATIN: [(char, usize); 27] = [
     ('\'', 7668), ('a', 3859), ('b', 3425), ('c', 40), ('d', 7699), ('e', 2802), ('f', 10104), ('g', 4039), ('h', 8345), ('i', 1489), ('j', 9597), ('k', 9308), ('l', 9354), ('m', 1422), ('n', 3401),
     ('o', 5262), ('p', 7851), ('q', 2545), ('r', 3270), ('s', 6500), ('t', 276), ('u', 9755), ('v', 6513), ('w', 2917), ('x', 4496), ('y', 5054), ('z', 9798),
 ];
 #[rustfmt::skip]
-const ARABIC: [(char, usize); 36] = [
+pub const ARABIC: [(char, usize); 36] = [
     ('ء', 2945), ('آ', 6160), ('أ', 9990), ('ؤ', 5002), ('إ', 5285), ('ئ', 862), ('ا', 1577), ('ب', 8592), ('ة', 4335), ('ت', 9632), ('ث', 4640), ('ج', 380), ('ح', 4329), ('خ', 5292), ('د', 3038),
     ('ذ', 4132), ('ر', 8065), ('ز', 3026), ('س', 6975), ('ش', 233), ('ص', 2106), ('ض', 6711), ('ط', 1672), ('ظ', 2938), ('ع', 5171), ('غ', 4857), ('ف', 8621), ('ق', 745), ('ك', 7403), ('ل', 6886),
     ('م', 3376), ('ن', 183), ('ه', 5221), ('و', 6481), ('ى', 9540), ('ي', 4164),
@@ -51,14 +51,36 @@ fn read(rows: &[f32], letters: &[(char, usize)]) -> (f32, String) {
     }
     (fits, text.trim().to_owned())
 }
-fn write_down(model: &Model, mut sound: Vec<f32>) -> Tried<String> {
+/// How well each letter fits at each moment.
+fn letters(model: &Model, mut sound: Vec<f32>) -> Tried<Vec<f32>> {
     let n = sound.len().max(1) as f32;
     let mean = sound.iter().sum::<f32>() / n;
     let wide = (sound.iter().map(|s| (s - mean).powi(2)).sum::<f32>() / n + 1e-5).sqrt();
     sound.iter_mut().for_each(|s| *s = (*s - mean) / wide);
-    let rows = model.rows(&mut sound)?;
-    let (latin, arabic) = (read(&rows, &LATIN), read(&rows, &ARABIC));
-    Ok(if arabic.0 > latin.0 { arabic.1 } else { latin.1 })
+    model.rows(&mut sound)
+}
+fn written(rows: &[f32]) -> String {
+    let (latin, arabic) = (read(rows, &LATIN), read(rows, &ARABIC));
+    if arabic.0 > latin.0 {
+        arabic.1
+    } else {
+        latin.1
+    }
+}
+/// What somebody wanted.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Meant {
+    Song(String),
+    Do(Say),
+}
+fn meant(rows: &[f32], phrases: &Phrases, guess: Option<Say>) -> Option<Meant> {
+    let (name, say) = (wanted(&written(rows)), phrases.find(rows, guess));
+    // "Play …" may have a command in it that is only the end of a name.
+    match (name, say) {
+        (Some(_), Some(s @ (Say::Like | Say::Shuffle))) => Some(Meant::Do(s)),
+        (Some(n), _) => Some(Meant::Song(n)),
+        (None, s) => s.map(Meant::Do),
+    }
 }
 
 /// What shall be played, out of all that was said.
@@ -157,12 +179,12 @@ fn unpack(from: impl Read, to: &Path) -> Tried<()> {
 enum Job {
     /// It will be needed in a moment.
     Soon,
-    Write(u32, Vec<f32>),
+    Write(u32, Vec<f32>, Option<Say>),
 }
 pub enum Done {
     Ready(Ready),
-    /// The number it was asked with, and what shall be played.
-    Wrote(u32, Option<String>),
+    /// The number it was asked with, and what was meant.
+    Wrote(u32, Option<Meant>),
 }
 /// Works on its own, so that nobody has to wait for it.
 pub struct Clerk {
@@ -195,7 +217,7 @@ impl Clerk {
                 }
             }
             ready(Ready::Yes);
-            let mut model = None;
+            let (mut model, phrases) = (None, Phrases::new());
             loop {
                 let job = match asked.recv_timeout(STAYS) {
                     Ok(j) => j,
@@ -209,9 +231,9 @@ impl Clerk {
                     let threads = thread::available_parallelism().map_or(2, |n| n.get() as i32 / 2).clamp(1, 4);
                     model = Model::open(&dir, &home.join(FILE), threads).inspect_err(|e| eprintln!("The model for names does not open {e}")).ok();
                 }
-                if let Job::Write(turn, sound) = job {
-                    let text = model.as_ref().and_then(|m| write_down(m, sound).inspect_err(|e| eprintln!("Not written down {e}")).ok());
-                    let _ = tell.send(Done::Wrote(turn, text.and_then(|t| wanted(&t))));
+                if let Job::Write(turn, sound, guess) = job {
+                    let rows = model.as_ref().and_then(|m| letters(m, sound).inspect_err(|e| eprintln!("Not written down {e}")).ok());
+                    let _ = tell.send(Done::Wrote(turn, rows.and_then(|r| meant(&r, &phrases, guess))));
                 }
             }
         });
@@ -220,8 +242,9 @@ impl Clerk {
     pub fn soon(&self) {
         let _ = self.ask.send(Job::Soon);
     }
-    pub fn write(&self, turn: u32, sound: Vec<f32>) {
-        let _ = self.ask.send(Job::Write(turn, sound));
+    /// `guess`: what it may have been.
+    pub fn write(&self, turn: u32, sound: Vec<f32>, guess: Option<Say>) {
+        let _ = self.ask.send(Job::Write(turn, sound, guess));
     }
 }
 impl Drop for Clerk {
@@ -255,6 +278,18 @@ mod tests {
         assert_eq!(wanted("what a nice day"), None);
         assert_eq!(wanted("rusty play music"), None);
         assert_eq!(wanted("a dusty old book about playing music"), None);
+    }
+    /// Prints what is said in the recordings that are listed in `RUSTY_CALLS`. The model is in `RUSTY_CALL_DIR`.
+    #[test]
+    #[ignore = "needs the model and recordings"]
+    fn it_writes() {
+        let env = |n| std::env::var(n).unwrap();
+        let dir = PathBuf::from(env("RUSTY_CALL_DIR"));
+        let (model, phrases) = (Model::open(&dir, &dir.join("names").join(FILE), 3).unwrap(), Phrases::new());
+        for file in fs::read_to_string(env("RUSTY_CALLS")).unwrap().lines() {
+            let rows = letters(&model, super::super::tests::wav(file)).unwrap();
+            println!("TEXT|{file}|{}|{:?}", written(&rows), meant(&rows, &phrases, None));
+        }
     }
     /// `RUSTY_FETCH` is an empty folder.
     #[test]

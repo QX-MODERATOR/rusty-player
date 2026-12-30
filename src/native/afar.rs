@@ -265,6 +265,20 @@ impl Player {
                             self.take_found(p, v["how"].as_str().unwrap_or_default());
                         }
                     }
+                    "radio" => {
+                        let artist = v["artist"].as_str().unwrap_or_default().split([',', '&']).next().unwrap_or_default().trim();
+                        match (find(self, song), phone::found(&v)) {
+                            (Some(i), _) => self.radio_from(i),
+                            (_, Some(p)) => {
+                                self.take_found(p.clone(), "");
+                                if let Some(i) = self.files.iter().position(|t| t.path == p) {
+                                    self.radio_from(i);
+                                }
+                            }
+                            _ if !artist.is_empty() => self.tune_in(crate::music::Seed::Artist(artist.chars().take(80).collect())),
+                            _ => (),
+                        }
+                    }
                     what => self.obey_more(what, &v, find(self, song)),
                 }
                 self.dirty = true;

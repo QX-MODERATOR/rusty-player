@@ -4,7 +4,7 @@ use super::{
     cards::{Field, TOP},
     *,
 };
-use crate::music::Known;
+use crate::music::{self, Known};
 
 /// How long nobody writes before somebody is asked.
 const REST: Duration = Duration::from_millis(280);
@@ -30,6 +30,8 @@ enum Line {
     Head(&'static str),
     Own(usize),
     Found(usize),
+    /// The radio of who sings, if that was written.
+    Radio,
     Ghost,
     Nothing,
 }
@@ -45,6 +47,7 @@ impl Line {
         match self {
             Line::Own(i) => Some(Do::Own(i)),
             Line::Found(i) => Some(Do::Found(i)),
+            Line::Radio => Some(Do::Radio),
             _ => None,
         }
     }
@@ -129,6 +132,9 @@ impl Player {
             all.push(Line::Head("In your queue"));
             all.extend(own.iter().map(|i| Line::Own(*i)));
         }
+        if self.sung().is_some() {
+            all.extend([Line::Head("Radio"), Line::Radio]);
+        }
         let there = |k: &Known| own.iter().any(|i| web::of(&self.files[*i].path).is_some_and(|w| w.1 == k.id));
         let found: Vec<Line> = match &t.found {
             Some(f) => f.iter().enumerate().filter(|(_, k)| !there(k)).map(|(i, _)| Line::Found(i)).collect(),
@@ -143,6 +149,17 @@ impl Player {
             all.push(if t.asks { Line::Ghost } else { Line::Nothing });
         }
         all
+    }
+    /// The artist whose name was written.
+    fn sung(&self) -> Option<&str> {
+        let first = |k: &'_ Known| k.artist.split([',', '&']).next().unwrap_or_default().trim().len();
+        self.tunes.found.iter().flatten().find(|k| music::sings(&k.artist, &self.tunes.words)).map(|k| &k.artist[..first(k)])
+    }
+    pub(super) fn play_radio(&mut self) {
+        if let Some(name) = self.sung().map(str::to_owned) {
+            self.end_tunes();
+            self.tune_in(music::Seed::Artist(name));
+        }
     }
     fn play_first(&mut self) {
         if let Some(act) = self.lines().into_iter().find_map(Line::act) {
@@ -238,6 +255,7 @@ impl Player {
                     let f = &self.files[i];
                     (f.title.clone(), if f.artist.is_empty() { "In your queue".into() } else { f.artist.clone() }, covers.get(&f.path).map(|b| &**b))
                 }
+                Line::Radio => (format!("{} radio", self.sung().unwrap_or_default()), "More and more songs, without end".into(), None),
                 Line::Found(i) => {
                     let Some(k) = t.found.as_ref().and_then(|f| f.get(i)) else { continue };
                     let who = if k.artist.is_empty() { "YouTube" } else { &k.artist };
@@ -251,7 +269,7 @@ impl Player {
             g.fill(pic, 9.0, p.track);
             match cover {
                 Some(b) => g.image(b, pic, 9.0, 1.0),
-                None => g.icon("music", pic.center(18.0, 18.0), p.dim, false),
+                None => g.icon(if l == Line::Radio { "tile-record" } else { "music" }, pic.center(18.0, 18.0), p.dim, false),
             }
             g.text(&title, words, style(14.5, 600, p.text));
             g.text(&about, words.offset(0.0, 20.0), style(12.5, 400, p.dim));

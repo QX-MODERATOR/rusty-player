@@ -172,6 +172,14 @@ fn look_for_heard(tell: tao::event_loop::EventLoopProxy<Action>, name: String) {
         let _ = tell.send_event(Action::Meant(name, song.map(Box::new)));
     });
 }
+/// The songs of a radio, for whoever asked with this number.
+fn tune_in(tell: tao::event_loop::EventLoopProxy<Action>, turn: u32, seed: music::Seed) {
+    std::thread::spawn(move || {
+        let dice = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_millis() as usize);
+        let all = music::station(&seed, dice).inspect_err(|e| eprintln!("No radio {e}")).unwrap_or_default();
+        let _ = tell.send_event(Action::Radio(turn, all));
+    });
+}
 /// The cover of one song of the queue, by its address.
 fn cover_at(route: &str, files: &Mutex<Vec<PathBuf>>, covers: &Covers) -> Option<Reply> {
     let index = route.strip_prefix("/cover/")?.parse::<usize>().ok()?;
@@ -308,6 +316,8 @@ enum Action {
     Pinned(bool),
     /// What was found for the words somebody wrote, and which time that was.
     Tunes(u32, Vec<music::Known>),
+    /// Songs for the radio.
+    Radio(u32, Vec<music::Known>),
     /// What was found for a name that was spoken.
     Meant(String, Option<Box<music::Known>>),
     /// The picture of one of them.

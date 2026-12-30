@@ -16,7 +16,10 @@ pub(super) const TOOLS: [(&str, &str, Spot, &str); 7] = [
 ];
 const MODES: [&str; 3] = ["light", "dark", "auto"];
 const GLASS: [&str; 3] = ["frost", "clear", "solid"];
-const SLEEP: [(&str, u64); 7] = [("Off", 0), ("15 minutes", 15), ("30 minutes", 30), ("45 minutes", 45), ("1 hour", 60), ("1½ hours", 90), ("After this song", 0)];
+#[rustfmt::skip]
+const SLEEP: [(&str, u64); 11] = [
+    ("Off", 0), ("5 minutes", 5), ("10 minutes", 10), ("15 minutes", 15), ("20 minutes", 20), ("30 minutes", 30), ("45 minutes", 45), ("1 hour", 60), ("1½ hours", 90), ("2 hours", 120), ("After this song", 0),
+];
 /// The last seconds get quieter.
 const DROWSY: f32 = 20.0;
 const KEYS: [(&str, &str); 18] = [
@@ -78,6 +81,7 @@ pub(super) enum Do {
     /// A song of the search: in the queue, or found.
     Own(usize),
     Found(usize),
+    Radio,
     NoTune,
     /// Another list, and what is done with one.
     Shelf(Shelf),
@@ -138,6 +142,8 @@ pub(super) enum Act {
     /// Into a playlist.
     Into,
     Queue,
+    /// Songs like this one.
+    Radio,
 }
 
 /// A line of text that somebody writes.
@@ -400,8 +406,14 @@ impl Player {
         self.sleep_kind = i;
         self.sleep = (SLEEP[i].1 > 0).then(|| Instant::now() + Duration::from_secs(SLEEP[i].1 * 60));
     }
+    /// By its minutes; none of them means after this song. Says how that is called.
+    pub(super) fn sleep_in(&mut self, minutes: u64) -> &'static str {
+        let i = SLEEP.iter().rposition(|s| s.1 == minutes).unwrap_or(0);
+        self.fall_asleep(i);
+        SLEEP[i].0
+    }
     /// The times to choose from, and how many minutes are left.
-    pub(super) fn sleeps() -> [&'static str; 7] {
+    pub(super) fn sleeps() -> [&'static str; SLEEP.len()] {
         SLEEP.map(|s| s.0)
     }
     pub(super) fn sleep_left(&self) -> u64 {
@@ -1067,7 +1079,7 @@ impl Player {
             });
             all.extend([None, item("path", "Copy the link", Act::CopyPath)]);
         }
-        all.extend([item("music", "Copy the name", Act::CopyName), None]);
+        all.extend([item("tile-record", "Start a radio", Act::Radio), item("music", "Copy the name", Act::CopyName), None]);
         if !t.artist.is_empty() {
             all.push(item("person", format!("More from {}", t.artist), Act::More));
         }
@@ -1482,6 +1494,7 @@ impl Player {
             Do::Song(act) => self.song(act),
             Do::Own(i) => self.play_own(i),
             Do::Found(i) => self.play_found(i),
+            Do::Radio => self.play_radio(),
             Do::NoTune => self.clear_tunes(),
         }
         (self.dirty, self.fresh) = (true, true);
@@ -1522,6 +1535,7 @@ impl Player {
                     self.say("The song is being played");
                 }
             }
+            Act::Radio => self.radio_from(i),
             Act::More => {
                 self.queue_open = true;
                 self.show_shelf(Shelf::Queue);

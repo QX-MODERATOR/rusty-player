@@ -641,7 +641,7 @@ function row(s,act,more,n){
   pic.append(icon('music'));const b=make('i',null,'beat');b.append(make('i'),make('i'),make('i'));pic.append(b)
   p.dir=a.dir='auto';d.append(p);if(a.textContent)d.append(a);r.append(pic,d)
   if(s.loved){const e=make('em');e.append(icon('heart'));r.append(e)}
-  m.append(icon('more'));m.setAttribute('aria-label','More');m.onclick=e=>{e.stopPropagation();more()};r.append(m)
+  if(more){m.append(icon('more'));m.setAttribute('aria-label','More');m.onclick=e=>{e.stopPropagation();more()};r.append(m)}
   r.dataset.pic=s.id?coverOf(s.id,96):'/art?video='+encodeURIComponent(s.video)
   if(s.id){r.dataset.song=s.id;r.classList.toggle('on',s.id===now.song)}
   seen.observe(r);r.tabIndex=0;r.onclick=act;r.onkeydown=e=>e.key==='Enter'&&e.target===r&&act()
@@ -693,6 +693,9 @@ function results(fresh=true){
   }
   if(link(q)){const b=make('div',null,'do');b.style.padding='14px 8px';const g=make('button','Play this link');g.onclick=()=>{tell({do:'link',to:q});$('find').value='';written();turnTo(0)};b.append(g);return box.replaceChildren(b)}
   let n=fresh?0:99
+  // Who writes the name of an artist may want all the songs.
+  const sung=found&&found.find(s=>s.sings)
+  if(sung){const name=sung.artist.split(/[,&]/)[0].trim();all.push(head('Radio'),row({...sung,title:name+' radio',artist:'More and more songs, without end',long:0},chosen(()=>{tell({do:'radio',artist:name});toast(name+' radio');turnTo(0)}),null,n++))}
   if(own.length)all.push(head('In your songs'),...own.map(s=>row(s,chosen(()=>play(s,'')),()=>menu(s,''),n++)))
   // Those that are there already are not shown twice.
   const known=new Set(own.map(s=>(s.title+s.artist).toLowerCase())),rest=found&&found.filter(s=>!known.has((s.title+s.artist).toLowerCase()))
@@ -765,11 +768,11 @@ const group=(...cells)=>{const g=make('div',null,'group plain');g.append(...cell
 function menu(s,from){
   const and=(what,said)=>()=>{tell(what);close();if(said)toast(said)},l=lists.find(l=>l.key===from)
   if(s.id)return sheetUp(songTop(s),[
-    group(item('next','Play next',and({do:'after',song:s.id},'Plays next · '+s.title)),s.queued?null:item('last','Add to the queue',and({do:'queue',song:s.id},'Added to the queue')),
+    group(item('next','Play next',and({do:'after',song:s.id},'Plays next · '+s.title)),s.queued?null:item('last','Add to the queue',and({do:'queue',song:s.id},'Added to the queue')),item('disc','Start a radio',and({do:'radio',song:s.id},s.title+' radio')),
       item('heart',s.loved?'Remove from favourites':'Add to favourites',and({do:'heart',song:s.id})),item('into','Add to a playlist…',()=>into(s))),
     group(l&&l.own?item('trash','Take out of '+l.name,and({do:'put',song:s.id,list:l.key,to:false}),{bad:true}):null,s.queued&&!from?item('trash','Remove from the queue',and({do:'take',song:s.id}),{bad:true}):null)].filter(g=>g.children.length))
   const f={do:'found',video:s.video,title:s.title,artist:s.artist}
-  sheetUp(songTop(s),[group(item('disc','Play now',and(f)),item('next','Play next',and({...f,how:'next'},'Plays next · '+s.title)),item('last','Add to the queue',and({...f,how:'queue'},'Added to the queue')))])
+  sheetUp(songTop(s),[group(item('disc','Play now',and(f)),item('next','Play next',and({...f,how:'next'},'Plays next · '+s.title)),item('last','Add to the queue',and({...f,how:'queue'},'Added to the queue')),item('disc','Start a radio',and({...f,do:'radio'},s.title+' radio')))])
 }
 async function into(s){
   try{lists=await read('/lists')}catch{}

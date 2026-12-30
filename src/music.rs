@@ -44,7 +44,7 @@ pub struct Known {
     pub art: Option<String>,
 }
 /// The songs on a page of results.
-fn known(page: &Value) -> Vec<Known> {
+fn known(page: &Value, many: usize) -> Vec<Known> {
     let one = |song: &&Value| {
         let mut rows = song["flexColumns"].as_array()?.iter().map(|c| runs(&c["musicResponsiveListItemFlexColumnRenderer"]["text"]));
         let (title, about) = (rows.next()?, rows.next()?);
@@ -53,10 +53,68 @@ fn known(page: &Value) -> Vec<Known> {
         let long = parts.last()?.split(':').try_fold(0.0, |all, p| Some(all * 60.0 + p.trim().parse::<f64>().ok()?))?;
         Some(Known { id: all(song, "videoId").first()?.as_str()?.to_owned(), title, artist: parts[0].to_owned(), long, art })
     };
-    all(page, "musicResponsiveListItemRenderer").iter().filter_map(one).take(8).collect()
+    all(page, "musicResponsiveListItemRenderer").iter().filter_map(one).take(many).collect()
+}
+/// Up to fifty songs that go well with this one, as its own programs would play them.
+fn like(id: &str) -> Tried<Vec<Known>> {
+    let page = ask("next", false, json!({"videoId": id, "playlistId": format!("RDAMVM{id}"), "isAudioOnly": true}))?;
+    let one = |v: &&Value| {
+        let artist = runs(&v["longBylineText"]).split(" • ").next()?.to_owned();
+        let long = runs(&v["lengthText"]).split(':').try_fold(0.0, |all, p| Some(all * 60.0 + p.trim().parse::<f64>().ok()?))?;
+        // Whole concerts and hours of rain are no songs.
+        (long < 900.0).then(|| Some(Known { id: v["videoId"].as_str()?.to_owned(), title: runs(&v["title"]), artist, long, art: None }))?
+    };
+    Ok(all(&page, "playlistPanelVideoRenderer").iter().filter_map(one).filter(|k| k.id != id).collect())
+}
+/// Where a radio begins.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Seed {
+    Artist(String),
+    /// A song by its number there, or else by its name.
+    Song(Option<String>, String),
+}
+/// Whether these are the same people; the first one counts.
+pub fn sings(artist: &str, name: &str) -> bool {
+    let first = |s: &str| s.split([',', '&']).next().unwrap_or(s).to_owned();
+    !artist.is_empty() && alike(&first(artist), &first(name)) >= 0.75
+}
+/// Two of these, then one of those, as long as there are any, and none twice.
+pub fn weave<T>(most: Vec<T>, some: Vec<T>) -> Vec<T> {
+    let (mut most, mut some, mut all) = (most.into_iter(), some.into_iter(), vec![]);
+    loop {
+        let n = all.len();
+        all.extend(most.by_ref().take(2));
+        all.extend(some.next());
+        if all.len() == n {
+            return all;
+        }
+    }
+}
+/// The songs of a radio. `dice` makes it another one each time.
+pub fn station(seed: &Seed, dice: usize) -> Tried<Vec<Known>> {
+    let mut found = match seed {
+        Seed::Song(Some(id), _) => like(id)?,
+        Seed::Song(None, name) => {
+            let first = songs(name)?.into_iter().next().ok_or("nobody knows this song")?;
+            like(&first.id)?
+        }
+        Seed::Artist(name) => {
+            let mut own = known(&ask("search", false, json!({"query": name, "params": SONGS}))?, 20);
+            own.retain(|k| sings(&k.artist, name));
+            let first = dice % own.len().clamp(1, 5);
+            let from = own.get(first).ok_or("nobody has this name")?.id.clone();
+            own.rotate_left(first);
+            let (more, others) = like(&from).unwrap_or_default().into_iter().partition(|k| sings(&k.artist, name));
+            own.extend::<Vec<_>>(more);
+            weave(own, others)
+        }
+    };
+    let mut there = std::collections::HashSet::new();
+    found.retain(|k| there.insert(k.id.clone()) && there.insert(online::words(k.title.split(['(', '[']).next().unwrap_or_default()).concat() + "|" + &online::words(&k.artist).concat()));
+    Ok(found)
 }
 pub fn songs(q: &str) -> Tried<Vec<Known>> {
-    Ok(known(&ask("search", false, json!({"query": q, "params": SONGS}))?))
+    Ok(known(&ask("search", false, json!({"query": q, "params": SONGS}))?, 8))
 }
 /// What somebody may mean who writes this. Songs that only exist as a video come after the others.
 pub fn find(q: &str) -> Tried<Vec<Known>> {
@@ -107,9 +165,24 @@ mod tests {
     fn results_are_read() {
         let col = |t: &str| json!({"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": t}]}}});
         let page = json!([{"musicResponsiveListItemRenderer": {"flexColumns": [col("Demons"), col("Imagine Dragons • Night Visions • 2:58")], "x": {"videoId": "abc"}}}]);
-        let k = &known(&page)[0];
+        let k = &known(&page, 8)[0];
         assert_eq!((&k.id[..], &k.title[..], &k.artist[..], k.long), ("abc", "Demons", "Imagine Dragons", 178.0));
         assert!(art(&Known { art: Some("https://evil.example/a.ggpht.com".into()), ..k.clone() }).is_none());
+    }
+    #[test]
+    fn two_and_then_one() {
+        assert_eq!(weave(vec![1, 2, 3, 4, 5], vec![10, 20]), [1, 2, 10, 3, 4, 20, 5]);
+        assert_eq!(weave(vec![1], vec![10, 20, 30]), [1, 10, 20, 30]);
+        assert!(sings("Fairuz", "فيروز") && sings("Zedd, Alessia Cara", "Zedd") && !sings("", "Zedd") && !sings("Eagles", "Adele"));
+    }
+    #[test]
+    #[ignore = "asks YouTube Music"]
+    fn a_radio_goes_on() {
+        for seed in [Seed::Artist("فيروز".into()), Seed::Artist("Adele".into()), Seed::Song(None, "Ed Sheeran - Shape of You".into())] {
+            let all = station(&seed, 1).unwrap();
+            println!("{seed:?} {}: {:#?}", all.len(), all.iter().take(14).map(|k| format!("{} | {}", k.artist, k.title)).collect::<Vec<_>>());
+            assert!(all.len() > 20);
+        }
     }
     #[test]
     #[ignore = "asks YouTube Music"]

@@ -240,19 +240,20 @@ fn mean<'a>(all: impl Iterator<Item = &'a Look>) -> Look {
 #[derive(Debug, PartialEq)]
 pub enum Found {
     Name,
-    /// And whether there is no doubt.
-    Word(Say, bool),
+    /// Whether there is no doubt, and whether it was compared with the voice of the user.
+    Word(Say, bool, bool),
 }
 /// What was shown by the same voices, compared with what those sound like as a whole.
 struct Set {
+    own: bool,
     mean: Look,
     names: Vec<Vec<Trace>>,
     words: Vec<(Say, Vec<Trace>)>,
     last: VecDeque<Unit>,
 }
 impl Set {
-    fn new(t: &Taught, says: impl Iterator<Item = Option<Say>>) -> Option<Set> {
-        let mut s = Set { mean: t.mean, names: vec![], words: vec![], last: VecDeque::new() };
+    fn new(own: bool, t: &Taught, says: impl Iterator<Item = Option<Say>>) -> Option<Set> {
+        let mut s = Set { own, mean: t.mean, names: vec![], words: vec![], last: VecDeque::new() };
         for (say, shown) in says.zip(&t.words).filter(|w| w.1.len() >= TIMES) {
             let traces = shown.iter().map(|l| Trace::new(l.iter().map(|l| unit(l, &s.mean)).collect())).collect();
             match say {
@@ -299,7 +300,7 @@ impl<'a> Pupil<'a> {
             own.mean = arabic.mean;
         }
         own.words.iter_mut().zip(&more.words).for_each(|(o, m)| o.extend(m.iter().cloned()));
-        let sets = [Set::new(&arabic, ARABIC.iter().map(|a| a.1)), Set::new(&own, WORDS.into_iter())].into_iter().flatten().collect();
+        let sets = [Set::new(false, &arabic, ARABIC.iter().map(|a| a.1)), Set::new(true, &own, WORDS.into_iter())].into_iter().flatten().collect();
         Pupil { net, sets, eye: None, at: 0, samples: 0, after: 0, named: None, far: 0.0, raw: VecDeque::new(), said: (0, 0), heard: None }
     }
     /// It is silent; what comes then has nothing to do with this.
@@ -377,9 +378,9 @@ impl<'a> Pupil<'a> {
             }
             let Some(named) = self.named else { continue };
             let after = named.saturating_sub(3).max(self.after);
-            let mut all: Vec<_> = self.sets.iter().flat_map(|s| &s.words).map(|w| (near(&w.1, after), w.0)).collect();
+            let mut all: Vec<_> = self.sets.iter().flat_map(|s| s.words.iter().map(|w| (near(&w.1, after), w.0, s.own))).collect();
             all.sort_by(|a, b| a.0 .0.total_cmp(&b.0 .0));
-            let Some(&((far, until, from), say)) = all.first() else { continue };
+            let Some(&((far, until, from), say, own)) = all.first() else { continue };
             let next = all.iter().find(|w| w.1 != say).map_or(1e9, |n| n.0 .0);
             let wait = if far < SURE { SOON } else { LATE };
             if far < WORD && self.far + far < BOTH && next - far > APART && at >= until + wait {
@@ -390,7 +391,7 @@ impl<'a> Pupil<'a> {
                     let part = |(a, b): (usize, usize)| (a.max(first)..=b).filter_map(|i| self.raw.get(i - first).copied()).collect();
                     self.heard = Some(Heard { say, name: part(self.said), word: part((from, until)) });
                 }
-                return Some(Found::Word(say, self.far < CLEAR && far < SURE));
+                return Some(Found::Word(say, self.far < CLEAR && far < SURE, own));
             }
         }
         found

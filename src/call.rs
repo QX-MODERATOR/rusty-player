@@ -5,6 +5,7 @@ mod engine;
 mod learn;
 mod mic;
 mod net;
+mod phrase;
 mod spell;
 mod words;
 
@@ -15,7 +16,7 @@ use learn::{Found, Heard, Pupil, Taught, Teacher};
 pub use learn::{TIMES, WORDS};
 use net::Net;
 pub use spell::Ready;
-use spell::{Clerk, Done, LONGEST};
+use spell::{Clerk, Done, Meant, LONGEST};
 use std::{
     collections::VecDeque,
     error::Error,
@@ -55,9 +56,15 @@ pub enum Say {
     Again,
     Love,
     What,
+    /// The words of the song, shown or not.
+    Words(bool),
+    /// Songs like this one.
+    Like,
+    /// It ends after so many minutes, or after this song.
+    Sleep(u8),
     Never,
 }
-const SAYS: [(&str, Say); 42] = [
+const SAYS: [(&str, Say); 57] = [
     ("next", Say::Next),
     ("go next", Say::Next),
     ("next song", Say::Next),
@@ -99,6 +106,21 @@ const SAYS: [(&str, Say); 42] = [
     ("i like this song", Say::Love),
     ("what song is this", Say::What),
     ("what is playing", Say::What),
+    ("show lyrics", Say::Words(true)),
+    ("show the lyrics", Say::Words(true)),
+    ("hide lyrics", Say::Words(false)),
+    ("hide the lyrics", Say::Words(false)),
+    ("more like this", Say::Like),
+    ("sleep after this song", Say::Sleep(0)),
+    ("sleep in five minutes", Say::Sleep(5)),
+    ("sleep in ten minutes", Say::Sleep(10)),
+    ("sleep in fifteen minutes", Say::Sleep(15)),
+    ("sleep in twenty minutes", Say::Sleep(20)),
+    ("sleep in thirty minutes", Say::Sleep(30)),
+    ("sleep in half an hour", Say::Sleep(30)),
+    ("sleep in forty five minutes", Say::Sleep(45)),
+    ("sleep in one hour", Say::Sleep(60)),
+    ("sleep in an hour", Say::Sleep(60)),
     ("never mind", Say::Never),
 ];
 const NAME: &str = "rusty";
@@ -128,6 +150,8 @@ pub enum Told {
     /// Its name was heard, and it waits for what comes.
     Name,
     Do(Say),
+    /// This, and not "stop", as it was understood before.
+    Rather(Say),
     /// Nothing came.
     Nothing,
     /// Which of the words are known in the voice of the user.
@@ -178,13 +202,18 @@ struct Song {
     /// How much was heard since then, and how much of that was loud.
     long: usize,
     loud: usize,
-    /// What was understood, and what is done if it was no song.
+    /// What was understood, and what is done if it was no song. The larger model has to agree with a guess.
     say: Say,
+    guess: bool,
 }
 /// The sound that may have the name of a song in it, and what is done otherwise.
 struct Named {
     sound: Vec<f32>,
     say: Option<Say>,
+    /// It came after "stop", which is done already: perhaps it says when.
+    when: bool,
+    /// Done only if the larger model agrees.
+    guess: Option<Say>,
 }
 
 /// Finds the sentences in a sound. While it is silent, it does nothing.
@@ -214,6 +243,8 @@ struct Listener<'a> {
     song: Option<Song>,
     /// How much was loud since its name was heard, unless that was looked at already.
     after: Option<usize>,
+    /// "Stop" was said, and this long ago; so much was loud since then.
+    stopped: Option<(usize, usize)>,
     named: Option<Named>,
 }
 impl<'a> Listener<'a> {
@@ -237,17 +268,25 @@ impl<'a> Listener<'a> {
             voice: VecDeque::new(),
             song: None,
             after: None,
+            stopped: None,
             named: None,
         }
     }
     /// Nobody speaks, and it waits for nothing.
     fn rests(&self) -> bool {
-        self.both.is_none() && self.then.is_none() && self.song.is_none()
+        self.both.is_none() && self.then.is_none() && self.song.is_none() && self.stopped.is_none()
     }
     /// Begin again: what was heard until now is over.
     fn done(&mut self) {
-        (self.both, self.then, self.after) = (None, None, None);
+        (self.both, self.then, self.after, self.song) = (None, None, None, None);
         self.before.clear();
+    }
+    /// The larger model has answered it, so the patterns need not.
+    fn over(&mut self) {
+        self.done();
+        if let Some(p) = &mut self.pupil {
+            p.forget();
+        }
     }
     /// The last sound, so many samples of it.
     fn last(&self, many: usize) -> Vec<f32> {
@@ -260,15 +299,15 @@ impl<'a> Listener<'a> {
         if self.still == 0 {
             s.loud += new;
         }
-        let (long, say, alone) = (s.long, s.say, s.loud <= REST && self.voice.iter().sum::<usize>() < SHORT);
-        if self.still < if alone { ALONE } else { ENDS } && long < LONGEST - CALLED {
+        let (long, say, guess, alone) = (s.long, s.say, s.guess, s.loud <= REST && self.voice.iter().sum::<usize>() < SHORT);
+        if self.still < if alone || guess && say != Say::Play { ALONE } else { ENDS } && long < LONGEST - CALLED {
             return None;
         }
         self.song = None;
-        if alone {
+        if alone && !guess {
             return Some(Told::Do(say));
         }
-        self.named = Some(Named { sound: self.last(long + CALLED), say: Some(say) });
+        self.named = Some(Named { sound: self.last(long + CALLED), say: (!guess).then_some(say), when: false, guess: guess.then_some(say) });
         None
     }
     fn hear(&mut self, new: &[f32]) -> Option<Told> {
@@ -287,6 +326,17 @@ impl<'a> Listener<'a> {
         if self.song.is_some() {
             return self.song(new.len());
         }
+        if let Some((long, much)) = &mut self.stopped {
+            (*long, *much) = (*long + new.len(), *much + if loud { new.len() } else { 0 });
+            let (long, much) = (*long, *much);
+            if self.still >= ENDS || long >= LONGEST - CALLED {
+                self.stopped = None;
+                // Or "stop" was only the end of something longer.
+                if much > REST * 2 || self.voice.iter().sum::<usize>() >= SHORT * 6 / 5 {
+                    self.named = Some(Named { sound: self.last(long + CALLED), say: None, when: true, guess: None });
+                }
+            }
+        }
         self.awake = if loud { STAYS } else { self.awake.saturating_sub(new.len()) };
         if self.awake == 0 && self.then.is_none() {
             self.both = None;
@@ -300,14 +350,14 @@ impl<'a> Listener<'a> {
         let [whole, name] = self.both.get_or_insert_with(|| [self.engine.stream(&self.whole), self.engine.stream(&spoken(NAME, 1.5))]);
         let old: &[f32] = if fresh { self.before.make_contiguous() } else { new };
         let (mut said, mut named) = (whole.hear(old), name.hear(old).is_some_and(|n| n == NAME));
-        let (mut told, mut shown, mut clear) = (None, None, true);
+        let (mut told, mut shown, mut clear, mut guess) = (None, None, true, false);
         if let Some(p) = &mut self.pupil {
             if named {
                 p.named();
             }
             match p.hear(if self.asleep { self.before.make_contiguous() } else { new }, self.then.is_some()) {
                 Some(Found::Name) => named = true,
-                Some(Found::Word(s, c)) => (shown, clear) = (Some(s), c),
+                Some(Found::Word(s, c, own)) => (shown, clear, guess) = (Some(s), c, !own),
                 None => (),
             }
         }
@@ -322,10 +372,12 @@ impl<'a> Listener<'a> {
             }
             if let Some(a) = &mut self.after {
                 *a += if loud { new.len() } else { 0 };
-                if self.still >= ENDS && *a > REST * 2 {
+                // Its name may have been understood only after the rest was said.
+                if self.still >= ENDS && (*a > REST * 2 || self.voice.iter().sum::<usize>() >= SHORT * 4 / 5) {
                     // Something was said that is not one of the sentences.
                     since = Some(WAITS - *left + RATE * 3 / 2);
-                    self.after = None;
+                    *a = 0;
+                    self.voice.clear();
                 }
             }
             if *left == 0 {
@@ -340,7 +392,7 @@ impl<'a> Listener<'a> {
             self.after = self.names.then_some(0);
         }
         if let Some(many) = since {
-            self.named = Some(Named { sound: self.last(many), say: None });
+            self.named = Some(Named { sound: self.last(many), say: None, when: false, guess: None });
         }
         let say = said.and_then(|s| {
             let s = s.strip_prefix(NAME).unwrap_or(&s).trim().to_owned();
@@ -348,16 +400,20 @@ impl<'a> Listener<'a> {
         });
         // شغل, "play", sounds a little like "shuffle".
         let doubt = say.is_none() && !clear || say == Some(Say::Shuffle);
+        let said_none = say.is_none();
         let say = say.or(shown);
         if let Some(s) = say {
             // The next sentence may begin at once; only what was heard until now is over.
             let told = self.told && self.then.is_some();
             self.done();
+            self.stopped = (self.names && s == Say::Pause).then_some((0, 0));
             if let Some(p) = self.pupil.as_mut().filter(|_| shown.is_none()) {
                 p.forget();
             }
-            if self.names && (s == Say::Play || doubt) {
-                self.song = Some(Song { long: 0, loud: 0, say: s });
+            let guess = guess && said_none;
+            if self.names && (s == Say::Play || doubt || guess) {
+                (self.stopped, self.named) = (None, None);
+                self.song = Some(Song { long: 0, loud: 0, say: s, guess });
                 // The music gets quieter for the rest of it.
                 return (!told).then_some(Told::Name);
             }
@@ -479,6 +535,9 @@ struct Ear<'a> {
     clerk: Option<Clerk>,
     turn: u32,
     or: Option<Say>,
+    when: bool,
+    /// What may be learned if the larger model agrees.
+    heard: Option<Heard>,
     waits: bool,
 }
 impl<'a> Ear<'a> {
@@ -486,7 +545,25 @@ impl<'a> Ear<'a> {
         let (own, more) = (Taught::load(&dir.join(OWN)), Taught::load(&dir.join(MORE)));
         tell(Told::Known(own.known()));
         let listener = Listener::new(engine, Some(Pupil::new(net, &own, &more)));
-        Ear { engine, net, listener, dir: dir.to_owned(), own, more, learns: false, last: None, stale: false, teach: None, others: 0, clerk: None, turn: 0, or: None, waits: false }
+        Ear {
+            engine,
+            net,
+            listener,
+            dir: dir.to_owned(),
+            own,
+            more,
+            learns: false,
+            last: None,
+            stale: false,
+            teach: None,
+            others: 0,
+            clerk: None,
+            turn: 0,
+            or: None,
+            when: false,
+            heard: None,
+            waits: false,
+        }
     }
     fn renew(&mut self) {
         let nothing = Taught::read(b"", WORDS.len());
@@ -503,13 +580,22 @@ impl<'a> Ear<'a> {
                     self.listener.names = self.waits;
                     tell(Told::Names(r));
                 }
-                Done::Wrote(turn, name) if turn == self.turn => match name {
-                    Some(n) => {
+                Done::Wrote(turn, meant) if turn == self.turn => match meant {
+                    // It has stopped already. Something else may have been meant: when to stop, or not that at all.
+                    Some(Meant::Do(s)) if self.when && s != Say::Pause => {
                         self.last = None;
-                        self.listener.done();
-                        tell(Told::Song(n));
+                        self.listener.over();
+                        tell(Told::Rather(s));
                     }
-                    None => self.or.take().into_iter().for_each(|s| tell(Told::Do(s))),
+                    Some(m) if !self.when => {
+                        self.last = self.heard.take().filter(|h| self.learns && m == Meant::Do(h.say)).map(|h| (h, RATE * 5));
+                        self.listener.over();
+                        tell(match m {
+                            Meant::Song(n) => Told::Song(n),
+                            Meant::Do(s) => Told::Do(s),
+                        });
+                    }
+                    _ => tell(self.or.take().map_or(Told::Nothing, Told::Do)),
                 },
                 Done::Wrote(..) => (),
             }
@@ -576,8 +662,10 @@ impl<'a> Ear<'a> {
             if let Some(c) = &self.clerk {
                 if let Some(n) = self.listener.named.take() {
                     self.turn += 1;
-                    self.or = n.say;
-                    c.write(self.turn, n.sound);
+                    (self.or, self.when) = (n.say, n.when);
+                    // It may not be learned by the next command.
+                    self.heard = self.listener.pupil.as_mut().and_then(|p| p.heard.take());
+                    c.write(self.turn, n.sound, n.guess);
                 } else if !sings && self.listener.song.is_some() {
                     c.soon();
                 }
@@ -700,7 +788,7 @@ mod tests {
         assert_eq!(spoken("go back", 1.5), "G OW1 B AE1 K :1.5 #0.1 @go_back");
     }
     /// A file with two sides has what was played on the right, which is taken away.
-    fn wav(path: &str) -> Vec<f32> {
+    pub(super) fn wav(path: &str) -> Vec<f32> {
         let b = fs::read(path).unwrap();
         let at = b.windows(4).position(|w| w == b"data").unwrap() + 8;
         let all: Vec<f32> = b[at..].as_chunks::<2>().0.iter().map(|s| i16::from_le_bytes(*s) as f32 / 32768.0).collect();
@@ -742,10 +830,12 @@ mod tests {
             all.extend((0..RATE).map(|i| (i * 7919 % 101) as f32 * 1e-5 - 5e-4));
             let (mut l, mut began) = (Listener::new(&engine, pupil()), Instant::now());
             l.names = clerk.is_some();
+            println!("FILE|{f}");
             let mut at = 0;
             for s in all.as_chunks::<STEP>().0 {
                 at += STEP;
-                match l.hear(&s.map(|s| s * gain)) {
+                let mut done = false;
+                match l.hear(&s.map(|s| s * gain)).inspect(|t| done |= matches!(t, Told::Do(_))) {
                     Some(Told::Do(s)) => {
                         println!("DO|{f}|{s:?}|{:.2}|{:.2}", at as f32 / RATE as f32, all.len() as f32 / RATE as f32 - 1.0);
                         if let Some(h) = l.pupil.as_mut().and_then(|p| p.heard.take()) {
@@ -757,15 +847,20 @@ mod tests {
                     Some(Told::Name) => println!("NAME|{f}|{:.2}", at as f32 / RATE as f32),
                     _ => (),
                 }
-                if let Some((clerk, n)) = clerk.as_ref().zip(l.named.take()) {
+                if let Some((clerk, n)) = clerk.as_ref().zip(l.named.take()).filter(|_| !done) {
                     let (now, t) = (Instant::now(), at as f32 / RATE as f32);
-                    clerk.write(0, n.sound);
+                    clerk.write(0, n.sound, n.guess);
                     let name = clerk.done.iter().find_map(|d| if let Done::Wrote(_, n) = d { Some(n) } else { None }).unwrap();
-                    println!("SONG|{f}|{}|{t:.2}|{:?}|{:.2}", name.as_deref().unwrap_or("-"), n.say, now.elapsed().as_secs_f32());
+                    let name = name.filter(|m| !n.when || matches!(m, Meant::Do(s) if *s != Say::Pause));
+                    let song = if let Some(Meant::Song(s)) = &name { s } else { "-" };
+                    println!("SONG|{f}|{song}|{t:.2}|{:?}|{:.2}", n.say, now.elapsed().as_secs_f32());
                     began += now.elapsed();
                     match (name, n.say) {
-                        (Some(_), _) => l.done(),
-                        (None, Some(s)) => println!("DO|{f}|{s:?}|{:.2}|{:.2}", t + now.elapsed().as_secs_f32(), all.len() as f32 / RATE as f32 - 1.0),
+                        (Some(Meant::Song(_)), _) => l.over(),
+                        (Some(Meant::Do(s)), _) | (None, Some(s)) => {
+                            l.over();
+                            println!("DO|{f}|{s:?}|{:.2}|{:.2}", t + now.elapsed().as_secs_f32(), all.len() as f32 / RATE as f32 - 1.0);
+                        }
                         _ => (),
                     }
                 }

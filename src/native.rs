@@ -10,6 +10,7 @@ mod library;
 mod motion;
 mod news;
 mod pulse;
+mod radio;
 mod rest;
 mod shelf;
 mod teach;
@@ -478,6 +479,7 @@ struct Player {
     tip_at: Option<Instant>,
     sleep: Option<Instant>,
     sleep_kind: usize,
+    radio: radio::Radio,
     up_next: Vec<PathBuf>,
     may_find: Arc<AtomicBool>,
     finder: Sender<online::Ask>,
@@ -616,6 +618,7 @@ impl Player {
         self.came = Some(if self.now.is_none_or(|n| i >= n) { 1.0 } else { -1.0 });
         self.now = Some(i);
         self.follow_song(i);
+        self.radio_goes_on();
         crate::report::trim(&self.dir);
         self.turn += 1;
         self.new_film();
@@ -2681,6 +2684,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
         tip_at: None,
         sleep: None,
         sleep_kind: 0,
+        radio: radio::Radio::default(),
         up_next: vec![],
         may_find,
         finder,
@@ -2830,6 +2834,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                 }
                 Action::Phone(what) => p.obey(what),
                 Action::Call(what) => p.spoken_to(what),
+                Action::Radio(turn, all) => p.radio_came(turn, all),
                 Action::Meant(name, song) => p.song_came(&name, song.map(|s| *s)),
                 Action::Cover(path) => {
                     p.afar.arts += 1;

@@ -14,6 +14,8 @@ pub(super) struct Calls {
     /// Whether songs can be asked for by name already, and the one that is looked for.
     names: Option<Ready>,
     wanted: Option<String>,
+    /// When it stopped because somebody said so.
+    stopped: Option<Instant>,
 }
 pub(super) struct Lesson {
     pub(super) word: usize,
@@ -67,12 +69,20 @@ impl Player {
     }
     /// Somebody said the name of a song, or of who sings. The own ones come first.
     fn play_named(&mut self, name: String) {
+        // "Fairuz radio" says it clearly.
+        let clear = ["radio", "راديو"].into_iter().find_map(|w| name.strip_suffix(w).or(name.strip_prefix(w))).map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
+        let name = clear.unwrap_or(name);
         let own = crate::alike::best(&name, self.files.iter().map(|t| (&t.title[..], &t.artist[..])), |n| {
             // Another one each time.
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_millis() as usize) % n
         });
         if let Some(i) = own {
             self.calls.wanted = None;
+            // Who asks for an artist wants more than one song.
+            let artist = self.files[i].artist.split([',', '&']).next().unwrap_or_default().trim().to_owned();
+            if crate::music::sings(&artist, &name) {
+                return self.tune_in(crate::music::Seed::Artist(artist));
+            }
             self.select(i, true, None);
             return self.answer(&format!("Playing {}", self.files[i].name()));
         }
@@ -87,6 +97,10 @@ impl Player {
         }
         self.calls.wanted = None;
         match song {
+            Some(k) if crate::music::sings(&k.artist, name) => {
+                let artist = k.artist.split([',', '&']).next().unwrap_or(name).trim().to_owned();
+                self.tune_in(crate::music::Seed::Artist(artist));
+            }
             Some(k) => {
                 let name = if k.artist.is_empty() { k.title.clone() } else { format!("{} - {}", k.artist, k.title) };
                 self.play_known(k);
@@ -107,7 +121,7 @@ impl Player {
         }
     }
     /// Where it can be seen just now: in the window, and beside the record on the desktop.
-    fn answer(&mut self, what: &str) {
+    pub(super) fn answer(&mut self, what: &str) {
         self.say(what);
         if let Some(d) = self.desk.as_mut().filter(|d| d.view.seen()) {
             d.view.answer(what);
@@ -148,8 +162,17 @@ impl Player {
                 self.play_named(name);
                 self.dirty = true;
             }
-            Told::Do(what) => {
+            Told::Do(_) | Told::Rather(_) => {
+                let (what, instead) = match t {
+                    Told::Rather(s) => (s, true),
+                    Told::Do(s) => (s, false),
+                    _ => return,
+                };
                 self.sound.low(false);
+                // It goes on, if that has stopped it.
+                if self.calls.stopped.take().is_some_and(|t| instead && t.elapsed() < Duration::from_secs(12)) {
+                    self.play(true);
+                }
                 self.calls.wanted = None;
                 self.do_said(what);
             }
@@ -196,6 +219,7 @@ impl Player {
                 }
             }
             Say::Pause => {
+                self.calls.stopped = self.playing.then(Instant::now);
                 self.play(false);
                 self.answer("Paused");
             }
@@ -238,6 +262,23 @@ impl Player {
             Say::What => {
                 let what = self.track().map_or("Nothing plays".into(), |t| if t.artist.is_empty() { t.title.clone() } else { format!("{} · {}", t.title, t.artist) });
                 self.answer(&what);
+            }
+            Say::Words(on) => {
+                self.singing = on;
+                self.prefs.set("lyrics", on);
+                self.answer(match (on, &self.sheet) {
+                    (false, _) => "Lyrics are off",
+                    (true, Sheet::None) => "Looking for the lyrics…",
+                    (true, _) => "Lyrics are on",
+                });
+            }
+            Say::Like => match self.now {
+                Some(i) => self.radio_from(i),
+                None => self.answer("Nothing plays"),
+            },
+            Say::Sleep(n) => {
+                let when = self.sleep_in(n.into());
+                self.answer(&if n == 0 { "It stops after this song".into() } else { format!("It stops in {when}") });
             }
             Say::Never => self.answer("Never mind"),
         }

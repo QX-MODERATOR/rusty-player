@@ -358,7 +358,10 @@ impl Shared {
             ("GET", "/cover") => self.cover(a.get("song"), a.get("side").parse().unwrap_or(96)).unwrap_or_else(gone),
             ("GET", "/find") if !a.get("q").trim().is_empty() => match music::find(a.get("q").trim()) {
                 Ok(all) => {
-                    let told = json!(all.iter().map(|k| json!({"video": k.id, "title": k.title, "artist": k.artist, "long": k.long})).collect::<Vec<_>>());
+                    let told = json!(all
+                        .iter()
+                        .map(|k| json!({"video": k.id, "title": k.title, "artist": k.artist, "long": k.long, "sings": music::sings(&k.artist, a.get("q").trim())}))
+                        .collect::<Vec<_>>());
                     let mut found = self.found.lock().unwrap();
                     found.extend(all);
                     let old = found.len().saturating_sub(120);
