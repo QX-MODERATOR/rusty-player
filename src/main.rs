@@ -302,6 +302,8 @@ enum Action {
     Sound(sound::Heard),
     /// A few words for the user.
     Say(String),
+    /// It is nearly morning.
+    Dawn,
     /// What a whole file looks like, and how much louder it has to be.
     Studied(PathBuf, sound::Study),
     /// A cover as pixels, so many on each side.

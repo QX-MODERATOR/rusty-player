@@ -5,7 +5,7 @@ use super::*;
 use crate::song;
 
 /// The picture that is given away.
-const PICTURE: (u32, u32) = (1080, 1350);
+pub(super) const PICTURE: (u32, u32) = (1080, 1350);
 const LINES: usize = 6;
 
 #[derive(Default)]
@@ -22,7 +22,7 @@ pub(super) struct Chorus {
 }
 
 /// So little of a picture that only its colours are left.
-fn soften(b: &Bitmap) -> Rc<Bitmap> {
+pub(super) fn soften(b: &Bitmap) -> Rc<Bitmap> {
     const N: usize = 40;
     let (w, h) = (b.w as usize, b.h as usize);
     let mut all = vec![[0f32; 3]; N * N];
@@ -274,6 +274,9 @@ impl Player {
         self.button(g, rect(26.0 + each, a.h - 52.0, each, 36.0), "Copy picture", true, Do::CopyQuote, spots);
     }
     fn quote(&mut self) -> Option<Vec<u8>> {
+        if let Some((b, _)) = self.year_picture() {
+            return Some(b);
+        }
         let Some(Card { what: What::Share { path, first, count }, .. }) = self.cards.last() else { return None };
         let (path, lines) = (path.clone(), self.chosen(*first, *count));
         let (soft, cover) = (self.soft_of(&path), self.picture(&path, 480));
@@ -294,8 +297,8 @@ impl Player {
         }
     }
     pub(super) fn keep_quote(&mut self) {
-        let Some(pixels) = self.quote() else { return self.say("Could not make the picture") };
-        let title = self.track().map_or(String::new(), |t| t.title.clone());
+        let made = self.year_picture().or_else(|| Some((self.quote()?, self.track()?.title.clone())));
+        let Some((pixels, title)) = made else { return self.say("Could not make the picture") };
         let title: String = title.chars().filter(|c| !r#"\/:*?"<>|"#.contains(*c) && !c.is_control()).take(80).collect();
         self.close();
         let (dialog, proxy) = (rfd::FileDialog::new().set_parent(&self.window), self.proxy.clone());

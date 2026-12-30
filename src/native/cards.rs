@@ -49,6 +49,9 @@ pub(super) enum Which {
     Glass,
     Sway,
     Size,
+    /// When to wake somebody, and on which days.
+    Dawn,
+    Days,
     /// Whose Chrome.
     Person,
 }
@@ -99,6 +102,9 @@ pub(super) enum Do {
     Lines(bool),
     CopyQuote,
     KeepQuote,
+    /// A look back, and at the year after or before.
+    Years,
+    Year(bool),
     CopyLine(Option<usize>),
     /// The equalizer, whether it is on, one of its sounds, and one of its sliders.
     Tones,
@@ -245,6 +251,7 @@ pub(super) enum What {
         first: usize,
         count: usize,
     },
+    Year,
     Clear,
     /// A playlist goes.
     Drop(usize),
@@ -467,7 +474,9 @@ impl Player {
         };
         let n = self.cards.len();
         self.forget(|k| matches!(k, Go::Card(i, _) if i == n) || matches!(k, Go::On(Spot::Do(_)) | Go::Mode | Go::Shelf));
-        self.cards.push(Card { what, layer, area: Rect::default(), spots: vec![], scroll: 0.0, high: 0.0 });
+        // What is chosen can be seen at once.
+        let scroll = if let What::Pick { which, .. } = what { self.choices(which).1 as f32 * 38.0 - 148.0 } else { 0.0 };
+        self.cards.push(Card { what, layer, area: Rect::default(), spots: vec![], scroll, high: 0.0 });
         let n = self.cards.len() - 1;
         self.draw_card(n);
         let c = &self.cards[n];
@@ -564,6 +573,7 @@ impl Player {
         }
         let scroll = self.glide(Go::Card(n, 0), c.scroll, c.scroll, 62.0);
         let covers = if c.is_chrome() { self.chrome_covers(scroll, c.area.h) } else { HashMap::new() };
+        let past = if matches!(c.what, What::Year) { self.year_covers() } else { vec![] };
         let own = if matches!(c.what, What::Tune) { self.tune_covers() } else { HashMap::new() };
         let (scale, p, a, mut spots) = (self.scale(), self.palette, c.area, vec![]);
         let round = match c.what {
@@ -597,6 +607,7 @@ impl Player {
                 What::Phone => me.draw_phone(g, a, y, &mut spots),
                 What::Words { line, .. } => me.draw_menu(g, a, y, None, None, &me.words_menu(*line), &mut spots),
                 What::Share { path, first, count } => me.draw_share(g, a, (path, *first, *count), thumb.as_deref(), &mut spots),
+                What::Year => me.draw_year(g, a, &past, &mut spots),
                 What::Clear => me.draw_clear(g, a, None, &mut spots),
                 What::Drop(n) => me.draw_clear(g, a, Some(*n), &mut spots),
                 What::Shelves { .. } => me.draw_menu(g, a, y, None, None, &me.shelves_menu(), &mut spots),
@@ -651,6 +662,7 @@ impl Player {
             What::Phone => middle(320.0, self.phone_high(320f32.min(w - 32.0)).1),
             What::Words { at, line } => near(*at, 236.0, self.words_menu_high(*line)),
             What::Share { .. } => middle(340.0, self.share_high()),
+            What::Year => middle(((self.year_high() - 118.0) * 0.8 + 32.0).max(340.0), self.year_high()),
             What::Clear | What::Drop(_) => middle(320.0, 158.0),
             What::Shelves { at } => near(*at, 268.0, 12.0 + menu_high(&self.shelves_menu())),
             What::Into { path, at } => near(*at, 236.0, 12.0 + menu_high(&self.menu_into(path))),
@@ -670,10 +682,12 @@ impl Player {
             }
             What::Pick { which, by } => {
                 let high = self.choices(*which).0.len() as f32 * 38.0 + 10.0;
-                let below = by.bottom() + 4.0 + high <= h - 12.0;
-                let y = if below { by.bottom() + 4.0 } else { (by.y - 4.0 - high).max(12.0) };
+                // Times are many.
+                let view = if high > 500.0 { 333.0 } else { high };
+                let below = by.bottom() + 4.0 + view <= h - 12.0;
+                let y = if below { by.bottom() + 4.0 } else { (by.y - 4.0 - view).max(12.0) };
                 let x = (w - 12.0).min(by.right() + 6.0) - 208.0;
-                (rect(x.max(12.0), y, 208.0, high.min(h - 24.0)), high)
+                (rect(x.max(12.0), y, 208.0, view.min(h - 24.0)), high)
             }
         }
     }
@@ -697,12 +711,19 @@ impl Player {
         });
         let mut sleep = value("tile-moon", 0x5e5ce6, "Sleep timer", Which::Sleep);
         sleep.label += &left.unwrap_or_default();
+        let mut mornings = vec![value("tile-sun", 0xffb800, "Wake up with music", Which::Dawn)];
+        mornings.extend((self.dawns().1 > 0).then(|| value("tile-bell", 0xff9500, "Days", Which::Days)));
         let equal = Cell { tile: "motion", color: 0xaf52de, label: "Equalizer".into(), kind: Kind::State(self.tone_name().into()), act: Some(Do::Tones) };
         vec![
             Group {
                 title: "Playback",
                 cells: vec![switch("tile-blend", 0xff375f, "Blend songs", "blend", on("blend", true)), switch("tile-loud", 0xff9500, "Same loudness", "level", on("level", true)), equal, sleep],
                 note: "Recitations are never blended. Same loudness works for files, not for songs from YouTube.",
+            },
+            Group {
+                title: "Morning",
+                cells: mornings,
+                note: "Plays your queue at that time and gets louder over a minute. Rusty Music has to be running then, also closed beside the clock. If the PC sleeps, Windows wakes it, unless its power settings forbid that; a PC that is shut down stays off.",
             },
             Group {
                 title: "Appearance",
@@ -752,7 +773,7 @@ impl Player {
             },
             Group {
                 title: "For you",
-                cells: vec![switch("tile-star", 0xff2d92, "Suggest songs", "suggest", on("suggest", true)), switch("chart", 0x5e5ce6, "Remember listening time", "diary", on("diary", true))],
+                cells: vec![switch("tile-star", 0xff2d92, "Suggest songs", "suggest", on("suggest", true)), switch("chart", 0x5e5ce6, "Remember listening time", "diary", on("diary", true)), go("tile-star", 0xff9500, "Your year in music", Do::Years)],
                 note: "Counts on this PC what you play, for this and for the lists “Most played” and “Not heard for a month”. Point at the record on the desktop, and three songs of the queue that could come next appear around it. Listening time is kept for each day on this PC only, for a look back at your year. Switching either off forgets it.",
             },
             Group {
@@ -824,6 +845,8 @@ impl Player {
         let own = |all: &[&str]| all.iter().map(|s| s.to_string()).collect();
         match which {
             Which::Sleep => (own(&SLEEP.map(|s| s.0)), self.sleep_kind),
+            Which::Dawn => self.dawns(),
+            Which::Days => self.dawn_days(),
             Which::Glass => (own(&["Frosted", "Clear", "Solid"]), self.glass()),
             Which::Sway => (own(&["Off", "Soft", "Strong"]), self.sways()),
             Which::Size => (own(&["Compact", "Regular", "Large"]), (self.prefs.number("size", 1.0) as usize).min(2)),
@@ -1368,6 +1391,8 @@ impl Player {
                         }
                     }
                     Which::Sleep => self.fall_asleep(i),
+                    Which::Dawn => self.set_dawn(i),
+                    Which::Days => self.set_dawn_days(i),
                 }
                 self.draw_record();
             }
@@ -1450,6 +1475,8 @@ impl Player {
             Do::Lines(more) => self.more_lines(more),
             Do::CopyQuote => self.copy_quote(),
             Do::KeepQuote => self.keep_quote(),
+            Do::Years => self.open_year(),
+            Do::Year(later) => self.other_year(later),
             Do::CopyLine(i) => {
                 self.close();
                 self.copy_line(i);

@@ -4,6 +4,7 @@ mod call;
 mod cards;
 mod chant;
 mod chorus;
+mod dawn;
 mod disc;
 mod film;
 mod library;
@@ -17,6 +18,7 @@ mod teach;
 mod tones;
 mod tune;
 mod wave;
+mod year;
 
 use crate::lists::{Lists, Shelf};
 use crate::{
@@ -479,6 +481,9 @@ struct Player {
     tip_at: Option<Instant>,
     sleep: Option<Instant>,
     sleep_kind: usize,
+    dawn: dawn::Dawn,
+    /// The year that is looked back at.
+    look: Option<year::Look>,
     radio: radio::Radio,
     up_next: Vec<PathBuf>,
     may_find: Arc<AtomicBool>,
@@ -665,6 +670,7 @@ impl Player {
         }
         if !on {
             self.note_time();
+            self.risen();
         }
         self.playing = on && self.now.is_some();
         self.sound.play(self.playing);
@@ -2344,6 +2350,7 @@ impl Player {
             self.put_knob(&self.places());
         }
         self.drowse();
+        self.brighten();
         self.listen(at, length);
         if self.playing && self.ready {
             if let Some(d) = &mut self.desk {
@@ -2684,6 +2691,8 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
         tip_at: None,
         sleep: None,
         sleep_kind: 0,
+        dawn: dawn::Dawn::default(),
+        look: None,
         radio: radio::Radio::default(),
         up_next: vec![],
         may_find,
@@ -2710,6 +2719,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
     p.shelf_again();
     p.phone_changed();
     p.calls_changed();
+    p.dawn_changed();
     p.send_out();
     p.find_covers();
     p.sound.volume(volume);
@@ -2769,6 +2779,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                 Action::Sound(h) => p.heard(h),
                 Action::Add(files) => p.add(files),
                 Action::Say(what) => p.say(&what),
+                Action::Dawn => p.dawn_near(),
                 Action::Film => p.film_ready(),
                 Action::Studied(path, all) => p.studied(path, all),
                 Action::Frame => {
@@ -3025,6 +3036,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                     p.run_vinyl(ripe);
                 }
                 p.ask_tunes();
+                p.run_dawn();
                 if p.rests.as_ref().is_some_and(|r| r.1 <= Instant::now()) {
                     p.rested();
                 }
@@ -3058,6 +3070,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                         p.news_due(),
                         p.rest_due(),
                         p.library.offer,
+                        p.dawn_due(),
                         ghosts,
                         p.desk.as_ref().and_then(|d| d.view.due()),
                         p.inside.as_ref().and_then(|i| i.due()),
