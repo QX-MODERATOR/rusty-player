@@ -7,7 +7,7 @@
 - **Your year in music:** how long you listened, and your songs and artists, as a picture to save or share. *Settings → For you*
 - **Bring your playlists:** paste the link of a public playlist or album from Spotify, or a playlist from YouTube, into the search. It becomes a playlist here. Paste it again later, and what is new is added. Spotify shows the first 100 songs of a list
 
-Since 0.1.24: **a radio of any artist.**
+Since 0.1.25: **a radio of any artist.**
 
 - **Radio:** *Rusty, play Fairuz* now goes on with more and more of Fairuz, and of others who go well with her, until you stop it. Write the name of an artist into the search on the PC or the phone and choose *Fairuz radio*, or right-click any song and choose *Start a radio* for songs like it. *Rusty, more like this* does the same for the song that plays. It is a list of its own, so your queue stays as it is
 - **Rusty understands more Arabic:** with *Rusty, play…* switched on, the larger model also checks the commands. That helps above all over music, and what was no command is ignored more often. Everyday wordings work too, such as رستي، وطّي الصوت or رستي، غيّر الأغنية
