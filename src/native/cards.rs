@@ -67,8 +67,6 @@ pub(super) enum Do {
     Keys,
     Done,
     Reset,
-    /// The player with a page.
-    Before,
     Show(usize),
     Up(usize),
     Down(usize),
@@ -844,7 +842,6 @@ impl Player {
                     switch("tile-bell", 0xff3b30, "Update automatically", "updates", on("updates", true)),
                     Cell { tile: "tile-update", color: 0x34c759, label: "Check for updates".into(), kind: Kind::State(self.news.state.clone()), act: Some(Do::News) },
                     go("info", 0x8e8e93, "Report a problem", Do::Report),
-                    go("tile-back", 0x8e8e93, "Open the old player", Do::Before),
                 ],
                 note: "Closed, the player goes on beside the clock; right-click its icon to quit. It asks GitHub for a new version when it opens and every six hours, and changes to it once nothing plays.",
             },
@@ -1414,15 +1411,6 @@ impl Player {
                     Which::Days => self.set_dawn_days(i),
                 }
                 self.draw_record();
-            }
-            Do::Before => {
-                self.close();
-                self.play(false);
-                let open = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg("--page").spawn());
-                match open {
-                    Ok(_) => self.quit = true,
-                    Err(_) => self.say("The old player does not start"),
-                }
             }
             Do::Mode(i) => self.set_mode(i),
             Do::Hue(i) => {

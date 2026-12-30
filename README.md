@@ -32,7 +32,9 @@ It plays MP3, WAV, FLAC, M4A, AAC, OGG, Opus, MP4 and WebM, as far as Windows ha
 
 ## Getting it
 
-Download `rusty-music.exe` from the [releases](https://github.com/QX-MODERATOR/rusty-player/releases) and open it, or `rusty-music-ai.exe` (about 590 MB), which also writes missing lyrics. Either is one file. It needs Windows 11, or Windows 10 version 1903 or newer, where the window is solid instead of glass. The file is not signed, so Windows may warn about it the first time.
+Download `rusty-music.exe` from the [releases](https://github.com/QX-MODERATOR/rusty-player/releases) and open it, or `rusty-music-ai.exe` (about 590 MB), which also writes missing lyrics. Either is one file. It needs Windows 11, or Windows 10 version 1903 or newer, where the window is solid instead of glass. The file is not signed yet, so Windows may warn about it the first time.
+
+**To remove it,** right-click its icon beside the clock and quit, unpin it from the taskbar, and delete the file you downloaded, *Rusty Music* in the start menu (`%APPDATA%\Microsoft\Windows\Start Menu\Programs`), and the folders `Rusty Player Native` and `Rusty Player` in `%LOCALAPPDATA%`. It changes nothing else in Windows.
 
 ## Keys
 
@@ -62,7 +64,7 @@ A right click on a song opens its menu.
 
 ## Privacy
 
-There is no account and no telemetry. These are asked over the internet, and nobody else:
+There is no account and no telemetry. This program will not transfer any information to other networked systems unless you ask it to, or a setting below is on. These are asked over the internet, and nobody else:
 
 | | gets | turn it off |
 | --- | --- | --- |
@@ -70,6 +72,10 @@ There is no account and no telemetry. These are asked over the internet, and nob
 | [YouTube](https://www.youtube.com) | the names of songs Deezer has no cover for, and which songs from the web you play | *Settings → Find covers*; do not add songs from the web |
 | [LRCLIB](https://lrclib.net), YouTube Music | artist and title of songs you play | *Settings → Find lyrics* |
 | YouTube Music, YouTube | what you write in the search bar at the top, or in the search on your phone; for a radio, the artist or the song it begins with | do not use it |
+| [Spotify](https://www.spotify.com) | the number of a song or a list you paste, or found in your Chrome history | do not add songs from there |
+| [EMQX](https://www.emqx.com), [HiveMQ](https://www.hivemq.com) | while you listen together: your internet address, and encrypted notes that they cannot read | do not use it |
+| [GitHub](https://github.com) | whether there is a newer version, of the player and of yt-dlp | *Settings → Update automatically*; do not play songs from the web |
+| [NuGet](https://www.nuget.org), GitHub | nothing about you; the engine and the larger model for the voice are fetched from there | do not switch on the voice |
 | [AcoustID](https://acoustid.org) | a code made of the sound and the length of songs Deezer does not know, never the sound itself | *Settings → Find covers* |
 
 **Your Chrome history** is read only after you click *Allow*, and only while you have its window open. A copy of the history file is made in the folder below, only the YouTube and Spotify pages are read from it, and it is deleted right after. Nothing of it is kept or sent, except the songs you add or play, and the numbers of uncertain videos if you click *Let YouTube sort these*. *Stop reading* takes the permission back.
@@ -90,19 +96,19 @@ Get [Rust](https://rustup.rs) and the Visual Studio C++ build tools, then:
 cargo run --release
 ```
 
-The program is then `target\release\rusty-music.exe`. `cargo test` and `cargo clippy --all-targets` check it. `cargo run -- --smoke one.wav two.wav` plays two files silently in a profile of its own and says whether that worked.
+The program is then `target\release\rusty-music.exe`. `cargo test` and `cargo clippy --all-targets` check it.
 
 All of it is Rust: Windows puts the layers of the window together (`src/native`), the graphics card draws the record (`src/native/disc`), and the sound is decoded by [Symphonia](https://github.com/pdeljanov/Symphonia). Songs from YouTube are found with [yt-dlp](https://github.com/yt-dlp/yt-dlp), which the player fetches when it is needed first. The logo is rendered by the small path tracer in [`assets/logo`](assets/logo).
 
 AcoustID needs a [key for applications](https://acoustid.org/new-application), which is free. The releases have one. For your own build, set `ACOUSTID_KEY` while building, or put the key in `%LOCALAPPDATA%\Rusty Player Native\acoustid.key`. Without a key nothing is asked there.
 
-### The old player
+## Code signing policy
 
-Before 0.1.16 the player was a page drawn by WebView2. It is still in the program for a version or two, with a folder of its own:
+The releases are not signed yet. We want to apply to the [SignPath Foundation](https://signpath.org), which signs free software at no cost.
 
-```
-rusty-music.exe --page
-```
+- **What is released** is built by [GitHub Actions](.github/workflows) from the source in this repository. *Rusty Music AI* also carries [whisper.cpp](https://github.com/ggml-org/whisper.cpp), its model and the libraries of Visual C++, unchanged. Each release is checked and approved by hand.
+- **Committer, reviewer and approver:** [QX-MODERATOR](https://github.com/QX-MODERATOR). Changes of others are reviewed before they come in.
+- **Privacy:** [what is sent, and to whom](#privacy).
 
 ## Licence
 

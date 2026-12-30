@@ -1,6 +1,6 @@
 //! The record on the desktop: right above the wallpaper and behind every other window. One window shows it and lets
 //! every click through; another one is invisible and takes the clicks, but only where there is something to click.
-//! What it looks like, and what a click means, is up to its page. Parts are (c) 2026 Smooth contributors, under the
+//! What it looks like, and what a click means, is up to what is drawn there. Parts are (c) 2026 Smooth contributors, under the
 //! MIT licence in LICENSE-MIT.
 use crate::Action;
 use std::{
@@ -37,7 +37,6 @@ use windows::{
         },
     },
 };
-use wry::WebView;
 
 /// As large as the page is, in units of the interface.
 const SIZE: (f64, f64) = (460., 270.);
@@ -61,14 +60,6 @@ pub trait Page {
     fn behind(&mut self, shades: &Shades);
     /// So many pixels are one unit now.
     fn scaled(&mut self, _scale: f64) {}
-}
-impl Page for WebView {
-    fn away(&mut self, away: bool) {
-        let _ = self.evaluate_script(&format!("window.setAway?.({away})"));
-    }
-    fn behind(&mut self, shades: &Shades) {
-        let _ = self.evaluate_script(&format!("window.setShades?.('{}')", shades.digits()));
-    }
 }
 
 pub struct Desk<P: Page> {
@@ -272,10 +263,6 @@ impl Shades {
     /// Whether enough has changed to look at it anew.
     fn other(&self, old: &Shades) -> bool {
         old.0.is_empty() || self.0.iter().zip(&old.0).filter(|(a, b)| (**a - **b).abs() > 0.16).count() > 24
-    }
-    /// A digit for every point.
-    fn digits(&self) -> String {
-        self.0.iter().filter_map(|v| char::from_digit((v * 15.99) as u32, 16)).collect()
     }
     /// Whether something at this place is to be dark, because what is behind it is bright. It counts itself and the
     /// shade around it as well, so it changes only if most of what is there says so; `sure`: nearly all of it.
@@ -775,7 +762,7 @@ mod tests {
             assert_eq!(Shades::default().light(word, now, sure), now, "nobody knows");
         }
         assert!(page(0., 0.).other(&page(1., 1.)) && !page(0.5, 0.).other(&page(0.55, 0.)));
-        assert_eq!(page(1., 0.).digits().len(), 92 * 54);
+        assert_eq!(page(1., 0.).0.len(), 92 * 54);
     }
     #[test]
     #[ignore = "looks at the screen"]

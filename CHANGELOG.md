@@ -5,6 +5,7 @@
 - **The same song at the same moment,** you and a friend, each on your own PC. *Settings → Listen together → Start*, and send the invitation. Your friend copies it and pastes it into the search. Both can choose songs, pause, skip and turn to another part; whoever chose the last song goes on with their own list
 - **Each PC gets the music by itself.** Songs from YouTube and Spotify just play. For a file of yours, your friend hears the same song from YouTube, or their own file if they have it. What you heard together is kept in a list
 - **Private:** only the names of songs and where you are in them are sent, encrypted, through two public servers that cannot read them. Only who has your invitation can, and nothing is sent when you do not listen together
+- **All Rust now.** The old player, a web page in a window, is gone, and WebView2 with it. Your covers, lyrics and queue from before 0.1.16 are still brought over, and an old shortcut opens this one
 
 Since 0.1.26: **Rusty plays what you ask for.**
 

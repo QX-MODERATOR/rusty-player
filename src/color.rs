@@ -62,7 +62,8 @@ impl Color {
         let m = l - c / 2.0;
         Color { r: r + m, g: g + m, b: b + m, a: 1.0 }
     }
-    pub fn hex(self) -> String {
+    #[cfg(test)]
+    fn hex(self) -> String {
         let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
         format!("#{:02x}{:02x}{:02x}", q(self.r), q(self.g), q(self.b))
     }

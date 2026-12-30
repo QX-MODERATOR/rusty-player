@@ -44,11 +44,31 @@ pub fn ready(dir: &Path) -> bool {
     let h = home(dir);
     h.join("parts.json").is_file() && h.join(MODEL).is_file() && h.join(ENGINE).is_file()
 }
+/// Where a program ends, without the signature behind it.
+fn whole(f: &mut File) -> Option<u64> {
+    let all = f.metadata().ok()?.len();
+    let mut head = vec![];
+    f.seek(SeekFrom::Start(0)).ok()?;
+    f.take(4096).read_to_end(&mut head).ok()?;
+    let word = |at: usize| Some(u32::from_le_bytes(head.get(at..at.checked_add(4)?)?.try_into().ok()?) as u64);
+    // The fifth of the tables in a program of 64 bits says where the signature is.
+    let signed = (|| {
+        let at = word(0x3c)? as usize;
+        (word(at)? == 0x4550 && word(at.checked_add(24)?)? & 0xffff == 0x20b).then_some(())?;
+        Some((word(at + 168)?, word(at + 172)?))
+    })();
+    let Some((at, _)) = signed.filter(|(at, size)| *at > 16 && *size > 0 && at + size <= all) else { return Some(all) };
+    // It begins at a multiple of eight, and what is before it was filled up with zeros.
+    let mut last = [0; 8];
+    f.seek(SeekFrom::Start(at - 8)).ok()?;
+    f.read_exact(&mut last).ok()?;
+    Some(at - last.iter().rev().take_while(|b| **b == 0).count() as u64)
+}
 /// What a program carries, and where that begins.
 fn carried(exe: &Path) -> Option<(Vec<Part>, u64)> {
     let mut f = File::open(exe).ok()?;
-    let all = f.metadata().ok()?.len();
-    f.seek(SeekFrom::End(-16)).ok()?;
+    let all = whole(&mut f)?;
+    f.seek(SeekFrom::Start(all.checked_sub(16)?)).ok()?;
     let mut tail = [0; 16];
     f.read_exact(&mut tail).ok()?;
     let long = u64::from_le_bytes(tail[..8].try_into().ok()?);
@@ -343,6 +363,21 @@ mod tests {
         assert!(!brings(&exe, &dir));
         pack(&exe, &from, &big).unwrap();
         assert!(brings(&big, &dir) && !ready(&dir));
+        // It is still found when the program is signed.
+        let mut code = vec![0; 300];
+        (code[0x3c], code[88], code[89]) = (64, 0x0b, 2);
+        code[64..66].copy_from_slice(b"PE");
+        let signed = dir.join("c.exe");
+        fs::write(&signed, &code).unwrap();
+        pack(&signed, &from, &big).unwrap();
+        let mut all = fs::read(&big).unwrap();
+        all.resize(all.len().next_multiple_of(8), 0);
+        let at = all.len() as u32;
+        all[64 + 168..64 + 172].copy_from_slice(&at.to_le_bytes());
+        all[64 + 172..64 + 176].copy_from_slice(&64u32.to_le_bytes());
+        all.extend([9; 64]);
+        fs::write(&big, all).unwrap();
+        assert!(brings(&big, &dir));
         unpack(&big, &dir).unwrap();
         assert!(ready(&dir) && !brings(&big, &dir));
         assert_eq!(fs::read(home(&dir).join(MODEL)).unwrap(), vec![7; 100_000]);

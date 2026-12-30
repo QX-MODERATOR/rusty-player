@@ -7,7 +7,7 @@ use windows::{
         MediaPlaybackStatus as Status, MediaPlaybackType, PlaybackPositionChangeRequestedEventArgs as Seek, SystemMediaTransportControls as Controls, SystemMediaTransportControlsButton as Button,
         SystemMediaTransportControlsButtonPressedEventArgs as Press, SystemMediaTransportControlsTimelineProperties as Timeline,
     },
-    Storage::Streams::{DataReader, DataWriter, InMemoryRandomAccessStream, RandomAccessStreamReference},
+    Storage::Streams::{DataWriter, InMemoryRandomAccessStream, RandomAccessStreamReference},
     Win32::{Foundation::HWND, System::WinRT::ISystemMediaTransportControlsInterop},
 };
 
@@ -76,25 +76,6 @@ impl Session {
             Ok(())
         }))?;
         Ok(Self { controls, buttons, seek, track: None, art: None, id: 0 })
-    }
-    pub fn verify(&self) -> Result<()> {
-        let c = &self.controls;
-        if let Some((title, _, video)) = &self.track {
-            if !video {
-                assert_eq!(c.DisplayUpdater()?.MusicProperties()?.Title()?.to_string(), *title);
-            }
-            assert!(c.IsEnabled()? && c.IsNextEnabled()? && c.IsPreviousEnabled()? && c.IsPauseEnabled()?);
-            let image = c.DisplayUpdater()?.Thumbnail()?.OpenReadAsync()?.join()?;
-            let art = &self.art.as_ref().unwrap().bytes;
-            assert_eq!(image.Size()? as usize, art.len());
-            let reader = DataReader::CreateDataReader(&image.GetInputStreamAt(0)?)?;
-            reader.LoadAsync(art.len() as u32)?.join()?;
-            let mut bytes = vec![0; art.len()];
-            reader.ReadBytes(&mut bytes)?;
-            assert!(bytes == **art);
-            println!("Windows session and cover verified {title} {:?}", c.PlaybackStatus()?);
-        }
-        Ok(())
     }
     /// Another cover was found for a song; it matters if that one is on.
     pub fn recover(&mut self, id: usize, art: Art) -> Result<()> {

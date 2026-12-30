@@ -1,4 +1,4 @@
-//! What the player with a page has kept, for the one without: covers, lyrics, what was played, the moments that
+//! What the player of before 0.1.16, a page in a window, has kept: covers, lyrics, what was played, the moments that
 //! were kept, and Whisper. It is copied once, and only what is not there yet; the old player keeps its own.
 use crate::suggest::Plays;
 use serde_json::json;
