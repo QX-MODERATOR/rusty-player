@@ -168,8 +168,8 @@ fn look_for(tell: tao::event_loop::EventLoopProxy<Action>, turn: u32, words: Str
 /// The same for a name that was spoken. The first one is played, so nobody waits for pictures.
 fn look_for_heard(tell: tao::event_loop::EventLoopProxy<Action>, name: String) {
     std::thread::spawn(move || {
-        let all = music::heard(&name).inspect_err(|e| eprintln!("Cannot look for what was said {e}")).unwrap_or_default();
-        let _ = tell.send_event(Action::Meant(name, all.into_iter().next().map(Box::new)));
+        let song = music::heard(&name).inspect_err(|e| eprintln!("Cannot look for what was said {e}")).unwrap_or_default();
+        let _ = tell.send_event(Action::Meant(name, song.map(Box::new)));
     });
 }
 /// The cover of one song of the queue, by its address.

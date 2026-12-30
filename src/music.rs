@@ -1,7 +1,7 @@
 //! YouTube Music, asked as its own programs do: songs by their name, and what is written about them. No key and no
 //! account is needed. It is not made for others, so everything here may fail one day.
 use crate::{
-    alike::alike,
+    alike::{alike, best},
     online::{self, get, post_json, Tried},
 };
 use serde_json::{json, Value};
@@ -74,7 +74,8 @@ pub fn find(q: &str) -> Tried<Vec<Known>> {
     found
 }
 /// The same for a name that was heard, and may be written in a wrong way: what others look for shows the right one.
-pub fn heard(name: &str) -> Tried<Vec<Known>> {
+/// Nothing is better than some other song.
+pub fn heard(name: &str) -> Tried<Option<Known>> {
     let all = ask("music/get_search_suggestions", false, json!({"input": name})).map(|p| all(&p, "searchSuggestionRenderer").into_iter().map(|r| runs(&r["suggestion"])).collect::<Vec<_>>());
     let mut meant = (0.75, name.to_owned());
     for s in all.unwrap_or_default() {
@@ -83,7 +84,14 @@ pub fn heard(name: &str) -> Tried<Vec<Known>> {
             meant = (near, s);
         }
     }
-    find(&meant.1)
+    let mut found = find(&meant.1)?;
+    let known = online::words(name);
+    let has = |k: &Known| {
+        let all = online::words(&format!("{} {}", k.artist, k.title));
+        known.iter().all(|w| all.contains(w))
+    };
+    let at = best(name, found.iter().map(|k| (&k.title[..], &k.artist[..])), |_| 0).or_else(|| found.iter().position(has)).or((meant.0 > 0.75).then_some(0));
+    Ok(at.filter(|i| *i < found.len()).map(|i| found.swap_remove(i)))
 }
 /// The small picture of one that was found, but only from where they are.
 pub fn art(k: &Known) -> Option<Vec<u8>> {
