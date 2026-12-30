@@ -1,10 +1,10 @@
 //! What a phone in the same network sees of the player, and what it may do.
 use super::{
     cards::{Card, Do, What},
-    tune::fits,
     *,
 };
 use crate::{
+    alike::Ranker,
     lists::Shelf,
     phone::{self, Order, Phone, State},
 };
@@ -201,8 +201,10 @@ impl Player {
                 let _ = to.send(some.into_iter().map(|i| self.song_told(i)).collect::<Vec<_>>().into());
             }
             Order::Find(words, to) => {
-                let some = (0..self.files.len()).filter(|i| !words.trim().is_empty() && fits(&self.files[*i].name(), &words)).take(12);
-                let _ = to.send(some.map(|i| self.song_told(i)).collect::<Vec<_>>().into());
+                let r = Ranker::new(&words);
+                let mut some: Vec<(f32, usize)> = self.files.iter().enumerate().map(|(i, t)| (r.rank(&t.title, &t.artist), i)).filter(|r| r.0 > 0.0).collect();
+                some.sort_by(|a, b| b.0.total_cmp(&a.0));
+                let _ = to.send(some.into_iter().take(12).map(|(_, i)| self.song_told(i)).collect::<Vec<_>>().into());
             }
             Order::Setup(to) => {
                 let mut all = self.tones_there();

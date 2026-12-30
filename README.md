@@ -18,6 +18,7 @@
 - **Keeps songs from the web offline,** if you want: one by one from their menu, or all that you play. It is off until you switch it on. YouTube's terms do not allow downloading without permission, so this is your decision.
 - **Goes on when you close it,** beside the clock.
 - **A record in three dimensions** in the window, and **on your desktop**, behind your windows, that turns and glows with the music. Put the needle on to play and take it off to pause, turn the record to another part of the song, double-click to keep a moment, scroll to flick through what you played last. *Settings → Show on desktop* turns it off, and *Show over windows* lays it over other programs, clear of their buttons. Its words turn dark or light with what is behind them; for that the program looks at the brightness of that part of the screen, which never leaves your PC.
+- **A search bar of glass on your desktop** that looks like a part of the wallpaper. Click it, write, and it grows into a card with your own songs, and songs, artists, albums and playlists from YouTube Music. Drag it and the record wherever you like.
 - **Updates itself,** never in the middle of a song. You can turn that off.
 - **Favourites and playlists.** A heart on every song, playlists of your own from its menu, and lists that make themselves: *Most played* and *Not heard for a month*. The name above the queue opens them all. Paste the link of a public playlist from Spotify or YouTube into the search to bring it here.
 - **Listen together.** You and a friend hear the same song at the same moment, each on your own PC, and both can choose, pause and skip. *Settings → Listen together* makes an invitation to send. Only names and times are sent, encrypted, through public servers (EMQX and HiveMQ) that cannot read them.
@@ -71,7 +72,7 @@ There is no account and no telemetry. This program will not transfer any informa
 | [Deezer](https://www.deezer.com) | the names of songs without a cover, and Arabic names of songs without lyrics | *Settings → Find covers* and *Find lyrics* |
 | [YouTube](https://www.youtube.com) | the names of songs Deezer has no cover for, and which songs from the web you play | *Settings → Find covers*; do not add songs from the web |
 | [LRCLIB](https://lrclib.net), YouTube Music | artist and title of songs you play | *Settings → Find lyrics* |
-| YouTube Music, YouTube | what you write in the search bar at the top, or in the search on your phone; for a radio, the artist or the song it begins with | do not use it |
+| YouTube Music, YouTube | what you write in the search bar at the top or on the desktop, also while you write it, or in the search on your phone; for a radio, the artist or the song it begins with | do not use it |
 | [Spotify](https://www.spotify.com) | the number of a song or a list you paste, or found in your Chrome history | do not add songs from there |
 | [EMQX](https://www.emqx.com), [HiveMQ](https://www.hivemq.com) | while you listen together: your internet address, and encrypted notes that they cannot read | do not use it |
 | [GitHub](https://github.com) | whether there is a newer version, of the player and of yt-dlp | *Settings → Update automatically*; do not play songs from the web |

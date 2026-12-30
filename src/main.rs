@@ -68,16 +68,54 @@ fn kind(path: &Path) -> Option<(&'static str, &'static str)> {
 const HUES: [u32; 3] = [0xffab69, 0x77dfc7, 0xbdaaff];
 /// Look for songs, then for their pictures. Whoever asked knows by the number whether it is still wanted.
 fn look_for(tell: tao::event_loop::EventLoopProxy<Action>, turn: u32, words: String) {
+    /// What was found last: whoever deletes a letter again shall not wait, nor ask anybody.
+    static KNOWN: std::sync::Mutex<Vec<(String, music::Found)>> = std::sync::Mutex::new(vec![]);
+    SOUGHT.store(turn, std::sync::atomic::Ordering::Relaxed);
     std::thread::spawn(move || {
-        let all = music::find(&words).unwrap_or_else(|e| {
-            eprintln!("Cannot look for songs {e}");
-            vec![]
+        let key = words.to_lowercase();
+        let known = KNOWN.lock().unwrap().iter().find(|k| k.0 == key).map(|k| k.1.clone());
+        let all = known.unwrap_or_else(|| match music::search(&words) {
+            Ok(all) => {
+                let mut known = KNOWN.lock().unwrap();
+                if known.len() >= 24 {
+                    known.remove(0);
+                }
+                known.push((key, all.clone()));
+                all
+            }
+            Err(e) => {
+                eprintln!("Cannot look for songs {e}");
+                Default::default()
+            }
         });
-        let _ = tell.send_event(Action::Tunes(turn, all.clone()));
-        for (i, k) in all.into_iter().enumerate() {
-            let tell = tell.clone();
-            std::thread::spawn(move || music::art(&k).map(|b| tell.send_event(Action::TuneArt(turn, i, b))));
-        }
+        let pictures = all.pictures();
+        let _ = tell.send_event(Action::Tunes(turn, Box::new(all)));
+        // A few at a time, from the top.
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..5 {
+                s.spawn(|| {
+                    let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(url) = pictures.get(i).filter(|_| SOUGHT.load(std::sync::atomic::Ordering::Relaxed) == turn) else { return };
+                        let made = url.as_deref().and_then(music::picture).and_then(|b| draw::decode(&b, 88).ok());
+                        if let Some(p) = made {
+                            let _ = tell.send_event(Action::TuneArt(turn, i, p));
+                        }
+                    }
+                });
+            }
+        });
+    });
+}
+/// The number of the last search. Pictures for others are not fetched any more.
+static SOUGHT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// How others go on who begin like this.
+fn guess(tell: tao::event_loop::EventLoopProxy<Action>, turn: u32, words: String) {
+    std::thread::spawn(move || match music::guess(&words) {
+        Ok(all) => drop(tell.send_event(Action::Guesses(turn, all))),
+        Err(e) => eprintln!("Nobody guesses what is written {e}"),
     });
 }
 /// The same for a name that was spoken. The first one is played, so nobody waits for pictures.
@@ -170,6 +208,10 @@ enum Action {
     Writes,
     /// This song is here now, without the internet, or why it is not.
     Kept(PathBuf, Option<String>),
+    /// Something happens to the search on the desktop.
+    Quest(native::quest::Feel),
+    /// More of a song that is fetched is here.
+    Keeping,
     /// What the sound of the native player does.
     Sound(sound::Heard),
     /// A few words for the user.
@@ -195,7 +237,9 @@ enum Action {
     /// Whether the taskbar has a button for the player now.
     Pinned(bool),
     /// What was found for the words somebody wrote, and which time that was.
-    Tunes(u32, Vec<music::Known>),
+    Tunes(u32, Box<music::Found>),
+    /// How the search could go on.
+    Guesses(u32, Vec<String>),
     /// Songs for the radio.
     Radio(u32, Vec<music::Known>),
     /// What was found for a name that was spoken.

@@ -52,6 +52,10 @@ pub(super) enum Which {
     /// When to wake somebody, and on which days.
     Dawn,
     Days,
+    /// The search on the desktop: how large it is, of what glass, and where.
+    BarSize,
+    BarLook,
+    BarPlace,
     /// Whose Chrome.
     Person,
 }
@@ -84,6 +88,17 @@ pub(super) enum Do {
     Found(usize),
     Radio,
     NoTune,
+    /// Go on with what was guessed, or look for something again, or forget all that was looked for.
+    Guess(usize),
+    Past(usize),
+    NoPast,
+    /// The radio of an artist, an album or a playlist, and a song to be here without playing it.
+    Star(usize),
+    Whole(usize),
+    Take(usize),
+    /// The record or the search of the desktop goes back to its place.
+    DeskHome,
+    BarHome,
     /// Another list, and what is done with one.
     Shelf(Shelf),
     Start(bool),
@@ -215,6 +230,22 @@ impl Field {
     }
 }
 
+/// A letter for a field, or what Ctrl does with one. `own` is the window it is in. Says whether it was for it.
+pub(super) fn write_into(f: &mut Field, own: isize, c: char) -> bool {
+    match c {
+        '\u{1}' => f.all = true,
+        '\u{3}' | '\u{18}' => {
+            if f.all && song::copy_text(own, &f.string()).is_ok() && c == '\u{18}' {
+                f.clear();
+            }
+        }
+        '\u{16}' => f.write(&song::paste_text(own).unwrap_or_default()),
+        _ if !c.is_control() => f.write(&c.to_string()),
+        _ => return false,
+    }
+    true
+}
+
 pub(super) enum What {
     Settings,
     Buttons,
@@ -320,6 +351,9 @@ impl Card {
     /// Turned so that this much of it, from there on, can be seen.
     pub(super) fn reveal(&mut self, y: f32, high: f32) {
         self.scroll = self.scroll.clamp((y + high + 8.0 - self.area.h).max(0.0), (y - TOP - 28.0).max(0.0).max(y + high + 8.0 - self.area.h));
+    }
+    pub(super) fn top(&mut self) {
+        self.scroll = 0.0;
     }
     /// It has a head that stays when the rest is turned.
     fn has_top(&self) -> bool {
@@ -765,9 +799,23 @@ impl Player {
                     all.extend(desk.then(|| switch("tile-cube", 0xaf52de, "Record in 3D", "deskDeep", on("deskDeep", true))));
                     all.extend(desk.then(|| switch("tile-layers", 0x5e5ce6, "Show over windows", "deskOver", over)));
                     all.extend((desk && over).then(|| switch("tile-hand", 0x30b0c7, "Controls over windows", "deskHands", on("deskHands", true))));
+                    all.extend((desk && self.put_at("deskAt").is_some()).then(|| go("move", 0xff9500, "Put the record back", Do::DeskHome)));
                     all
                 },
-                note: "A record on the wallpaper, behind your windows. Put the needle on to play and take it off to pause, turn the record to another part of the song, double-click to keep a moment, and scroll to flick through what you played last. Over windows it keeps clear of their buttons to close, maximize and minimize; without controls every click goes through it.",
+                note: "A record on the wallpaper, behind your windows. Carry it anywhere by the ring around it, or by the arrows that appear beside its buttons; a double-click there sends it back into its corner. Put the needle on to play and take it off to pause, turn the record to another part of the song, double-click to keep a moment, and scroll to flick through what you played last. Over windows it keeps clear of their buttons to close, maximize and minimize; without controls every click goes through it.",
+            },
+            Group {
+                title: "Search on the desktop",
+                cells: {
+                    let bar = on("bar", true);
+                    let mut all = vec![switch("searchIcon", 0x007aff, "Glass search bar", "bar", bar)];
+                    if bar {
+                        all.extend([value("tile-letters", 0x8e8e93, "Size", Which::BarSize), value("tile-drop", 0x32ade6, "Glass", Which::BarLook), value("tile-grid", 0x5856d6, "Place", Which::BarPlace)]);
+                        all.extend(self.put_at("barAt").is_some().then(|| go("move", 0xff9500, "Put the bar back", Do::BarHome)));
+                    }
+                    all
+                },
+                note: "Looks like a part of the wallpaper, behind your windows. Click it and write, and it grows into a card with songs, artists, albums and playlists; Enter plays the first song, Esc closes it. Drag it to any other place.",
             },
             Group {
                 title: "Online",
@@ -776,12 +824,12 @@ impl Player {
                     all.extend(self.writes.then(|| switch("tile-scribe", 0xaf52de, "Write missing lyrics (AI)", "scribe", on("scribe", true))));
                     all
                 },
-                note: "Covers send the names of songs without one to Deezer and YouTube, and for those they do not know a code made of their sound to AcoustID. Lyrics send the artist and title of the songs you play to LRCLIB and YouTube Music, and Arabic ones to Deezer for their other spelling. The search at the top sends what you write to YouTube Music, and to YouTube if little is found there.",
+                note: "Covers send the names of songs without one to Deezer and YouTube, and for those they do not know a code made of their sound to AcoustID. Lyrics send the artist and title of the songs you play to LRCLIB and YouTube Music, and Arabic ones to Deezer for their other spelling. The search sends what you write, also while you write it, to YouTube Music, and to YouTube if little is found there. What you looked for lately stays on this PC.",
             },
             Group {
                 title: "Songs from the web",
-                cells: vec![switch("offline", 0x5ac8fa, "Keep played songs offline", "offline", on("offline", false))],
-                note: "Kept songs play without the internet and begin at once. They need about 1 MB a minute, and are for your own ears only. A right click on a song keeps just that one, or removes it again.",
+                cells: vec![switch("offline", 0x5ac8fa, "Download played songs", "offline", on("offline", false))],
+                note: "Downloaded songs play without the internet and begin at once. They need about 1 MB a minute, stay in Rusty Music, and are for your own ears only. The arrow beside a song in the queue downloads just that one; a tick says that it is here. A right click removes it again.",
             },
             Group {
                 title: "For you",
@@ -866,6 +914,9 @@ impl Player {
             Which::Glass => (own(&["Frosted", "Clear", "Solid"]), self.glass()),
             Which::Sway => (own(&["Off", "Soft", "Strong"]), self.sways()),
             Which::Size => (own(&["Compact", "Regular", "Large"]), (self.prefs.number("size", 1.0) as usize).min(2)),
+            Which::BarSize => (own(&["Small", "Regular", "Wide"]), self.bar_choice("barSize", 1)),
+            Which::BarLook => (own(&["Frosted", "Clear", "Tinted"]), self.bar_choice("barLook", 0)),
+            Which::BarPlace => (own(&["Top", "Middle", "Bottom"]), self.bar_choice("barPlace", 0)),
             Which::Person => (self.library.people.iter().map(|p| p.1.clone()).collect(), self.library.people.iter().position(|p| p.0 == self.library.who).unwrap_or(0)),
         }
     }
@@ -1110,11 +1161,11 @@ impl Player {
         } else {
             all.extend([item("web", format!("Open on {}", t.format()), Act::Web)]);
             all.push(if self.keeper.has(path) {
-                item("offline", "Remove the offline copy", Act::Drop)
-            } else if self.keeper.comes(path) {
-                item("offline", "Stop keeping it offline", Act::Drop)
+                item("offline", "Remove the download", Act::Drop)
+            } else if let Some(part) = self.keeper.comes(path) {
+                item("offline", format!("Stop downloading · {:.0} %", part * 100.0), Act::Drop)
             } else {
-                item("offline", "Keep offline", Act::Keep)
+                item("offline", "Download", Act::Keep)
             });
             all.extend([None, item("path", "Copy the link", Act::CopyPath)]);
         }
@@ -1362,6 +1413,7 @@ impl Player {
                     }
                     "vinyl" => self.no_vinyl = false,
                     "desk" | "deskDeep" | "deskOver" | "deskHands" => self.desk_changed(),
+                    "bar" => self.quest_changed(),
                     "suggest" => {
                         self.thought = None;
                         if !on {
@@ -1401,6 +1453,12 @@ impl Player {
                     Which::Glass => self.prefs.set("glass", GLASS[i]),
                     Which::Sway => self.prefs.set("sway", i),
                     Which::Size => self.prefs.set("size", i),
+                    Which::BarSize => self.prefs.set("barSize", i),
+                    Which::BarLook => self.prefs.set("barLook", i),
+                    Which::BarPlace => {
+                        self.prefs.set("barPlace", i);
+                        self.quest_home();
+                    }
                     Which::Person => {
                         if let Some(who) = self.library.people.get(i).map(|p| p.0.clone()) {
                             self.read_history(who);
@@ -1409,6 +1467,9 @@ impl Player {
                     Which::Sleep => self.fall_asleep(i),
                     Which::Dawn => self.set_dawn(i),
                     Which::Days => self.set_dawn_days(i),
+                }
+                if matches!(which, Which::BarSize | Which::BarLook | Which::BarPlace) {
+                    self.quest_changed();
                 }
                 self.draw_record();
             }
@@ -1549,6 +1610,14 @@ impl Player {
             Do::Found(i) => self.play_found(i),
             Do::Radio => self.play_radio(),
             Do::NoTune => self.clear_tunes(),
+            Do::Guess(i) => self.play_guess(i),
+            Do::Past(i) => self.play_past(i),
+            Do::NoPast => self.forget_words(),
+            Do::Star(i) => self.play_star(i),
+            Do::Whole(i) => self.get_whole(i),
+            Do::Take(i) => self.fetch_found(i),
+            Do::DeskHome => self.desk_home(),
+            Do::BarHome => self.quest_home(),
         }
         (self.dirty, self.fresh) = (true, true);
     }
@@ -1582,10 +1651,13 @@ impl Player {
             }
             Act::First | Act::Last => self.shift(i, act == Act::First),
             Act::Remove => self.take_out(i),
-            Act::Keep => self.keeper.keep(&path),
+            Act::Keep => self.fetch(i),
             Act::Drop => {
-                if self.keeper.forget(&path).is_err() {
-                    self.say("The song is being played");
+                let here = self.keeper.has(&path);
+                self.fetched.remove(&path);
+                match self.keeper.forget(&path) {
+                    Ok(()) => self.say(if here { "The download is removed" } else { "Not downloaded" }),
+                    Err(_) => self.say("The song is being played"),
                 }
             }
             Act::Radio => self.radio_from(i),
@@ -1786,7 +1858,7 @@ impl Player {
             return self.open(What::Words { at, line });
         }
         let song = match self.spot().map(|s| s.1) {
-            Some(Spot::Row(i) | Spot::Remove(i) | Spot::Heart(i)) => Some(i),
+            Some(Spot::Row(i) | Spot::Remove(i) | Spot::Heart(i) | Spot::Keep(i)) => Some(i),
             Some(Spot::Idea(i)) => self.ideas.get(i).and_then(|s| self.files.iter().position(|t| t.path == s.0)),
             Some(Spot::Play) if inside(l.head) => self.now,
             _ if !self.covered() && inside(info) => self.now,
@@ -1895,16 +1967,8 @@ impl Player {
             }
             return;
         };
-        match c {
-            '\u{1}' => f.all = true,
-            '\u{3}' | '\u{18}' => {
-                if f.all && song::copy_text(own, &f.string()).is_ok() && c == '\u{18}' {
-                    f.clear();
-                }
-            }
-            '\u{16}' => f.write(&song::paste_text(own).unwrap_or_default()),
-            _ if !c.is_control() => f.write(&c.to_string()),
-            _ => return,
+        if !write_into(f, own, c) {
+            return;
         }
         self.fresh = true;
         if tune {
@@ -1940,6 +2004,7 @@ impl Player {
             Spot::Close => "Close",
             Spot::Remove(_) if self.shelf == Shelf::Queue => "Remove from the queue",
             Spot::Remove(_) => "Remove from the list",
+            Spot::Keep(_) => "Download",
             Spot::Heart(_) | Spot::Love => "Favourite (H)",
             Spot::Shelves => "Playlists",
             Spot::Do(Do::Start(shuffled)) => ["Play all", "Shuffle"][shuffled as usize],

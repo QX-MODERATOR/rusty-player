@@ -79,6 +79,88 @@ pub fn alike(said: &str, name: &str) -> f32 {
     };
     written.max(heard)
 }
+/// How well one word that is written fits to one of a name: written the same, begun, somewhere in it, with a mistake,
+/// or only sounding like it.
+fn hits(a: &(Vec<char>, Vec<char>), b: &(Vec<char>, Vec<char>)) -> f32 {
+    let (x, y) = (&a.0, &b.0);
+    if x == y {
+        return 1.0;
+    }
+    if y.starts_with(x) {
+        return 0.9;
+    }
+    if y.windows(x.len()).any(|w| w == x) {
+        return if x.len() > 2 { 0.7 } else { 0.45 };
+    }
+    let mut most = 0.0;
+    if x.len() > 3 {
+        // The word may not be whole yet.
+        let begun = &y[..y.len().min(x.len())];
+        let slip = near(x, y).max(near(x, begun) - 0.06);
+        // Two letters that changed places are one mistake, and not two.
+        let mixed = || {
+            let sorted = |s: &[char]| {
+                let mut s = s.to_vec();
+                s.sort_unstable();
+                s
+            };
+            x.len() == y.len() && x[0] == y[0] && sorted(x) == sorted(y)
+        };
+        if slip >= 0.72 {
+            most = slip * 0.65;
+        } else if mixed() {
+            most = 0.55;
+        }
+    }
+    // Hello and Halo sound alike to it, so few sounds only count from one script to the other.
+    let other = x[0].is_ascii() != y[0].is_ascii();
+    let (x, y) = (&a.1, &b.1);
+    let same = match x.len() {
+        0 | 1 => false,
+        2 => other && x == y,
+        _ => y.starts_with(x) || near(x, y) >= 0.75,
+    };
+    if same {
+        most = f32::max(most, 0.55);
+    }
+    most
+}
+fn parts(s: &str) -> Vec<(Vec<char>, Vec<char>)> {
+    words(s).iter().map(|w| (plain(w), sound(w))).filter(|w| !w.0.is_empty()).collect()
+}
+/// How well a song fits to what somebody writes, in any order of the words, with mistakes, in Arabic or Latin letters:
+/// 0 if a word of it is nowhere, else the more the better.
+pub fn rank(written: &str, title: &str, artist: &str) -> f32 {
+    Ranker::new(written).rank(title, artist)
+}
+/// The same for many songs.
+pub struct Ranker(Vec<(Vec<char>, Vec<char>)>);
+impl Ranker {
+    pub fn new(written: &str) -> Ranker {
+        Ranker(parts(written))
+    }
+    pub fn rank(&self, title: &str, artist: &str) -> f32 {
+        let (title, artist) = (parts(title), parts(artist));
+        if self.0.is_empty() {
+            return 0.0;
+        }
+        let (mut sum, mut in_title) = (0.0, 0);
+        for a in &self.0 {
+            let best = |all: &[(Vec<char>, Vec<char>)]| all.iter().map(|b| hits(a, b)).fold(0.0, f32::max);
+            let (t, w) = (best(&title), best(&artist));
+            if t.max(w) == 0.0 {
+                return 0.0;
+            }
+            sum += t.max(w);
+            in_title += usize::from(t >= w);
+        }
+        let n = self.0.len();
+        // A title that begins like this, or is nothing else, was meant more likely.
+        let begins = title.first().is_some_and(|b| hits(&self.0[0], b) >= 0.9);
+        let whole = in_title == n && title.len() == n;
+        sum / n as f32 + if begins { 0.1 } else { 0.0 } + if whole { 0.15 } else { 0.0 }
+    }
+}
 /// The best of these songs: each has a title and an artist. An artist who was asked for has many, and any may come.
 pub fn best<'a>(said: &str, all: impl Iterator<Item = (&'a str, &'a str)>, pick: impl FnOnce(usize) -> usize) -> Option<usize> {
     let said = said.replace(" by ", " ");
@@ -118,6 +200,29 @@ mod tests {
         for (a, b) in [("فيروز", "Eminem"), ("adele", "Coldplay"), ("believer", "Hello"), ("شيرين", "حسين الجسمي")] {
             assert!(alike(a, b) < 0.6, "{a} {b}");
         }
+    }
+    #[test]
+    fn what_is_written_finds_its_song() {
+        let r = |q, t, a| rank(q, t, a);
+        for (q, t, a) in [
+            ("shape ED", "Shape of You", "Ed Sheeran"),
+            ("shpae of you", "Shape of You", "Ed Sheeran"),
+            ("sheran", "Perfect", "Ed Sheeran"),
+            ("fairouz", "نسم علينا الهوى", "فيروز"),
+            ("فيروز", "Nassam Alayna", "Fairuz"),
+            ("معاك", "تملي معاك", "عمرو دياب"),
+            ("amr diab", "تملي معاك", "عمرو دياب"),
+            ("bohem", "Bohemian Rhapsody", "Queen"),
+            ("beyonce", "Halo", "Beyoncé"),
+            ("الاماكن", "الأماكن", "محمد عبده"),
+        ] {
+            assert!(r(q, t, a) > 0.3, "{q} {t} {}", r(q, t, a));
+        }
+        for (q, t, a) in [("shape of water", "Shape of You", "Ed Sheeran"), ("adele", "Yellow", "Coldplay"), ("hello", "Halo", "Beyoncé"), ("شيرين", "البسيط", "حسين الجسمي")] {
+            assert_eq!(r(q, t, a), 0.0, "{q} {t}");
+        }
+        assert!(r("hello", "Hello", "Adele") > r("hello", "Hello Again", "Neil Diamond") && r("hello", "Hello Again", "Neil Diamond") > r("hello", "Say Hello", "Someone"));
+        assert!(r("halo", "Halo", "Beyoncé") > r("halo", "Perfect", "Halo Kids"));
     }
     #[test]
     fn the_right_song_is_found() {

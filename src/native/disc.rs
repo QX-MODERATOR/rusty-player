@@ -273,6 +273,11 @@ pub(super) enum Tell {
     Prev,
     Next,
     Song(PathBuf),
+    /// A hand takes the whole record, moves, lets it go, or sends it back into its corner.
+    Grab,
+    Carry,
+    PutDown,
+    Home,
     Reach(Vec<[f64; 5]>),
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -281,6 +286,8 @@ enum Thing {
     Moment(usize),
     Needle,
     Record,
+    /// The ring around it and the sign beside the keys: there it can be carried away.
+    Handle,
     Key(usize),
 }
 /// What the hand holds.
@@ -299,6 +306,8 @@ enum Grip {
         angle: f32,
         off: f32,
     },
+    /// All of it.
+    Moves,
     None,
 }
 struct Hand {
@@ -426,7 +435,9 @@ pub(super) struct Disc {
     /// Those of the title, of the keys, and of the arm with the ring.
     tones: [Tone; 5],
     toned: Instant,
-    away: bool,
+    away: (bool, bool),
+    /// When the handle was clicked.
+    tapped: Option<Instant>,
     calm: bool,
     seen: bool,
     file: PathBuf,
@@ -442,6 +453,8 @@ pub(super) struct Disc {
     shade: Layer,
     stick: Layer,
     keys: [Layer; 3],
+    /// The sign that it can be carried.
+    grip: Layer,
     talk: ContainerVisual,
     lines: ContainerVisual,
     light: Option<Lit>,
@@ -492,11 +505,19 @@ pub(super) struct Disc {
 }
 
 impl Page for Disc {
-    fn away(&mut self, away: bool) {
+    fn away(&mut self, away: (bool, bool)) {
         self.stir();
         if std::mem::replace(&mut self.away, away) != away && self.song.is_some() {
             // Away from the edge of the screen the light ends softly, not in a line.
             self.shine(600);
+        }
+    }
+    fn sided(&mut self, left: bool) {
+        if std::mem::replace(&mut self.left, left) != left {
+            self.mid = if left { WIDE - MID.0 } else { MID.0 };
+            (self.near, self.hover) = (None, None);
+            self.lay();
+            self.reach();
         }
     }
     fn behind(&mut self, shades: &desk::Shades) {
@@ -528,7 +549,8 @@ impl Disc {
             shades: Default::default(),
             tones: Default::default(),
             toned: now,
-            away: false,
+            away: (false, false),
+            tapped: None,
             calm: false,
             seen: true,
             file,
@@ -543,6 +565,7 @@ impl Disc {
             shade: gfx.layer()?,
             stick: gfx.layer()?,
             keys: [gfx.layer()?, gfx.layer()?, gfx.layer()?],
+            grip: gfx.layer()?,
             talk: part()?,
             lines: part()?,
             light: None,
@@ -605,6 +628,8 @@ impl Disc {
             all.InsertAtTop(&k.visual)?;
             k.visual.SetOpacity(0.86)?;
         }
+        all.InsertAtTop(&d.grip.visual)?;
+        d.grip.visual.SetOpacity(0.0)?;
         all.InsertAtTop(&d.talk)?;
         all.InsertAtTop(&d.lines)?;
         d.root.SetOpacity(0.0)?;
@@ -696,7 +721,7 @@ impl Disc {
             lifted: led,
             playing: self.playing,
             calm: self.calm,
-            away: self.away,
+            away: [self.away.0, self.away.1 && !self.left, self.away.1 && self.left],
             accent: self.accent,
             heat: &self.warm,
             colours: &self.colours,
@@ -943,7 +968,7 @@ impl Disc {
             self.arm.SetRotationAngleInDegrees(self.angle - 90.0)?;
             self.shade.visual.SetOffset(self.px(-0.8, 1.6))?;
             self.fan_box.SetOffset(self.px(self.mid, MID.1))?;
-            for k in &self.keys {
+            for k in self.keys.iter().chain([&self.grip]) {
                 k.visual.SetCenterPoint(self.px(KEY / 2.0, KEY / 2.0))?;
             }
             Ok(())
@@ -1125,6 +1150,14 @@ impl Disc {
             }
         });
     }
+    /// The sign that it can be carried is at the other end of the keys.
+    fn grip_at(&self) -> f32 {
+        if self.left {
+            self.keys_at() + KEY * 3.0
+        } else {
+            self.keys_at() - KEY
+        }
+    }
     fn keys_top(&self) -> f32 {
         if self.shown().is_some_and(|s| s.artist.is_empty()) {
             83.0
@@ -1140,6 +1173,10 @@ impl Disc {
             let _ = k.shadow(5.0 * self.scale, self.tones[i + 1].cast().alpha(0.6), self.scale);
             let _ = k.visual.SetOffset(self.px(self.keys_at() + i as f32 * KEY, self.keys_top()));
         }
+        let tone = self.tones[if self.left { 3 } else { 1 }];
+        let _ = self.grip.paint(KEY, KEY, self.scale, |g| g.icon("move", rect(0.0, 0.0, KEY, KEY).center(19.0, 19.0), self.ink(tone), false));
+        let _ = self.grip.shadow(5.0 * self.scale, tone.cast().alpha(0.6), self.scale);
+        let _ = self.grip.visual.SetOffset(self.px(self.grip_at(), self.keys_top()));
     }
     fn ink(&self, tone: Tone) -> Color {
         tone.say().mix(self.accent, 0.16)
@@ -1160,6 +1197,35 @@ impl Disc {
             self.glide(&v, h!("Scale"), None, Vector3 { X: to, Y: to, Z: 1.0 }, (250, 0), self.soft());
             self.fade(&v, None, if over { 1.0 } else { 0.86 }, 200, 0);
         }
+        self.feel_grip();
+    }
+
+    /// The sign is there while somebody is near.
+    fn feel_grip(&self) {
+        let Ok(v) = self.grip.visual.cast::<Visual>() else { return };
+        let carried = matches!(self.hand, Some(Hand { grip: Grip::Moves, .. }));
+        let (over, near) = (self.hover == Some(Thing::Handle), self.near.is_some() || carried);
+        let to = if carried {
+            0.9
+        } else if over {
+            1.14
+        } else {
+            1.0
+        };
+        self.glide(&v, h!("Scale"), None, Vector3 { X: to, Y: to, Z: 1.0 }, (250, 0), self.soft());
+        self.fade(
+            &v,
+            None,
+            if !near {
+                0.0
+            } else if over || carried {
+                1.0
+            } else {
+                0.7
+            },
+            240,
+            0,
+        );
     }
 
     // The light behind it.
@@ -1178,7 +1244,10 @@ impl Disc {
             for band in [None, Some(0), Some(1), Some(2), Some(3), Some(4)] {
                 let mut px = Vec::with_capacity(CELLS * CELLS * 4);
                 for (i, c) in wall(band, &self.colours).iter().enumerate() {
-                    let soft = if self.away { (((i / CELLS) as f32 / CELLS as f32 * LIGHT - 64.0) / 96.0).clamp(0.0, 1.0) } else { 1.0 };
+                    let x = (i % CELLS) as f32 / CELLS as f32 * LIGHT;
+                    let x = if self.left { LIGHT - x } else { x };
+                    let side = if self.away.1 { ((236.0 - x) / 70.0).clamp(0.0, 1.0) } else { 1.0 };
+                    let soft = side * if self.away.0 { (((i / CELLS) as f32 / CELLS as f32 * LIGHT - 64.0) / 96.0).clamp(0.0, 1.0) } else { 1.0 };
                     let a = c[3] * soft * 255.0;
                     px.extend([(c[2] * a) as u8, (c[1] * a) as u8, (c[0] * a) as u8, a as u8]);
                 }
@@ -1460,7 +1529,11 @@ impl Disc {
                 all.extend((0..self.fan.len()).map(|i| self.place(i)).map(|(x, y)| [self.mid + x - 25.5, MID.1 + y - 25.5, 51.0, 51.0, 25.5]));
             }
             // The arm at rest, the ring, and the buttons.
-            all.extend([[self.mid + 42.0, 8.0, 36.0, 102.0, 6.0], [self.mid - 70.0, MID.1 - 70.0, 140.0, 140.0, 70.0], [self.keys_at(), self.keys_top(), KEY * 3.0, KEY, KEY / 2.0]]);
+            all.extend([
+                [self.mid + 42.0, 8.0, 36.0, 102.0, 6.0],
+                [self.mid - 70.0, MID.1 - 70.0, 140.0, 140.0, 70.0],
+                [self.keys_at().min(self.grip_at()), self.keys_top(), KEY * 4.0, KEY, KEY / 2.0],
+            ]);
         }
         let all: Vec<[f64; 5]> = all.into_iter().map(|b| b.map(|v| v as f64)).collect();
         if all != self.reached {
@@ -1645,6 +1718,7 @@ impl Disc {
         }
         if gone(self.near.flatten()) {
             self.near = None;
+            self.feel_grip();
             self.set_fan();
         }
     }
@@ -1671,6 +1745,9 @@ impl Disc {
         if dx.hypot(dy) <= RADIUS {
             return Some(Thing::Record);
         }
+        if dx.hypot(dy) <= 70.0 || rect(self.grip_at(), self.keys_top(), KEY, KEY).contains(x, y) {
+            return Some(Thing::Handle);
+        }
         let key = rect(self.keys_at(), self.keys_top(), KEY * 3.0, KEY).contains(x, y);
         key.then(|| Thing::Key((((x - self.keys_at()) / KEY) as usize).min(2)))
     }
@@ -1690,6 +1767,7 @@ impl Disc {
             self.write_words();
         }
         self.near = if over.is_some() { Some(None) } else { self.near.map(|_| Some(Instant::now() + Duration::from_millis(700))) };
+        self.feel_grip();
         self.set_fan();
     }
     fn turned_to(&self, x: f32, y: f32) -> Option<f64> {
@@ -1727,7 +1805,12 @@ impl Disc {
             let angle = self.arm_angle();
             grip = Grip::Leads { resting: !self.playing, angle, off: angle - lead(x - self.mid, y - MID.1) };
         }
+        if what == Some(Thing::Handle) {
+            grip = Grip::Moves;
+            self.out.push(Tell::Grab);
+        }
         self.hand = Some(Hand { what, at: (x, y), moved: false, grip });
+        self.feel_grip();
         if matches!(what, Some(Thing::Key(_))) {
             self.feel_keys();
         }
@@ -1735,6 +1818,19 @@ impl Disc {
     fn drag(&mut self, x: f32, y: f32) {
         let Some(mut h) = self.hand.take() else { return self.point(self.thing(x, y)) };
         let begins = !h.moved;
+        if matches!(h.grip, Grip::Moves) {
+            // The window goes with the hand, so the place in it says nothing once it moves.
+            h.moved |= (x - h.at.0).hypot(y - h.at.1) >= 4.0;
+            if h.moved {
+                self.out.push(Tell::Carry);
+            }
+            let first = begins && h.moved;
+            self.hand = Some(h);
+            if first {
+                self.set_fan();
+            }
+            return;
+        }
         if begins && (x - h.at.0).hypot(y - h.at.1) < 4.0 {
             self.hand = Some(h);
             return;
@@ -1771,7 +1867,7 @@ impl Disc {
                 arm = Some(angle_at((goal / self.length) as f32));
                 said = Some(format!("{} / {}", clock(goal), clock(self.length)));
             }
-            Grip::None => (),
+            Grip::Moves | Grip::None => (),
         }
         self.hand = Some(h);
         if let Some(a) = arm {
@@ -1790,6 +1886,14 @@ impl Disc {
     }
     fn up(&mut self, x: f32, y: f32, lost: bool) {
         let Some(h) = self.hand.take() else { return };
+        if matches!(h.grip, Grip::Moves) {
+            // Two clicks send it back.
+            let again = !h.moved && !lost && self.tapped.is_some_and(|t| t.elapsed().as_millis() < 450);
+            self.tapped = (!h.moved && !again).then(Instant::now);
+            self.out.push(if again { Tell::Home } else { Tell::PutDown });
+            self.feel_grip();
+            return self.set_fan();
+        }
         self.lift(false);
         self.feel_keys();
         if h.moved && !matches!(h.grip, Grip::None) {
@@ -1937,11 +2041,12 @@ impl Player {
     /// How often to look where the other windows are.
     pub(super) fn looks(&self) -> Option<Duration> {
         // Of a window that moves it hears sooner.
-        (self.wants_desk() || self.playing).then_some(if self.desk.as_ref().is_some_and(|d| d.turns()) { crate::QUICK } else { crate::LOOK })
+        (self.wants_desk() || self.wants_quest() || self.playing).then_some(if self.desk.as_ref().is_some_and(|d| d.turns()) { crate::QUICK } else { crate::LOOK })
     }
     pub(super) fn look(&mut self, target: &EventLoopWindowTarget<Action>) {
         self.sight = remote::in_sight(self.window.hwnd());
         (self.power, self.rate) = (crate::power::now(), super::pulse::rate());
+        self.look_quest();
         if !self.wants_desk() {
             self.desk = None;
             return;
@@ -1952,8 +2057,8 @@ impl Player {
             if deep && !ready(&self.proxy) {
                 return;
             }
-            let (over, hands) = (self.prefs.on("deskOver", false), self.prefs.on("deskHands", true));
-            match Desk::new(target, over, hands, |w| Disc::new(w.hwnd(), self.gfx.clone(), self.dir.join("loved.json"), deep)) {
+            let how = (self.prefs.on("deskOver", false), self.prefs.on("deskHands", true));
+            match Desk::new(target, how, self.put_at("deskAt"), |w| Disc::new(w.hwnd(), self.gfx.clone(), self.dir.join("loved.json"), deep)) {
                 Ok(d) => self.desk = Some(d),
                 Err(e) => {
                     eprintln!("No record on the desktop {e}");
@@ -1973,6 +2078,25 @@ impl Player {
             }
             d.view.wake(&self.proxy);
         }
+    }
+    /// Where something on the desktop was put.
+    pub(super) fn put_at(&self, name: &str) -> Option<(i32, i32)> {
+        let v = self.prefs.all[name].as_array()?;
+        Some((v.first()?.as_i64()? as i32, v.get(1)?.as_i64()? as i32))
+    }
+    pub(super) fn keep_at(&mut self, name: &str, at: Option<(i32, i32)>) {
+        if self.put_at(name) != at {
+            self.prefs.set(name, at.map_or(Value::Null, |(x, y)| json!([x, y])));
+            self.fresh = true;
+        }
+    }
+    /// The record goes back into its corner.
+    pub(super) fn desk_home(&mut self) {
+        if let Some(d) = &mut self.desk {
+            d.go_home();
+        }
+        self.keep_at("deskAt", None);
+        self.look_at = Instant::now();
     }
     pub(super) fn desk_changed(&mut self) {
         (self.desk, self.desk_failed) = (None, false);
@@ -2040,6 +2164,15 @@ impl Player {
                             self.select(i, true, None);
                         }
                     }
+                    Tell::Grab => drop(self.desk.as_mut().map(|d| d.grab())),
+                    Tell::Carry => drop(self.desk.as_mut().map(|d| d.carry())),
+                    Tell::PutDown => {
+                        if let Some(at) = self.desk.as_mut().map(|d| d.put_down()) {
+                            self.keep_at("deskAt", at);
+                            self.look_at = Instant::now();
+                        }
+                    }
+                    Tell::Home => self.desk_home(),
                     Tell::Reach(_) => (),
                 }
             }

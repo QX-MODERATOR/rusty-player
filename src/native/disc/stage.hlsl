@@ -7,7 +7,7 @@ cbuffer All : register(b0) {
     float4 arm;    // its angle; how far it is lifted; how bright the lamps are; how high the wide light of them is
     float4 sun;    // where the light in the room is
     float4 accent; // and whether there is a cover
-    float4 heat;   // deep notes; high ones; whether the light ends before the upper edge; all together
+    float4 heat;   // deep notes; high ones; where the light ends before an edge (1 above, 2 on the right, 4 on the left); all together
     float4 lamp[48]; // colour, and how strong the wide light is
     float4 tight[12]; // the light close to the record
     float4 kept[24];
@@ -122,7 +122,11 @@ float4 glow(float4 at : SV_Position) : SV_Target {
     }
     // The record keeps it from coming to the front, and the edge of the window shall never be seen.
     float k = arm.z * (0.4 + 0.6 * smoothstep(R * 0.9, R * 1.02, r)) * (1 - smoothstep(HALF * 0.4, HALF * 0.98, r));
-    if (heat.z > 0) k *= saturate((at.y / tile.z - 64) / 96);
+    int ends = (int)round(heat.z);
+    float2 there = (at.xy - tile.xy) / tile.z;
+    if (ends & 1) k *= saturate((there.y - 64) / 96);
+    if (ends & 2) k *= saturate((236 - there.x) / 70);
+    if (ends & 4) k *= saturate((there.x - 64) / 70);
     float white = dot(sum, 0.07);
     float3 seen = pow(1 - exp(-(sum + white) * k), 0.78);
     float a = max(seen.r, max(seen.g, seen.b));

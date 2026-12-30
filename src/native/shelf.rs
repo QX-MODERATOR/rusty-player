@@ -463,6 +463,40 @@ impl Player {
         g.icon("heart", b.center(side, side), quiet.alpha(quiet.a * (1.0 - lit)), false);
         g.icon("heart", b.center(side, side), rgb(PINK).alpha(lit), true);
     }
+    /// The button that fetches a song: an arrow, then a ring that fills, then a tick.
+    pub(super) fn draw_down(&self, g: &Painter, b: Rect, (spot, here, comes): (Spot, bool, Option<f32>), p: Palette, there: f32) {
+        let (warm, side) = (self.warm(spot), 16.0 * self.size_of(spot));
+        let quiet = p.dim.mix(p.accent, warm);
+        let quiet = quiet.alpha(quiet.a * there);
+        if here {
+            let q = side / 2.0;
+            g.circle(b.cx(), b.cy(), q, p.accent.alpha(0.18 * there));
+            g.icon("tick", b.center(side * 0.62, side * 0.62), p.accent.alpha(there), false);
+        } else if let Some(part) = comes {
+            let ring = b.center(side, side);
+            g.stroke(ring, side / 2.0, 1.8, p.track.alpha(p.track.a * there));
+            g.arc(b.cx(), b.cy(), side / 2.0 - 0.9, part.max(0.06), 1.8, p.accent.alpha(there));
+            g.fill(b.center(5.0, 5.0), 1.2, quiet);
+        } else {
+            g.icon("offline", b.center(side, side), quiet, false);
+        }
+    }
+    /// Fetch a song, or say why there is nothing to fetch.
+    pub(super) fn fetch(&mut self, i: usize) {
+        let Some((path, title)) = self.files.get(i).map(|t| (t.path.clone(), t.title.clone())) else { return };
+        if self.keeper.has(&path) {
+            self.say("It is downloaded and plays without the internet. A right click can remove it");
+        } else if self.keeper.comes(&path).is_some() {
+            self.fetched.remove(&path);
+            let _ = self.keeper.forget(&path);
+            self.say("Not downloaded");
+        } else {
+            self.keeper.keep(&path);
+            self.fetched.insert(path);
+            self.say(&format!("Downloading · {title}"));
+        }
+        self.dirty = true;
+    }
     /// The name of the list, which opens the others, and what can be done with all of it.
     pub(super) fn draw_shelf(&self, g: &Painter, inner: Rect, spots: &mut Vec<(Rect, Spot)>) {
         let (p, _) = self.tone();

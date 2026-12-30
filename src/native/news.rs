@@ -114,7 +114,7 @@ impl Player {
     }
     fn busy(&self) -> bool {
         let asks = !unsafe { IsWindowEnabled(HWND(self.window.hwnd() as _)) }.as_bool();
-        self.playing || !self.cards.is_empty() || self.typing || self.down.is_some() || asks || self.desk.as_ref().is_some_and(|d| d.view.held())
+        self.playing || !self.cards.is_empty() || self.typing || self.down.is_some() || asks || self.quest_open() || self.desk.as_ref().is_some_and(|d| d.view.held())
     }
     pub(super) fn welcome(&mut self) {
         let now = env!("CARGO_PKG_VERSION");

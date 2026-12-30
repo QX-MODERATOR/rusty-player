@@ -122,7 +122,8 @@ pub(super) struct Look<'a> {
     pub lifted: bool,
     pub playing: bool,
     pub calm: bool,
-    pub away: bool,
+    /// Where its light has to end before the edge: above, on the right and on the left.
+    pub away: [bool; 3],
     pub accent: Color,
     pub heat: &'a [f32; 5],
     pub colours: &'a [[f32; 3]],
@@ -426,7 +427,7 @@ impl Stage {
         all[2] = [lean.0, lean.1, look.spin.to_radians(), 0.0];
         all[3] = [self.arm.to_radians(), self.lift, self.on, high];
         all[4] = [-120.0 + lean.0 * 260.0, -175.0 - lean.1 * 260.0, 215.0, 0.0];
-        all[6] = [look.heat[0], look.heat[4], look.away as u8 as f32, look.heat.iter().sum::<f32>() / 5.0];
+        all[6] = [look.heat[0], look.heat[4], look.away.iter().enumerate().map(|(i, a)| ((*a as u8) << i) as f32).sum::<f32>(), look.heat.iter().sum::<f32>() / 5.0];
         if self.colours.is_empty() {
             self.colours = look.colours.to_vec();
         }
@@ -550,7 +551,7 @@ mod tests {
             let begun = Instant::now();
             for i in 0..if wait > 0.0 { 3 } else { 90 } {
                 s.last = Instant::now() - Duration::from_millis(16);
-                let look = Look { spin: 40.0 + i as f32, arm, led: false, lifted: false, playing, calm: false, away: false, accent, heat: &heat, colours: &colours };
+                let look = Look { spin: 40.0 + i as f32, arm, led: false, lifted: false, playing, calm: false, away: [false; 3], accent, heat: &heat, colours: &colours };
                 s.draw(&look).unwrap();
             }
             let px = seen(&s);

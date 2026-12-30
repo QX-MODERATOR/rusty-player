@@ -1,6 +1,13 @@
-# Rusty Music 0.1.27 (beta)
+# Rusty Music 0.1.28 (beta)
 
-**Listen together.**
+**A search bar of glass on your desktop.**
+
+- **Search from the desktop:** a bar of glass that looks like a part of the wallpaper, behind your windows. Click it and write, and it grows into a card with what it found; Enter plays the first song, Esc closes it. Drag it anywhere. *Settings → Search on the desktop* has its size, its glass and its place, or turns it off
+- **A better search,** on the desktop and at the top of the window: wider, with your own songs first, then songs, artists, albums and playlists with their pictures, how long each song is, and suggestions while you write. It forgives typing mistakes, and finds your songs whether you write a name in Arabic or in Latin letters. What you looked for lately is kept on your PC until you press *Forget*
+- **The download button works.** The arrow beside a song in the queue only looked like a button: a click played the song. Now it downloads, shows how far it is, and becomes a tick; a click while it downloads stops it. Search results have it too
+- **Move the record on your desktop:** take it at the ring around it, or at the sign beside its buttons, and put it where you like. It stays there. A double-click on the ring sends it back to its corner
+
+Since 0.1.26: **listen together.**
 
 - **The same song at the same moment,** you and a friend, each on your own PC. *Settings → Listen together → Start*, and send the invitation. Your friend copies it and pastes it into the search. Both can choose songs, pause, skip and turn to another part; whoever chose the last song goes on with their own list
 - **Each PC gets the music by itself.** Songs from YouTube and Spotify just play. For a file of yours, your friend hears the same song from YouTube, or their own file if they have it. What you heard together is kept in a list

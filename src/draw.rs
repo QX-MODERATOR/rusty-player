@@ -65,6 +65,11 @@ impl Rect {
     pub fn offset(&self, dx: f32, dy: f32) -> Rect {
         rect(self.x + dx, self.y + dy, self.w, self.h)
     }
+    /// What holds both.
+    pub fn around(&self, o: Rect) -> Rect {
+        let (x, y) = (self.x.min(o.x), self.y.min(o.y));
+        Rect { x, y, w: self.right().max(o.right()) - x, h: self.bottom().max(o.bottom()) - y }
+    }
     pub fn center(&self, w: f32, h: f32) -> Rect {
         rect(self.cx() - w / 2.0, self.cy() - h / 2.0, w, h)
     }
@@ -75,6 +80,7 @@ pub fn icon(name: &str) -> &'static str {
     match name {
         "heart" => "M12 20.500C5 15.500 3 12 3 8.800C3 6 5 4 7.500 4C9.500 4 11 5 12 6.800C13 5 14.500 4 16.500 4C19 4 21 6 21 8.800C21 12 19 15.500 12 20.500Z",
         "playlist" => "M3 6h14M3 12h9M3 18h7M18 11v8M14 15h8",
+        "move" => "M12 3v18M3 12h18M9.500 5.500 12 3l2.500 2.500M9.500 18.500 12 21l2.500-2.500M5.500 9.500 3 12l2.500 2.500M18.500 9.500 21 12l-2.500 2.500",
         "plus" => "M12 5v14M5 12h14",
         "chart" => "M5 20v-6M12 20V5M19 20V10",
         "mic" => "M12 3q3 0 3 3v5q0 3-3 3q-3 0-3-3V6q0-3 3-3ZM6 11q0 6 6 6q6 0 6-6M12 17v4M9 21h6",

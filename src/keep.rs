@@ -2,7 +2,7 @@
 //! the number they have there. One after the other is fetched, in the background.
 use crate::{online, sound::Tried, tube, web, Action};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -34,11 +34,13 @@ pub fn video(song: &Path) -> Tried<String> {
     }
 }
 
+type Coming = Arc<Mutex<HashMap<String, f32>>>;
+
 pub struct Keeper {
     dir: PathBuf,
-    /// Those that are here, by the names of their files, and those that are on their way.
+    /// Those that are here, by the names of their files, and how much there is of those that are on their way.
     here: HashSet<String>,
-    coming: Arc<Mutex<HashSet<String>>>,
+    coming: Coming,
     ask: Sender<PathBuf>,
 }
 impl Keeper {
@@ -53,19 +55,23 @@ impl Keeper {
             let _ = fs::remove_file(folder(dir).join(n));
         }
         let (ask, asked) = channel::<PathBuf>();
-        let (dir, coming) = (dir.to_owned(), Arc::<Mutex<HashSet<String>>>::default());
+        let (dir, coming) = (dir.to_owned(), Coming::default());
         let (d, c) = (dir.clone(), coming.clone());
         std::thread::spawn(move || {
             let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
             for song in asked {
                 let Some(n) = name(&song) else { continue };
                 // Somebody may have thought better of it.
-                let still = || c.lock().unwrap().contains(&n);
-                if !still() {
+                let still = |part: f32| {
+                    let there = c.lock().unwrap().get_mut(&n).map(|p| *p = part).is_some();
+                    let _ = tell.send_event(Action::Keeping);
+                    there
+                };
+                if !still(0.0) {
                     continue;
                 }
                 let done = fetch(&d, &song, &n, &still);
-                let wanted = c.lock().unwrap().remove(&n);
+                let wanted = c.lock().unwrap().remove(&n).is_some();
                 let gone = match done {
                     Ok(()) if wanted => None,
                     Ok(()) => {
@@ -83,12 +89,13 @@ impl Keeper {
     pub fn has(&self, song: &Path) -> bool {
         name(song).is_some_and(|n| self.here.contains(&n))
     }
-    pub fn comes(&self, song: &Path) -> bool {
-        name(song).is_some_and(|n| self.coming.lock().unwrap().contains(&n))
+    /// How much of it is here, if it is on its way.
+    pub fn comes(&self, song: &Path) -> Option<f32> {
+        name(song).and_then(|n| self.coming.lock().unwrap().get(&n).copied())
     }
     pub fn keep(&self, song: &Path) {
         if let Some(n) = name(song).filter(|n| !self.here.contains(n)) {
-            if self.coming.lock().unwrap().insert(n) {
+            if self.coming.lock().unwrap().insert(n, 0.0).is_none() {
                 let _ = self.ask.send(song.into());
             }
         }
@@ -107,7 +114,7 @@ impl Keeper {
         Ok(())
     }
 }
-fn fetch(dir: &Path, song: &Path, name: &str, still: &dyn Fn() -> bool) -> Tried<()> {
+fn fetch(dir: &Path, song: &Path, name: &str, still: &dyn Fn(f32) -> bool) -> Tried<()> {
     let id = video(song)?;
     let to = folder(dir);
     fs::create_dir_all(&to)?;
@@ -122,4 +129,23 @@ fn fetch(dir: &Path, song: &Path, name: &str, still: &dyn Fn() -> bool) -> Tried
 pub fn another(song: &Path) -> Option<String> {
     let (_, id) = web::of(song)?;
     online::other(&song.file_stem()?.to_string_lossy(), id).ok().flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// `RUSTY_TOOLS` is a folder with `tools`.
+    #[test]
+    #[ignore = "asks YouTube"]
+    fn songs_are_kept() {
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let dir = PathBuf::from(std::env::var("RUSTY_TOOLS").unwrap());
+        for (service, id, name) in
+            [(web::YOUTUBE, "YQHsXMglC9A", "Adele - Hello"), (web::YOUTUBE, "JGwWNGJdvx8", "Ed Sheeran - Shape of You"), (web::SPOTIFY, "7qiZfU4dY1lWllzX7mPBI3", "Ed Sheeran - Perfect")]
+        {
+            let song = web::path(service, id, name);
+            let (t, n) = (std::time::Instant::now(), self::name(&song).unwrap());
+            println!("{name} {:?} {:.1} s", fetch(&dir, &song, &n, &|_| true).map(|()| file(&dir, &song).unwrap().metadata().unwrap().len()).map_err(|e| e.to_string()), t.elapsed().as_secs_f32());
+        }
+    }
 }

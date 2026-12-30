@@ -356,7 +356,7 @@ impl Shared {
             ("GET", "/art") => self.art(a.get("video")).unwrap_or_else(gone),
             ("GET", "/words") => self.ask(Order::Words).map_or_else(gone, Answer::from),
             ("GET", "/cover") => self.cover(a.get("song"), a.get("side").parse().unwrap_or(96)).unwrap_or_else(gone),
-            ("GET", "/find") if !a.get("q").trim().is_empty() => match music::find(a.get("q").trim()) {
+            ("GET", "/find") if !a.get("q").trim().is_empty() => match music::search(a.get("q").trim()).map(|f| f.songs) {
                 Ok(all) => {
                     let told = json!(all
                         .iter()

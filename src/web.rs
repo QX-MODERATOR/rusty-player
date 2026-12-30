@@ -109,6 +109,11 @@ pub fn title(page: &str) -> String {
     }
 }
 
+/// Whether both are the same song of the web, whatever it is called.
+pub fn same(a: &Path, b: &Path) -> bool {
+    of(a).is_some_and(|a| Some(a) == of(b))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

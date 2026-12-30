@@ -23,15 +23,16 @@ use windows::{
         Graphics::{
             Dwm::{DwmFlush, DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_CLOAKED, DWMWA_EXCLUDED_FROM_PEEK, DWMWA_EXTENDED_FRAME_BOUNDS},
             Gdi::{
-                CombineRgn, CreateCompatibleBitmap, CreateCompatibleDC, CreateRectRgn, CreateRoundRectRgn, DeleteDC, DeleteObject, GetDC, GetDIBits, GetMonitorInfoW, MonitorFromWindow, ReleaseDC,
-                ScreenToClient, SelectObject, SetStretchBltMode, SetWindowRgn, StretchBlt, BITMAPINFO, BITMAPINFOHEADER, COLORONCOLOR, DIB_RGB_COLORS, MONITORINFO, MONITOR_DEFAULTTOPRIMARY, RGN_OR,
-                SRCCOPY,
+                CombineRgn, CreateCompatibleBitmap, CreateCompatibleDC, CreateRectRgn, CreateRoundRectRgn, DeleteDC, DeleteObject, GetDC, GetDIBits, GetMonitorInfoW, MonitorFromPoint,
+                MonitorFromRect, MonitorFromWindow, ReleaseDC, ScreenToClient, SelectObject, SetStretchBltMode, SetWindowRgn, StretchBlt, BITMAPINFO, BITMAPINFOHEADER, COLORONCOLOR, DIB_RGB_COLORS,
+                MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, RGN_OR, SRCCOPY,
             },
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             Accessibility::{SetWinEventHook, HWINEVENTHOOK},
             Controls::WM_MOUSELEAVE,
+            HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
             Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT},
             WindowsAndMessaging::*,
         },
@@ -54,8 +55,10 @@ static INSIDE: AtomicBool = AtomicBool::new(false);
 
 /// What is drawn in the window.
 pub trait Page {
-    /// Whether it is away from the upper edge of the screen.
-    fn away(&mut self, away: bool);
+    /// Whether it is away from the upper edge of the screen, and from the one beside it.
+    fn away(&mut self, away: (bool, bool));
+    /// It is on the left half of the screen, with its words to the right of it, or the other way round.
+    fn sided(&mut self, left: bool);
     /// How bright it is behind it.
     fn behind(&mut self, shades: &Shades);
     /// So many pixels are one unit now.
@@ -80,10 +83,14 @@ pub struct Desk<P: Page> {
     pub aside: bool,
     /// It fades away to come back in front of others, or behind them.
     turns: bool,
-    /// Not at the upper edge of the screen, if the page was told.
-    away: Option<bool>,
-    /// In the left corner, where the icons do not begin.
+    /// Not at the upper edge of the screen or at the one beside it, if the page was told.
+    away: Option<(bool, bool)>,
+    /// On the left half, as in Arabic, where the icons do not begin there.
     left: bool,
+    /// Where the middle of the record was put, in pixels of the screen, if not in the corner.
+    home: Option<(i32, i32)>,
+    /// How far the middle is from the hand that carries it.
+    held: Option<(i32, i32)>,
     behind: Arc<Behind>,
     glide: Glide,
 }
@@ -120,6 +127,17 @@ pub fn mouse(window: isize) -> Option<(i32, i32)> {
     let mut p = POINT::default();
     unsafe { GetCursorPos(&mut p).ok().filter(|_| ScreenToClient(HWND(window as _), &mut p).as_bool()) };
     (p != POINT::default()).then_some((p.x, p.y))
+}
+/// Where the pointer is on the screen.
+pub fn hand() -> Option<(i32, i32)> {
+    // To try it without the mouse of whoever sits there: two numbers in a file.
+    if let Some(f) = std::env::var_os("RUSTY_HAND").filter(|_| cfg!(debug_assertions)) {
+        let text = std::fs::read_to_string(f).ok()?;
+        let (x, y) = text.trim().split_once(' ')?;
+        return Some((x.parse().ok()?, y.parse().ok()?));
+    }
+    let mut p = POINT::default();
+    unsafe { GetCursorPos(&mut p) }.ok().map(|()| (p.x, p.y))
 }
 extern "system" fn touched(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let hand = |what, by| {
@@ -231,6 +249,31 @@ pub fn left() -> bool {
 fn mirrored(h: HWND) -> bool {
     WINDOW_EX_STYLE(unsafe { GetWindowLongW(h, GWL_EXSTYLE) } as u32).contains(WS_EX_LAYOUTRTL)
 }
+/// How bright the screen is there, as so many points from 0 to 1.
+fn points(r: &RECT, wide: usize, high: usize) -> Option<Vec<f32>> {
+    let mut px = vec![[0u8; 4]; wide * high];
+    let (w, h) = (wide as i32, high as i32);
+    let read = unsafe {
+        let screen = GetDC(None);
+        let (dc, all) = (CreateCompatibleDC(Some(screen)), CreateCompatibleBitmap(screen, w, h));
+        let old = SelectObject(dc, all.into());
+        SetStretchBltMode(dc, COLORONCOLOR);
+        let done = StretchBlt(dc, 0, 0, w, h, Some(screen), r.left, r.top, r.right - r.left, r.bottom - r.top, SRCCOPY).as_bool();
+        SelectObject(dc, old);
+        let head = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() };
+        let mut info = BITMAPINFO { bmiHeader: head, ..Default::default() };
+        let lines = GetDIBits(dc, all, 0, h as u32, Some(px.as_mut_ptr() as _), &mut info, DIB_RGB_COLORS);
+        let _ = (DeleteObject(all.into()), DeleteDC(dc), ReleaseDC(None, screen));
+        done && lines == h
+    };
+    read.then(|| px.iter().map(|p| (p[0] as f32 * 0.07 + p[1] as f32 * 0.72 + p[2] as f32 * 0.21) / 255.).collect())
+}
+/// How bright most of it is there. What is written on it counts little.
+pub fn bright(r: &RECT) -> Option<f32> {
+    let mut all = points(r, 40, 6)?;
+    all.sort_by(f32::total_cmp);
+    all.get(all.len() / 2).copied()
+}
 /// How bright the screen is where the record is: one point for every five units, row by row, from 0 to 1.
 #[derive(Clone, Default)]
 pub struct Shades(Vec<f32>);
@@ -243,22 +286,7 @@ impl Shades {
         if let Some(n) = std::env::var_os("RUSTY_BEHIND").filter(|_| cfg!(debug_assertions)).and_then(|f| std::fs::read_to_string(f).ok()?.trim().parse::<usize>().ok()) {
             return Some(Shades((0..Self::W * Self::H).map(|i| (i % Self::W < n) as u8 as f32).collect()));
         }
-        let mut px = vec![[0u8; 4]; Self::W * Self::H];
-        let (w, h) = (Self::W as i32, Self::H as i32);
-        let read = unsafe {
-            let screen = GetDC(None);
-            let (dc, all) = (CreateCompatibleDC(Some(screen)), CreateCompatibleBitmap(screen, w, h));
-            let old = SelectObject(dc, all.into());
-            SetStretchBltMode(dc, COLORONCOLOR);
-            let done = StretchBlt(dc, 0, 0, w, h, Some(screen), r.left, r.top, r.right - r.left, r.bottom - r.top, SRCCOPY).as_bool();
-            SelectObject(dc, old);
-            let head = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() };
-            let mut info = BITMAPINFO { bmiHeader: head, ..Default::default() };
-            let lines = GetDIBits(dc, all, 0, h as u32, Some(px.as_mut_ptr() as _), &mut info, DIB_RGB_COLORS);
-            let _ = (DeleteObject(all.into()), DeleteDC(dc), ReleaseDC(None, screen));
-            done && lines == h
-        };
-        read.then(|| Shades(px.iter().map(|p| (p[0] as f32 * 0.07 + p[1] as f32 * 0.72 + p[2] as f32 * 0.21) / 255.).collect()))
+        points(r, Self::W, Self::H).map(Shades)
     }
     /// Whether enough has changed to look at it anew.
     fn other(&self, old: &Shades) -> bool {
@@ -285,6 +313,33 @@ impl Shades {
             !(at(0.3) < 0.45 && at(0.5) < 0.6)
         } else {
             at(0.7) > 0.55 && at(0.5) > 0.4
+        }
+    }
+}
+/// Put these right above the wallpaper, the first one in front.
+pub fn sink<const N: usize>(all: [HWND; N]) {
+    let Some(desk) = wallpaper() else { return };
+    unsafe {
+        let above = |h: HWND| GetWindow(h, GW_HWNDPREV).unwrap_or_default();
+        // What others laid on the wallpaper may be below it, or both would push each other away for ever.
+        let mut next = above(desk);
+        while !next.is_invalid() && !all.contains(&next) && frame(next).is_none() {
+            next = above(next);
+        }
+        let right = next == all[N - 1] && (1..N).all(|i| above(all[i]) == all[i - 1]);
+        if right {
+            return;
+        }
+        let mut under = above(desk);
+        while all.contains(&under) {
+            under = above(under);
+        }
+        if under.is_invalid() {
+            under = HWND_TOP;
+        }
+        for h in all {
+            let _ = SetWindowPos(h, Some(under), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOMOVE | SWP_NOSIZE);
+            under = h;
         }
     }
 }
@@ -410,15 +465,18 @@ impl Spring {
         (self.at - to).abs() < 0.5 && self.speed.abs() < 10.
     }
 }
-/// Where the window is to be from the top of the screen, or that it is to be gone. A thread takes it there, in step
+/// Where the window is to be on the screen, or that it is to be gone. A thread takes it there, in step
 /// with the screen.
-struct Glide {
+pub struct Glide {
     window: isize,
     to: Arc<Mutex<Way>>,
 }
 #[derive(Default)]
 struct Way {
+    left: i32,
     top: i32,
+    /// It follows a hand, which must not wait.
+    held: bool,
     shown: bool,
     /// How much of it can be seen, up to 255.
     alpha: f64,
@@ -427,30 +485,31 @@ struct Way {
     moving: bool,
 }
 impl Glide {
-    fn new(window: HWND) -> Glide {
+    pub fn new(window: HWND) -> Glide {
         Glide { window: window.0 as _, to: Arc::default() }
     }
     fn alpha(&self) -> f64 {
         self.to.lock().unwrap().alpha
     }
-    fn stop(&self) {
+    pub fn stop(&self) {
         let mut way = self.to.lock().unwrap();
         way.turn += 1;
         way.moving = false;
     }
-    fn to(&self, top: Option<i32>) {
+    pub fn to(&self, at: Option<(i32, i32)>, held: bool) {
         let mut way = self.to.lock().unwrap();
-        way.shown = top.is_some();
-        way.top = top.unwrap_or(way.top);
+        way.shown = at.is_some();
+        way.held = held;
+        (way.left, way.top) = at.unwrap_or((way.left, way.top));
         let mut r = RECT::default();
         let _ = unsafe { GetWindowRect(HWND(self.window as _), &mut r) };
-        if way.moving || r.top == way.top && way.alpha == if way.shown { 255. } else { 0. } {
+        if way.moving || (r.left, r.top) == (way.left, way.top) && way.alpha == if way.shown { 255. } else { 0. } {
             return;
         }
         way.moving = true;
         way.turn += 1;
         let (window, to, turn) = (self.window, self.to.clone(), way.turn);
-        let (mut y, mut alpha) = (Spring { at: r.top as f64, speed: 0. }, Spring { at: way.alpha, speed: 0. });
+        let (mut x, mut y, mut alpha) = (Spring { at: r.left as f64, speed: 0. }, Spring { at: r.top as f64, speed: 0. }, Spring { at: way.alpha, speed: 0. });
         std::thread::spawn(move || {
             let window = HWND(window as _);
             let mut last = Instant::now();
@@ -465,18 +524,20 @@ impl Glide {
                 }
                 let time = last.elapsed().as_secs_f64().min(0.05);
                 last = Instant::now();
-                let (top, full) = (way.top as f64, if way.shown { 255. } else { 0. });
-                y.go(top, 9., time);
+                let (left, top, full) = (way.left as f64, way.top as f64, if way.shown { 255. } else { 0. });
+                let pull = if way.held { 42. } else { 9. };
+                x.go(left, pull, time);
+                y.go(top, pull, time);
                 alpha.go(full, 14., time);
-                let done = y.rests(top) && alpha.rests(full);
+                let done = x.rests(left) && y.rests(top) && alpha.rests(full);
                 if done {
-                    (y.at, alpha.at) = (top, full);
+                    (x.at, y.at, alpha.at) = (left, top, full);
                 }
                 way.alpha = alpha.at.clamp(0., 255.);
                 way.moving = !done;
                 // The window belongs to another thread, which may wait for this one: it is only told.
                 unsafe {
-                    let _ = SetWindowPos(window, None, way_left(window), y.at.round() as i32, 0, 0, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOZORDER | SWP_NOSIZE | SWP_ASYNCWINDOWPOS);
+                    let _ = SetWindowPos(window, None, x.at.round() as i32, y.at.round() as i32, 0, 0, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOZORDER | SWP_NOSIZE | SWP_ASYNCWINDOWPOS);
                     let _ = SetLayeredWindowAttributes(window, COLORREF(0), way.alpha.round() as u8, LWA_ALPHA);
                     if done && !way.shown {
                         let _ = ShowWindowAsync(window, SW_HIDE);
@@ -489,17 +550,42 @@ impl Glide {
         });
     }
 }
-fn way_left(window: HWND) -> i32 {
-    let mut r = RECT::default();
-    let _ = unsafe { GetWindowRect(window, &mut r) };
-    r.left
+/// The part of the screen that windows can use, and how large things are there: of the one with this point, or the
+/// first.
+pub fn screen(at: Option<(i32, i32)>) -> (RECT, f64) {
+    unsafe {
+        let m = MonitorFromPoint(at.map_or(POINT::default(), |(x, y)| POINT { x, y }), if at.is_some() { MONITOR_DEFAULTTONEAREST } else { MONITOR_DEFAULTTOPRIMARY });
+        let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(m, &mut i);
+        let (mut x, mut y) = (96, 96);
+        let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut x, &mut y);
+        (i.rcWork, x as f64 / 96.)
+    }
+}
+/// The middle of the record in its window, in pixels.
+fn middle(left: bool, scale: f64) -> (i32, i32) {
+    let x = if left { SIZE.0 - SPOTS[0].0 } else { SPOTS[0].0 };
+    ((x * scale).round() as i32, (SPOTS[0].1 * scale).round() as i32)
+}
+/// Where the window is if the middle of the record is there: within the area, but the light may end below it.
+fn spot(home: Option<(i32, i32)>, left: bool, area: &RECT, scale: f64) -> RECT {
+    let (w, h) = ((SIZE.0 * scale).round() as i32, (SIZE.1 * scale).round() as i32);
+    let (x, y) = match home {
+        None => (if left { area.left } else { area.right - w }, area.top),
+        Some(at) => {
+            let (mx, my) = middle(left, scale);
+            let low = area.bottom - (h - (45. * scale) as i32);
+            ((at.0 - mx).clamp(area.left, (area.right - w).max(area.left)), (at.1 - my).clamp(area.top, low.max(area.top)))
+        }
+    };
+    RECT { left: x, top: y, right: x + w, bottom: y + h }
 }
 
 impl<P: Page> Desk<P> {
     pub fn new<E: Into<Box<dyn std::error::Error>>>(
         target: &EventLoopWindowTarget<Action>,
-        over: bool,
-        hands: bool,
+        (over, hands): (bool, bool),
+        home: Option<(i32, i32)>,
         page: impl FnOnce(&Window) -> Result<P, E>,
     ) -> Result<Desk<P>, Box<dyn std::error::Error>> {
         let window = WindowBuilder::new()
@@ -544,6 +630,8 @@ impl<P: Page> Desk<P> {
         watch_behind(show, behind.clone());
         let mut desk = Desk {
             left,
+            home,
+            held: None,
             behind,
             view,
             window,
@@ -560,6 +648,7 @@ impl<P: Page> Desk<P> {
             away: None,
             glide: Glide::new(show),
         };
+        desk.view.sided(left);
         desk.look();
         watch_windows(desk.behind.clone());
         Ok(desk)
@@ -584,6 +673,63 @@ impl<P: Page> Desk<P> {
             SetWindowRgn(self.input, Some(all), false);
         }
     }
+    /// Whether the light has to end before the window does, for the screen goes on there.
+    fn edges(&mut self, at: &RECT) {
+        let screen = unsafe {
+            let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let _ = GetMonitorInfoW(MonitorFromRect(at, MONITOR_DEFAULTTONEAREST), &mut i);
+            i.rcMonitor
+        };
+        let away = (at.top > screen.top, if self.left { at.left > screen.left } else { at.right < screen.right });
+        if self.away != Some(away) {
+            self.away = Some(away);
+            self.view.away(away);
+            self.shades();
+        }
+    }
+    /// A hand takes it.
+    pub fn grab(&mut self) {
+        let mut r = RECT::default();
+        let _ = unsafe { GetWindowRect(HWND(self.window.hwnd() as _), &mut r) };
+        let (x, y) = middle(self.left, self.scale);
+        self.held = hand().map(|hand| (r.left + x - hand.0, r.top + y - hand.1));
+    }
+    /// The hand moves.
+    pub fn carry(&mut self) {
+        let (Some(off), Some(hand)) = (self.held, hand()) else { return };
+        let at = (hand.0 + off.0, hand.1 + off.1);
+        self.home = Some(at);
+        let r = spot(self.home, self.left, &screen(self.home).0, self.scale);
+        unsafe {
+            let flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOZORDER | SWP_NOSIZE;
+            let _ = SetWindowPos(self.input, None, r.left, r.top, 0, 0, flags);
+        }
+        self.glide.to(Some((r.left, r.top)), true);
+        self.edges(&r);
+    }
+    /// The hand lets it go. Says where it stays; near its corner it goes back there.
+    pub fn put_down(&mut self) -> Option<(i32, i32)> {
+        if self.held.take().is_some() {
+            if let Some(h) = self.home {
+                let (area, scale) = screen(self.home);
+                let (x, y) = middle(self.left, scale);
+                // Where it really is, and not beyond the edge.
+                let r = spot(self.home, self.left, &area, scale);
+                let at = (r.left + x, r.top + y);
+                let (first, _) = screen(None);
+                let corner = spot(None, left(), &first, scale);
+                let (cx, cy) = middle(left(), scale);
+                let near = (corner.left + cx - h.0) as f64;
+                let near = near.hypot((corner.top + cy - h.1) as f64) < 44. * scale;
+                self.home = (!near).then_some(at);
+            }
+        }
+        self.home
+    }
+    /// Back into its corner.
+    pub fn go_home(&mut self) {
+        (self.home, self.held) = (None, None);
+    }
     pub fn turns(&self) -> bool {
         self.turns
     }
@@ -597,13 +743,21 @@ impl<P: Page> Desk<P> {
     /// Says whether it can be seen, if that has changed.
     pub fn look(&mut self) -> Option<bool> {
         let show = HWND(self.window.hwnd() as _);
-        let scale = self.window.primary_monitor().map_or(1., |m| m.scale_factor());
+        if self.held.is_some() {
+            return None;
+        }
         unsafe {
-            let mut area = RECT::default();
-            let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut area as *mut _ as _), Default::default());
+            let (area, scale) = screen(self.home);
+            let left = self.home.map_or_else(left, |h| h.0 < (area.left + area.right) / 2);
+            // Turned round only while nobody sees it.
+            let round = left != self.left;
+            if round && (!IsWindowVisible(show).as_bool() || self.glide.alpha() == 0.) {
+                self.left = left;
+                self.view.sided(left);
+                self.away = None;
+            }
             let (w, h) = ((SIZE.0 * scale).round() as i32, (SIZE.1 * scale).round() as i32);
-            let from = if self.left { area.left } else { area.right - w };
-            let corner = RECT { left: from, top: area.top, right: from + w, bottom: area.top + h };
+            let corner = spot(self.home, self.left, &area, scale);
             let mut under = None;
             let place = if self.aside {
                 None
@@ -622,10 +776,10 @@ impl<P: Page> Desk<P> {
             };
             // From the front to the back, or the other way, it goes unseen.
             let hidden = !IsWindowVisible(show).as_bool();
-            let turns = self.over && under.is_some() != self.under && !hidden && place.is_some();
+            let turns = (left != self.left || self.over && under.is_some() != self.under) && !hidden && place.is_some();
             if turns && self.glide.alpha() > 0. {
                 let _ = ShowWindow(self.input, SW_HIDE);
-                self.glide.to(None);
+                self.glide.to(None, false);
                 self.turns = true;
                 return None;
             }
@@ -636,7 +790,7 @@ impl<P: Page> Desk<P> {
                 if !std::mem::replace(&mut self.out, true) {
                     // Clicks belong to what is below at once.
                     let _ = ShowWindow(self.input, SW_HIDE);
-                    self.glide.to(None);
+                    self.glide.to(None, false);
                 }
                 return std::mem::replace(&mut self.seen, false).then_some(false);
             };
@@ -650,20 +804,16 @@ impl<P: Page> Desk<P> {
             put(self.input);
             let mut now = RECT::default();
             let _ = GetWindowRect(show, &mut now);
-            // Up and down it glides. Anything else is another screen, or the first time.
-            let far = now.left != wanted.left || now.right != wanted.right || now.bottom - now.top != h;
+            // It glides wherever it is sent. Only on another screen, or the first time, it is there at once.
+            let far = now.right - now.left != w || now.bottom - now.top != h || self.glide.alpha() == 0.;
             if far || !IsWindowVisible(show).as_bool() {
                 self.glide.stop();
                 put(show);
             }
             self.out = false;
             self.behind.out.store(false, Relaxed);
-            self.glide.to(Some(wanted.top));
-            if self.away != Some(wanted.top > 0) {
-                self.away = Some(wanted.top > 0);
-                self.view.away(wanted.top > 0);
-                self.shades();
-            }
+            self.glide.to(Some((wanted.left, wanted.top)), false);
+            self.edges(&wanted);
             if scale != self.scale {
                 self.scale = scale;
                 self.view.scaled(scale);
@@ -688,22 +838,8 @@ impl<P: Page> Desk<P> {
                         let _ = SetWindowPos(o, Some(HWND_TOPMOST), 0, 0, 0, 0, flags | SWP_NOMOVE | SWP_NOSIZE);
                     }
                 }
-            } else if let Some(desk) = wallpaper() {
-                let above = |h: HWND| GetWindow(h, GW_HWNDPREV).unwrap_or_default();
-                // What others laid on the wallpaper may be below it, or both would push each other away for ever.
-                let mut next = above(desk);
-                while !next.is_invalid() && next != show && next != self.input && frame(next).is_none() {
-                    next = above(next);
-                }
-                if next != show || above(show) != self.input {
-                    let mut under = above(desk);
-                    while under == show || under == self.input {
-                        under = above(under);
-                    }
-                    let flags = flags | SWP_NOMOVE | SWP_NOSIZE;
-                    let _ = SetWindowPos(self.input, Some(if under.is_invalid() { HWND_TOP } else { under }), 0, 0, 0, 0, flags);
-                    let _ = SetWindowPos(show, Some(self.input), 0, 0, 0, 0, flags);
-                }
+            } else {
+                sink([self.input, show]);
             }
             let side = |x: f64| if self.left { SIZE.0 - x } else { x };
             let there = |(x, y): (f64, f64)| WindowFromPoint(POINT { x: wanted.left + (side(x) * scale) as i32, y: wanted.top + (y * scale) as i32 }) == self.input;
@@ -777,6 +913,24 @@ mod tests {
         let area = r(0, 0, 1000, 800);
         assert!(fills(&r(-8, -8, 1008, 808), &area) && fills(&r(500, 0, 1000, 800), &area));
         assert!(!fills(&r(40, 100, 800, 700), &area) && !fills(&r(500, 0, 1000, 400), &area));
+    }
+    #[test]
+    fn it_stays_where_it_is_put() {
+        let area = RECT { left: 0, top: 0, right: 1920, bottom: 1032 };
+        let of = |home, left| spot(home, left, &area, 1.);
+        assert_eq!(of(None, false), RECT { left: 1460, top: 0, right: 1920, bottom: 270 });
+        assert_eq!(of(None, true).left, 0);
+        for (home, left) in [((1000, 500), false), ((400, 500), true)] {
+            let (r, m) = (of(Some(home), left), middle(left, 1.));
+            assert_eq!((r.left + m.0, r.top + m.1), home);
+        }
+        // Not beyond the edges.
+        let r = of(Some((5000, 5000)), false);
+        assert_eq!((r.right, r.top), (1920, 1032 - 225));
+        assert_eq!((of(Some((-50, -50)), true).left, of(Some((-50, -50)), true).top), (0, 0));
+        // On a second screen to the left of the first.
+        let r = spot(Some((-900, 300)), true, &RECT { left: -1920, top: 0, right: 0, bottom: 1080 }, 1.);
+        assert_eq!(r.left + 86, -900);
     }
     #[test]
     fn it_is_never_on_the_buttons_of_a_window() {

@@ -129,7 +129,7 @@ impl Inside {
             lifted: false,
             playing: self.playing,
             calm: self.calm,
-            away: false,
+            away: [false; 3],
             accent: self.accent,
             heat: &self.warm,
             colours: &self.colours,

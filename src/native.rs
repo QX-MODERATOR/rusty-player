@@ -12,6 +12,7 @@ mod mates;
 mod motion;
 mod news;
 mod pulse;
+pub mod quest;
 mod radio;
 mod rest;
 mod shelf;
@@ -130,6 +131,8 @@ enum Spot {
     Idea(usize),
     Remove(usize),
     Heart(usize),
+    /// Fetch a song of the web, to have it here.
+    Keep(usize),
     /// The heart of the song that is on.
     Love,
     /// Another list.
@@ -431,6 +434,8 @@ struct Player {
     /// A song the pointer rests on, and since when.
     rests: Option<(PathBuf, Instant)>,
     keeper: Keeper,
+    /// Those somebody pressed the button for, and wants to hear about.
+    fetched: std::collections::HashSet<PathBuf>,
     /// On battery, and whether Windows saves power then.
     power: power::Power,
     blended: bool,
@@ -497,6 +502,9 @@ struct Player {
     grooves: Option<Rc<Vec<f32>>>,
     /// The record on the desktop, when to look at the other windows again, and whether this one can be seen.
     desk: Option<crate::desk::Desk<Disc>>,
+    /// The search on the desktop.
+    quest: Option<quest::Quest>,
+    quest_failed: bool,
     desk_failed: bool,
     look_at: Instant,
     sight: bool,
@@ -1587,7 +1595,8 @@ impl Player {
                 let r = rect(list.x + 14.0 * (1.0 - there), list.y + y - scroll, list.w, ROW);
                 let on = me.now == Some(*i);
                 let (warm, off, held) = (me.warm(Spot::Row(*i)), me.warm(Spot::Remove(*i)), me.warm(Spot::Heart(*i)));
-                let (under, lit) = (warm.max(off).max(held), me.lit(Spot::Row(*i), on));
+                let fetch = me.warm(Spot::Keep(*i));
+                let (under, lit) = (warm.max(off).max(held).max(fetch), me.lit(Spot::Row(*i), on));
                 let faint = |c: Color| c.alpha(c.a * there);
                 g.fill(r, 10.0, p.card.alpha(p.card.a * under * (1.0 - lit)));
                 if on {
@@ -1609,18 +1618,20 @@ impl Player {
                 if let Some(b) = cover {
                     g.image(b, pic, 8.0, clear * there);
                 }
-                let (here, comes) = (me.keeper.has(&t.path), me.keeper.comes(&t.path));
+                let (web, here, comes) = (web::of(&t.path).is_some(), me.keeper.has(&t.path), me.keeper.comes(&t.path));
                 let end = r.right() - if takes { 32.0 } else { 4.0 };
+                // One of the web can be fetched, always at the same place.
+                let down = rect(end - 26.0, r.cy() - 14.0, 26.0, 28.0);
+                let end = if web { end - 26.0 } else { end };
+                if web {
+                    let there = there * if here || comes.is_some() { 1.0 } else { 0.55 + 0.45 * under.max(lit) };
+                    me.draw_down(g, down, (Spot::Keep(*i), here, comes), p, there);
+                }
                 // The heart takes its room when it is there.
                 let heart = rect(end - 26.0, r.cy() - 14.0, 26.0, 28.0);
                 let loved = me.loves(*i);
                 let room = 26.0 * me.lit(Spot::Heart(*i), loved).max(under);
-                let mark = room + if here || comes { 20.0 } else { 0.0 };
-                if here || comes {
-                    let col = p.dim.mix(p.accent, here as u8 as f32);
-                    g.icon("offline", rect(end - room - 18.0, r.cy() - 7.5, 15.0, 15.0), faint(col.alpha(col.a * if here { 0.9 } else { 0.45 })), false);
-                }
-                let words = rect(pic.right() + 8.0, r.y, end - pic.right() - 12.0 - mark, ROW);
+                let words = rect(pic.right() + 8.0, r.y, end - pic.right() - 12.0 - room, ROW);
                 let two = !t.artist.is_empty();
                 let title = rect(words.x, words.y + if two { 6.0 } else { 0.0 }, words.w, if two { 18.0 } else { ROW });
                 g.text(&t.title, title, style(13.0, 600, faint(p.text.mix(p.accent, lit))));
@@ -1640,6 +1651,9 @@ impl Player {
                     spots.push((rect(r.x, top, r.w, end - top), Spot::Row(*i)));
                     let seen = |x: Rect| rect(x.x, x.y.max(list.y), x.w, (x.bottom().min(list.bottom()) - x.y.max(list.y)).max(0.0));
                     spots.push((seen(heart), Spot::Heart(*i)));
+                    if web {
+                        spots.push((seen(down), Spot::Keep(*i)));
+                    }
                     if takes {
                         spots.push((seen(x), Spot::Remove(*i)));
                     }
@@ -2012,6 +2026,7 @@ impl Player {
             Spot::Row(i) => self.play_row(i),
             Spot::Remove(i) => self.take_out(i),
             Spot::Heart(i) => self.love(i),
+            Spot::Keep(i) => self.fetch(i),
             Spot::Love => {
                 if let Some(i) = self.now {
                     self.love(i);
@@ -2242,7 +2257,7 @@ impl Player {
             return self.turn_card(by);
         }
         match self.spot().map(|s| s.1) {
-            Some(Spot::Row(_) | Spot::Remove(_) | Spot::Heart(_) | Spot::List) => self.scroll = (self.scroll - by).max(0.0),
+            Some(Spot::Row(_) | Spot::Remove(_) | Spot::Heart(_) | Spot::Keep(_) | Spot::List) => self.scroll = (self.scroll - by).max(0.0),
             Some(Spot::Volume | Spot::Mute) => self.set_volume(self.volume + by.signum() * 0.05),
             _ if self.lyrics_on() && self.words_in(&self.places()).contains(self.pointer.0, self.pointer.1) => {
                 self.leaf = (self.leaf - by).max(0.0);
@@ -2513,7 +2528,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
     let events = EventLoopBuilder::<Action>::with_user_event()
         .with_msg_hook(move |m| {
             let m = unsafe { &*(m as *const MSG) };
-            if m.message == WM_CHAR {
+            if m.message == WM_CHAR && !quest::is(m.hwnd) {
                 hears.borrow_mut().push((m.wParam.0 as u16, (m.lParam.0 >> 16) as u8));
             } else if (WM_LBUTTONDOWN..=WM_RBUTTONUP).contains(&m.message) {
                 feels.set((m.lParam.0 as i16, (m.lParam.0 >> 16) as i16));
@@ -2690,6 +2705,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
         drawn: None,
         rests: None,
         keeper: Keeper::new(&dir, proxy.clone()),
+        fetched: Default::default(),
         power: power::now(),
         blended: false,
         failures: 0,
@@ -2747,6 +2763,8 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
         overview: None,
         grooves: None,
         desk: None,
+        quest: None,
+        quest_failed: false,
         desk_failed: false,
         look_at: Instant::now(),
         sight: true,
@@ -2850,13 +2868,18 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                     p.news.touch();
                     p.touch_desk(what, by);
                 }
+                Action::Quest(what) => {
+                    p.news.touch();
+                    p.feel_quest(what);
+                }
                 Action::Searching(folders, songs) => p.searching(folders, songs),
                 Action::Searched(which, songs, time) => p.searched(&which, songs, time),
                 Action::Recalled(people, who, what) => p.recalled(people, who, what),
                 Action::Checked(i, music) => p.checked(i, music),
                 Action::CheckedAll => p.checked_all(),
-                Action::Tunes(turn, all) => p.tunes_came(turn, all),
-                Action::TuneArt(turn, i, bytes) => p.tune_art(turn, i, &bytes),
+                Action::Tunes(turn, all) => p.tunes_came(turn, *all),
+                Action::Guesses(turn, all) => p.guesses_came(turn, all),
+                Action::TuneArt(turn, i, picture) => p.tune_art(turn, i, picture),
                 Action::Linked(Some(song)) => p.open_files(vec![song]),
                 Action::Linked(None) => p.say("Nothing was found"),
                 Action::News(what) => p.news_came(what),
@@ -2928,13 +2951,24 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                 Action::Words(path, None) if p.track().is_some_and(|t| t.path == path) => p.write_words(),
                 Action::Kept(path, gone) => {
                     match &gone {
-                        None => p.keeper.came(&path),
+                        None => {
+                            p.keeper.came(&path);
+                            if p.fetched.remove(&path) {
+                                let name = p.files.iter().find(|t| t.path == path).map_or_else(String::new, |t| format!(" · {}", t.title));
+                                p.say(&format!("Downloaded{name}"));
+                            }
+                        }
                         Some(e) => {
                             eprintln!("Cannot keep a song {e}");
-                            p.say("This song could not be kept offline");
+                            p.fetched.remove(&path);
+                            p.say("This song could not be downloaded. Please try again");
                         }
                     }
                     (p.dirty, p.fresh) = (true, true);
+                }
+                Action::Keeping => {
+                    p.again(1 << ROWS);
+                    p.fresh |= !p.cards.is_empty();
                 }
                 Action::Writes => {
                     (p.writes, p.fresh) = (true, true);
@@ -3065,7 +3099,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                         p.fade(&v, None, 0.0, 220);
                     }
                 }
-                if p.looks().is_some_and(|_| p.look_at <= Instant::now()) || p.desk.is_some() && !p.wants_desk() {
+                if p.looks().is_some_and(|_| p.look_at <= Instant::now()) || p.desk.is_some() && !p.wants_desk() || p.quest.is_some() && !p.wants_quest() {
                     p.look(target);
                     p.look_at = Instant::now() + p.looks().unwrap_or(crate::LOOK);
                 }
@@ -3102,7 +3136,9 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                 }
                 if p.fresh || p.moving.get() || p.alive.get() & 1 << CARDS != 0 {
                     p.draw_cards();
+                    p.draw_quest();
                 }
+                p.run_quest();
                 if p.quit {
                     *flow = ControlFlow::Exit;
                 } else {
@@ -3117,9 +3153,11 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                         p.tip_at,
                         p.rests.as_ref().map(|r| r.1),
                         p.tunes.due,
+                        p.tunes.hint,
                         soon,
                         look,
                         p.news_due(),
+                        p.quest_due(),
                         p.rest_due(),
                         p.library.offer,
                         p.dawn_due(),

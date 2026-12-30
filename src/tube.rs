@@ -315,13 +315,13 @@ pub fn song(dir: PathBuf, id: String) -> sound::Open {
     })
 }
 
-/// All of a song, to be kept. `still`: whether somebody wants it.
-pub fn whole(dir: &Path, id: &str, to: &mut fs::File, still: &dyn Fn() -> bool) -> Tried<()> {
+/// All of a song, to be kept. `still` is told how much is there, and says whether somebody wants it.
+pub fn whole(dir: &Path, id: &str, to: &mut fs::File, still: &dyn Fn(f32) -> bool) -> Tried<()> {
     let (mut p, size, first) = ready(id).map_or_else(|| good(dir, id), Ok)?;
     to.write_all(&first)?;
     let (mut at, mut tries) = (first.len() as u64, 0);
     while at < size {
-        if !still() {
+        if !still(at as f32 / size as f32) {
             return Err("nobody wants it".into());
         }
         match part(&p.url, at, (2 * PIECE).min(size - at)) {
