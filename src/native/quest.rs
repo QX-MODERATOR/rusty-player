@@ -164,6 +164,10 @@ type Hold = ((i32, i32), (f32, f32), bool);
 /// All that the picture of the bar depends on.
 type Painted = (bool, u32, u64, (f32, f32), usize, bool);
 
+/// To try it while somebody else writes at this PC: it does not take the keys.
+fn quiet() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("RUSTY_QUIET").is_some()
+}
 fn watch(all: Arc<Behind>) {
     // To try it without a bright wallpaper.
     if cfg!(debug_assertions) && std::env::var_os("RUSTY_BRIGHT").is_some() {
@@ -498,8 +502,10 @@ impl Player {
         (q.open, q.shuts, q.scroll) = (true, None, 0.0);
         unsafe {
             // Whoever clicked here wants to write here.
-            let _ = SetForegroundWindow(q.window);
-            let _ = SetFocus(Some(q.window));
+            if !quiet() {
+                let _ = SetForegroundWindow(q.window);
+                let _ = SetFocus(Some(q.window));
+            }
             let _ = SetWindowPos(q.window, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
         self.fresh = true;
@@ -623,7 +629,7 @@ impl Player {
                 }
                 self.look_at = Instant::now();
             }
-            Feel::Blur => self.shut_quest(),
+            Feel::Blur if !quiet() => self.shut_quest(),
             Feel::Wheel(by) if q.open => {
                 q.scroll = (q.scroll - by as f32 / 120.0 * ROW * 1.5).clamp(0.0, (q.high - q.plate.map_or(0.0, |p| p.0.h - TOP)).max(0.0));
                 self.fresh = true;
