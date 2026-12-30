@@ -79,7 +79,9 @@ impl Player {
         if words == self.tunes.words {
             return;
         }
-        if words.starts_with("https://") && self.follow(&words) {
+        // One that is written letter by letter may not be whole yet; that takes Enter.
+        let pasted = words.chars().count() > self.tunes.words.chars().count() + 8;
+        if pasted && words.starts_with("https://") && self.follow(&words) {
             return self.end_tunes();
         }
         let t = &mut self.tunes;
@@ -190,6 +192,13 @@ impl Player {
     pub(super) fn tune_key(&mut self, key: &Key) {
         match key {
             Key::Escape => self.end_tunes(),
+            Key::Enter if self.tunes.words.starts_with("https://") => {
+                if self.follow(&self.tunes.words.clone()) {
+                    self.end_tunes();
+                } else {
+                    self.say("That is no link to YouTube or Spotify");
+                }
+            }
             Key::Enter => match self.over {
                 Some(Spot::Do(act @ (Do::Own(_) | Do::Found(_)))) if self.tunes.led => self.perform(act),
                 _ if self.tunes.asks => self.tunes.first = true,
@@ -282,7 +291,7 @@ impl Player {
         g.icon("searchIcon", rect(b.x + 12.0, b.cy() - 8.0, 16.0, 16.0), if t.asks { p.accent } else { p.dim }, false);
         let line = rect(b.x + 38.0, b.y, b.w - 76.0, b.h);
         if t.field.string().is_empty() {
-            g.text("Search songs", line.offset(3.0, 0.0), style(14.5, 400, p.dim));
+            g.text("Search songs, or paste a link", line.offset(3.0, 0.0), style(14.5, 400, p.dim));
         } else {
             let x = rect(b.right() - 30.0, b.cy() - 11.0, 22.0, 22.0);
             let spot = Spot::Do(Do::NoTune);

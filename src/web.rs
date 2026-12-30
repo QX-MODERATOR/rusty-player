@@ -69,6 +69,24 @@ pub fn place(url: &str) -> Option<Place<'_>> {
         _ => None,
     }
 }
+/// A list of songs that an address leads to: its service, what it is, and its number there.
+pub fn list(url: &str) -> Option<(&'static str, &'static str, String)> {
+    let (host, rest) = url.trim().strip_prefix("https://")?.split_once('/')?;
+    let (path, query) = rest.split('#').next()?.split_once('?').unwrap_or((rest, ""));
+    let plain = |id: &&str| id.len() >= 10 && id.len() < 80 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    match host {
+        "www.youtube.com" | "m.youtube.com" | "youtube.com" | "music.youtube.com" if path == "playlist" => {
+            let id = query.split('&').find_map(|p| p.strip_prefix("list=")).filter(plain)?;
+            Some((YOUTUBE, "playlist", id.to_owned()))
+        }
+        "open.spotify.com" => {
+            let mut parts = path.split('/').skip_while(|p| p.starts_with("intl-"));
+            let kind = ["playlist", "album"].into_iter().find(|k| parts.clone().next() == Some(k))?;
+            valid(SPOTIFY, parts.nth(1)?).map(|_| (SPOTIFY, kind, path.rsplit('/').next().unwrap_or_default().to_owned())).filter(|l| valid(SPOTIFY, &l.2).is_some())
+        }
+        _ => None,
+    }
+}
 /// The name in the title of a page, without what the site and the browser add to it: `(3) A song - YouTube`.
 pub fn title(page: &str) -> String {
     let t = page.trim();
@@ -117,6 +135,25 @@ mod tests {
         assert_eq!(place("https://open.spotify.com/episode/7qiZfU4dY1lWllzX7mPBI3"), Some(Place::Podcast));
         for no in ["https://www.youtube.com/", "https://www.youtube.com/watch?v=short", "https://evil.example/watch?v=dQw4w9WgXcQ", "https://open.spotify.com/album/x", "", "https://x"] {
             assert_eq!(place(no), None, "{no}");
+        }
+    }
+    #[test]
+    fn lists_have_addresses_too() {
+        let (y, s) = ("PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI", "37i9dQZF1DXcBWIGoYBM5M");
+        for host in ["www.youtube.com", "music.youtube.com"] {
+            assert_eq!(list(&format!("https://{host}/playlist?list={y}&si=x")), Some((YOUTUBE, "playlist", y.into())));
+        }
+        assert_eq!(list(&format!("https://open.spotify.com/playlist/{s}?si=1")), Some((SPOTIFY, "playlist", s.into())));
+        assert_eq!(list(&format!("https://open.spotify.com/intl-de/album/{s}")), Some((SPOTIFY, "album", s.into())));
+        // A song out of a list is that song.
+        for no in [
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PLFgquLnL59alCl_2TQvOiD5",
+            "https://www.youtube.com/playlist",
+            "https://open.spotify.com/album/x",
+            "https://open.spotify.com/playlist",
+            "https://evil.example/playlist?list=PLFgquLnL59alC",
+        ] {
+            assert_eq!(list(no), None, "{no}");
         }
     }
     #[test]

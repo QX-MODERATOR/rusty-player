@@ -1,6 +1,13 @@
-# Rusty Music 0.1.25 (beta)
+# Rusty Music 0.1.26 (beta)
 
-**A radio of any artist.**
+**Rusty plays what you ask for.**
+
+- **Rusty, play…** waits for the name. You can pause before it and say *play* with an Arabic accent, such as رستي بلاي حسين الجسمي. If the name was not understood, or nothing was found, Rusty asks *Which song?* and you only say the name, instead of the last song going on. *Rusty, play* alone still goes on with a paused song. Microphones that take out the noise between words no longer cut your request off
+- **Wake up with music:** *Settings → Morning* plays your queue at a time you choose, once or on certain days, and gets louder over a minute. Rusty Music has to be running, also closed beside the clock. It asks Windows to wake a sleeping PC
+- **Your year in music:** how long you listened, and your songs and artists, as a picture to save or share. *Settings → For you*
+- **Bring your playlists:** paste the link of a public playlist or album from Spotify, or a playlist from YouTube, into the search. It becomes a playlist here. Paste it again later, and what is new is added. Spotify shows the first 100 songs of a list
+
+Since 0.1.24: **a radio of any artist.**
 
 - **Radio:** *Rusty, play Fairuz* now goes on with more and more of Fairuz, and of others who go well with her, until you stop it. Write the name of an artist into the search on the PC or the phone and choose *Fairuz radio*, or right-click any song and choose *Start a radio* for songs like it. *Rusty, more like this* does the same for the song that plays. It is a list of its own, so your queue stays as it is
 - **Rusty understands more Arabic:** with *Rusty, play…* switched on, the larger model also checks the commands. That helps above all over music, and what was no command is ignored more often. Everyday wordings work too, such as رستي، وطّي الصوت or رستي، غيّر الأغنية

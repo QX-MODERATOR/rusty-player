@@ -2780,6 +2780,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                 Action::Add(files) => p.add(files),
                 Action::Say(what) => p.say(&what),
                 Action::Dawn => p.dawn_near(),
+                Action::Listed(all) => p.list_came(all),
                 Action::Film => p.film_ready(),
                 Action::Studied(path, all) => p.studied(path, all),
                 Action::Frame => {

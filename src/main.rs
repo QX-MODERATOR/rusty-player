@@ -302,6 +302,8 @@ enum Action {
     Sound(sound::Heard),
     /// A few words for the user.
     Say(String),
+    /// The songs of a list that a link leads to, with its name.
+    Listed(Option<(String, Vec<PathBuf>)>),
     /// It is nearly morning.
     Dawn,
     /// What a whole file looks like, and how much louder it has to be.

@@ -102,6 +102,8 @@ pub(super) enum Do {
     Lines(bool),
     CopyQuote,
     KeepQuote,
+    /// A playlist from another place.
+    Link,
     /// A look back, and at the year after or before.
     Years,
     Year(bool),
@@ -1475,6 +1477,10 @@ impl Player {
             Do::Lines(more) => self.more_lines(more),
             Do::CopyQuote => self.copy_quote(),
             Do::KeepQuote => self.keep_quote(),
+            Do::Link => {
+                self.open_tunes();
+                self.say("Paste the link of a playlist from YouTube or Spotify");
+            }
             Do::Years => self.open_year(),
             Do::Year(later) => self.other_year(later),
             Do::CopyLine(i) => {

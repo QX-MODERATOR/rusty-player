@@ -3,8 +3,10 @@
 use crate::{
     alike::{alike, best},
     online::{self, get, post_json, Tried},
+    web,
 };
 use serde_json::{json, Value};
+use std::path::PathBuf;
 
 const MUSIC: &str = "https://music.youtube.com/youtubei/v1/";
 /// Only songs, not videos or albums.
@@ -113,6 +115,49 @@ pub fn station(seed: &Seed, dice: usize) -> Tried<Vec<Known>> {
     found.retain(|k| there.insert(k.id.clone()) && there.insert(online::words(k.title.split(['(', '[']).next().unwrap_or_default()).concat() + "|" + &online::words(&k.artist).concat()));
     Ok(found)
 }
+/// So many songs of a list are taken, a hundred at a time.
+const PAGES: usize = 20;
+/// One row of a list there. Songs that are gone have no number any more.
+fn row(v: &Value) -> Option<(String, String)> {
+    let mut rows = v["flexColumns"].as_array()?.iter().map(|c| runs(&c["musicResponsiveListItemFlexColumnRenderer"]["text"]));
+    let (title, artist) = (rows.next()?, rows.next().unwrap_or_default());
+    let id = v["playlistItemData"]["videoId"].as_str().or_else(|| all(v, "videoId").first()?.as_str())?;
+    // Videos often say it all in their title.
+    Some((id.to_owned(), if artist.is_empty() || title.contains(" - ") { title } else { format!("{artist} - {title}") }))
+}
+/// The page that Spotify makes for other sites has the songs in it, a hundred at the most.
+fn spotify(page: &str) -> Option<(String, Vec<PathBuf>)> {
+    let (_, rest) = page.split_once("id=\"__NEXT_DATA__\"")?;
+    let data: Value = serde_json::from_str(rest.split_once('>')?.1.split_once("</script>")?.0).ok()?;
+    let of = &data["props"]["pageProps"]["state"]["data"]["entity"];
+    let one = |t: &Value| {
+        let id = t["uri"].as_str()?.strip_prefix("spotify:track:")?;
+        let (title, who) = (t["title"].as_str()?, t["subtitle"].as_str().unwrap_or_default().replace('\u{a0}', " "));
+        Some(web::path(web::SPOTIFY, id, &if who.is_empty() { title.to_owned() } else { format!("{who} - {title}") })).filter(|p| web::of(p).is_some())
+    };
+    Some((of["name"].as_str().unwrap_or_default().to_owned(), of["trackList"].as_array()?.iter().filter_map(one).collect()))
+}
+/// The name of a list there, and its songs.
+pub fn list((service, kind, id): (&str, &str, &str)) -> Tried<(String, Vec<PathBuf>)> {
+    if service == web::SPOTIFY {
+        let page = get(&format!("https://open.spotify.com/embed/{kind}/{id}"))?;
+        return spotify(&String::from_utf8_lossy(&page)).ok_or_else(|| "Spotify does not show this list".into());
+    }
+    let mut page = ask("browse", false, json!({"browseId": format!("VL{id}")}))?;
+    let name = all(&page, "musicResponsiveHeaderRenderer").first().map(|h| runs(&h["title"])).unwrap_or_default();
+    let mut songs = vec![];
+    for n in 1.. {
+        songs.extend(all(&page, "musicResponsiveListItemRenderer").into_iter().filter_map(row).map(|(id, name)| web::path(web::YOUTUBE, &id, &name)).filter(|p| web::of(p).is_some()));
+        let next = all(&page, "continuationCommand").first().and_then(|c| c["token"].as_str()).map(str::to_owned);
+        let Some(next) = next.filter(|_| n < PAGES) else { break };
+        // It is not to be hurried.
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        // What there is so far is better than nothing.
+        let Ok(more) = ask("browse", false, json!({"continuation": next})) else { break };
+        page = more;
+    }
+    Ok((name, songs))
+}
 pub fn songs(q: &str) -> Tried<Vec<Known>> {
     Ok(known(&ask("search", false, json!({"query": q, "params": SONGS}))?, 8))
 }
@@ -168,6 +213,16 @@ mod tests {
         let k = &known(&page, 8)[0];
         assert_eq!((&k.id[..], &k.title[..], &k.artist[..], k.long), ("abc", "Demons", "Imagine Dragons", 178.0));
         assert!(art(&Known { art: Some("https://evil.example/a.ggpht.com".into()), ..k.clone() }).is_none());
+    }
+    #[test]
+    fn lists_are_read() {
+        let col = |t: &str| json!({"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": t}]}}});
+        let of = |title: &str, who: &str| row(&json!({"flexColumns": [col(title), col(who)], "playlistItemData": {"videoId": "dQw4w9WgXcQ"}})).unwrap().1;
+        assert_eq!((of("Hello", "Adele"), of("Adele - Hello (Video)", "AdeleVEVO")), ("Adele - Hello".into(), "Adele - Hello (Video)".into()));
+        assert!(row(&json!({"flexColumns": [col("Deleted video")]})).is_none());
+        let page = r#"<script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"state":{"data":{"entity":{"name":"Mine","trackList":[{"uri":"spotify:track:7qiZfU4dY1lWllzX7mPBI3","title":"Hi","subtitle":"A,\u00a0B"},{"uri":"spotify:episode:7qiZfU4dY1lWllzX7mPBI3","title":"Talk"}]}}}}}}</script>"#;
+        assert_eq!(spotify(page), Some(("Mine".into(), vec![web::path(web::SPOTIFY, "7qiZfU4dY1lWllzX7mPBI3", "A, B - Hi")])));
+        assert_eq!(spotify("<html>"), None);
     }
     #[test]
     fn two_and_then_one() {

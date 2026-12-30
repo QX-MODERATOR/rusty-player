@@ -425,6 +425,15 @@ impl Player {
     }
     /// Play the song behind a link; false if it is none.
     pub(super) fn follow(&mut self, text: &str) -> bool {
+        if let Some((service, kind, id)) = web::list(text) {
+            self.say(if kind == "album" { "Getting the album…" } else { "Getting the playlist…" });
+            let tell = self.proxy.clone();
+            thread::spawn(move || {
+                let all = crate::music::list((service, kind, &id)).map_err(|e| eprintln!("Cannot get the list {e}")).ok();
+                let _ = tell.send_event(Action::Listed(all));
+            });
+            return true;
+        }
         let Some((service, id)) = linked(text) else { return false };
         self.say("Following the link…");
         let tell = self.proxy.clone();

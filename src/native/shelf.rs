@@ -316,6 +316,29 @@ impl Player {
         self.keep_lists();
         self.say(&if has { format!("Taken out of {name}") } else { format!("Added to {name}") });
     }
+    /// The songs of a list at YouTube or Spotify. If it is here already, only what is new is added.
+    pub(super) fn list_came(&mut self, all: Option<(String, Vec<PathBuf>)>) {
+        let Some((name, songs)) = all.filter(|a| !a.1.is_empty()) else { return self.say("This playlist cannot be read. Is it public?") };
+        let name: String = name.trim().chars().take(80).collect();
+        let n = self.lists.make(if name.is_empty() { "Playlist" } else { &name });
+        let s = Shelf::Own(n);
+        let before = self.lists.songs(s).map_or(0, Vec::len);
+        for p in &songs {
+            self.lists.put(s, p);
+        }
+        let new = self.lists.songs(s).map_or(0, Vec::len) - before;
+        self.keep_lists();
+        self.lies.take();
+        self.show_shelf(s);
+        self.dirty = true;
+        let name = self.shelf_name(s);
+        self.say(&match new {
+            0 => format!("{name} is here already"),
+            1 => format!("1 new song in {name}"),
+            n if before > 0 => format!("{n} new songs in {name}"),
+            n => format!("{name}, {n} songs"),
+        });
+    }
     /// A new playlist with one song, or into the one that has this name already.
     pub(super) fn make_list(&mut self, name: &str, path: Option<&Path>) {
         let name: String = name.trim().chars().take(80).collect();
@@ -391,6 +414,7 @@ impl Player {
         all.push(None);
         all.extend((0..self.lists.own().len()).map(|i| one("playlist", Shelf::Own(i))));
         all.push(Some(Item::new("plus", "New playlist…", Do::Name(None))));
+        all.push(Some(Item::new("web", "From a link…", Do::Link)));
         all
     }
     pub(super) fn menu_into(&self, path: &Path) -> Vec<Option<Item>> {
