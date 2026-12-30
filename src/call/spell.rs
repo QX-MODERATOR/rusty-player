@@ -73,26 +73,51 @@ pub enum Meant {
     Song(String),
     Do(Say),
 }
-fn meant(rows: &[f32], phrases: &Phrases, guess: Option<Say>) -> Option<Meant> {
-    let (name, say) = (wanted(&written(rows)), phrases.find(rows, guess));
-    // "Play …" may have a command in it that is only the end of a name.
-    match (name, say) {
+fn meant(rows: &[f32], phrases: &Phrases, guess: Option<Say>, name: bool) -> Option<Meant> {
+    let text = written(rows);
+    match (wanted(&text, name), phrases.find(rows, guess)) {
+        // "Play …" may have a command in it that is only the end of a name.
         (Some(_), Some(s @ (Say::Like | Say::Shuffle))) => Some(Meant::Do(s)),
         (Some(n), _) => Some(Meant::Song(n)),
-        (None, s) => s.map(Meant::Do),
+        (None, Some(s)) => Some(Meant::Do(s)),
+        // Somebody was asked which song, and says only that.
+        (None, None) if name => Some(text).filter(|t| t.chars().count() > 1).map(Meant::Song),
+        (None, None) => after_play(&text, name).filter(|r| r.trim().is_empty()).map(|_| Meant::Do(Say::Play)),
     }
 }
 
-/// What shall be played, out of all that was said.
-fn wanted(text: &str) -> Option<String> {
+/// "Play" as people say it whose language has no such word: bli, belay, بلاي. Only right after the name, as it could be
+/// anything elsewhere.
+fn plays(word: &str) -> bool {
+    let bare = |s: &str, v: &str| s.chars().filter(|c| !v.contains(*c)).collect::<String>();
+    let latin = word.starts_with(['b', 'p']) && word.chars().count() <= 6 && ["bl", "pl"].contains(&&bare(word, "aeiouy")[..]);
+    let arabic = word.starts_with('ب') && word.chars().count() <= 5 && bare(word, "ايى") == "بل";
+    latin || arabic || ["شاغل", "شغل", "شغلي", "شغيل"].contains(&word)
+}
+/// What comes after "play", out of all that was said. It is empty if nothing does. `name`: whether it should be only
+/// the name of a song, which may begin with something like it.
+fn after_play(text: &str, name: bool) -> Option<&str> {
+    let mut at = 0;
+    for (n, w) in text.split(' ').enumerate().take(4) {
+        at += w.len() + 1;
+        // Its own name may be cut off.
+        if (n > 0 || !name) && plays(w) {
+            return Some(text.get(at..).unwrap_or(""));
+        }
+    }
     let start = |w: &str| text.find(w).filter(|i| text[..*i].chars().count() <= 24).map(|i| i + w.len());
-    let rest = &text[["play", "plac", "شغيل", "شغل", "شغ"].into_iter().find_map(start)?..];
+    let rest = &text[["play", "plac", "بلاي", "شغيل", "شغل", "شغ"].into_iter().find_map(start)?..];
     // "Playing" is said about music, not to a player.
     if rest.starts_with("ing") {
         return None;
     }
     // "Played", "place": it only sounded so.
-    let mut rest = ["ed ", "e ", "d ", "ي ", " لي "].into_iter().find_map(|e| rest.strip_prefix(e)).unwrap_or(rest).trim();
+    Some(["ed ", "e ", "d ", "ي "].into_iter().find_map(|e| rest.strip_prefix(e)).unwrap_or(rest))
+}
+/// What shall be played, if that was said.
+fn wanted(text: &str, name: bool) -> Option<String> {
+    let rest = after_play(text, name)?;
+    let mut rest = rest.strip_prefix(" لي ").unwrap_or(rest).trim();
     for w in ["the song ", "song "] {
         rest = rest.strip_prefix(w).unwrap_or(rest).trim();
     }
@@ -179,7 +204,7 @@ fn unpack(from: impl Read, to: &Path) -> Tried<()> {
 enum Job {
     /// It will be needed in a moment.
     Soon,
-    Write(u32, Vec<f32>, Option<Say>),
+    Write(u32, Vec<f32>, Option<Say>, bool),
 }
 pub enum Done {
     Ready(Ready),
@@ -231,9 +256,9 @@ impl Clerk {
                     let threads = thread::available_parallelism().map_or(2, |n| n.get() as i32 / 2).clamp(1, 4);
                     model = Model::open(&dir, &home.join(FILE), threads).inspect_err(|e| eprintln!("The model for names does not open {e}")).ok();
                 }
-                if let Job::Write(turn, sound, guess) = job {
+                if let Job::Write(turn, sound, guess, name) = job {
                     let rows = model.as_ref().and_then(|m| letters(m, sound).inspect_err(|e| eprintln!("Not written down {e}")).ok());
-                    let _ = tell.send(Done::Wrote(turn, rows.and_then(|r| meant(&r, &phrases, guess))));
+                    let _ = tell.send(Done::Wrote(turn, rows.and_then(|r| meant(&r, &phrases, guess, name))));
                 }
             }
         });
@@ -242,9 +267,9 @@ impl Clerk {
     pub fn soon(&self) {
         let _ = self.ask.send(Job::Soon);
     }
-    /// `guess`: what it may have been.
-    pub fn write(&self, turn: u32, sound: Vec<f32>, guess: Option<Say>) {
-        let _ = self.ask.send(Job::Write(turn, sound, guess));
+    /// `guess`: what it may have been. `name`: whether it is only the name of a song.
+    pub fn write(&self, turn: u32, sound: Vec<f32>, guess: Option<Say>, name: bool) {
+        let _ = self.ask.send(Job::Write(turn, sound, guess, name));
     }
 }
 impl Drop for Clerk {
@@ -268,16 +293,24 @@ mod tests {
             ("رستي شغل أغنية فيروز", "فيروز"),
             ("رستي شغلة اغنية فيروز", "فيروز"),
             ("رستي شغل غنيلي شوي", "غنيلي شوي"),
+            ("rusti belai michael jackson", "michael jackson"),
+            ("risty beli cold play", "cold play"),
+            ("رستي بلاي محمد عبدة", "محمد عبدة"),
+            ("rst bli mnm", "mnm"),
         ];
         for (said, name) in all {
-            assert_eq!(wanted(said).as_deref(), Some(name));
+            assert_eq!(wanted(said, false).as_deref(), Some(name));
         }
-        assert_eq!(wanted("rusty play"), None);
-        assert_eq!(wanted("رستي تشغيل"), None);
-        assert_eq!(wanted("ste tasaly"), None);
-        assert_eq!(wanted("what a nice day"), None);
-        assert_eq!(wanted("rusty play music"), None);
-        assert_eq!(wanted("a dusty old book about playing music"), None);
+        assert_eq!(wanted("rusty play", false), None);
+        assert_eq!(wanted("رستي تشغيل", false), None);
+        assert_eq!(wanted("ste tasaly", false), None);
+        assert_eq!((wanted("رستي بلاي", false), after_play("رستي بلاي", false)), (None, Some("")));
+        assert_eq!(wanted("rusty turn it up", false), None);
+        assert_eq!(after_play("blue", true), None);
+        assert_eq!(wanted("belai in the end", false).as_deref(), Some("in the end"));
+        assert_eq!(wanted("what a nice day", false), None);
+        assert_eq!(wanted("rusty play music", false), None);
+        assert_eq!(wanted("a dusty old book about playing music", false), None);
     }
     /// Prints what is said in the recordings that are listed in `RUSTY_CALLS`. The model is in `RUSTY_CALL_DIR`.
     #[test]
@@ -288,7 +321,7 @@ mod tests {
         let (model, phrases) = (Model::open(&dir, &dir.join("names").join(FILE), 3).unwrap(), Phrases::new());
         for file in fs::read_to_string(env("RUSTY_CALLS")).unwrap().lines() {
             let rows = letters(&model, super::super::tests::wav(file)).unwrap();
-            println!("TEXT|{file}|{}|{:?}", written(&rows), meant(&rows, &phrases, None));
+            println!("TEXT|{file}|{}|{:?}", written(&rows), meant(&rows, &phrases, None, false));
         }
     }
     /// `RUSTY_FETCH` is an empty folder.

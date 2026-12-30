@@ -45,7 +45,9 @@ type Tried<T> = Result<T, Box<dyn Error>>;
 pub enum Say {
     Next,
     Back,
+    /// A name may follow this one, but not the next.
     Play,
+    On,
     Pause,
     Louder,
     Quieter,
@@ -76,8 +78,8 @@ const SAYS: [(&str, Say); 57] = [
     ("previous song", Say::Back),
     ("play", Say::Play),
     ("play music", Say::Play),
-    ("continue", Say::Play),
-    ("resume", Say::Play),
+    ("continue", Say::On),
+    ("resume", Say::On),
     ("pause", Say::Pause),
     ("stop", Say::Pause),
     ("stop the music", Say::Pause),
@@ -166,10 +168,14 @@ pub enum Told {
     Hears(bool),
     /// Play this, whatever it is.
     Song(String),
+    /// A song was wanted, but not understood. It listens for the name.
+    Which,
     /// How far the model for that is.
     Names(Ready),
 }
 pub enum Ask {
+    /// The name of a song comes now, and nothing before it.
+    Which,
     /// Whether songs can be asked for by their names.
     Names(bool),
     /// Listen how this word is said, or no longer.
@@ -189,10 +195,14 @@ const STILL: usize = RATE * 3 / 10;
 const SPEAKS: usize = RATE;
 /// "Play" was heard, or something unknown after the name: what is said until it is silent for so long may be a song.
 const ENDS: usize = RATE * 6 / 10;
-/// After a "play" that stands alone it does not wait so long, and so much of what follows may still be its end.
+/// After a word that is only checked it does not wait so long, and so much of what follows may still be its end.
 const ALONE: usize = RATE * 35 / 100;
 /// "Back" sounds like the middle of some Arabic sentences, which would go on at once.
 const GOES_ON: usize = RATE / 8;
+/// Who says "play" and thinks about the name has so long.
+const THINKS: usize = RATE * 11 / 10;
+/// And who was asked for it.
+const ANSWERS: usize = RATE * 6;
 const REST: usize = RATE * 15 / 100;
 /// Who says no more than its name and one word needs less than this.
 const SHORT: usize = RATE;
@@ -201,9 +211,10 @@ const CALLED: usize = RATE * 5 / 2;
 
 /// Somebody may be saying the name of a song.
 struct Song {
-    /// How much was heard since then, and how much of that was loud.
-    long: usize,
+    /// How much of what was heard since then was loud.
     loud: usize,
+    /// It was "play" for certain, and only a name may still come.
+    sure: bool,
     /// What was understood, and what is done if it was no song. The larger model has to agree with a guess.
     say: Say,
     guess: bool,
@@ -216,6 +227,8 @@ struct Named {
     when: bool,
     /// Done only if the larger model agrees.
     guess: Option<Say>,
+    /// It should be the name of a song, and nothing else.
+    name: bool,
 }
 
 /// Finds the sentences in a sound. While it is silent, it does nothing.
@@ -233,6 +246,8 @@ struct Listener<'a> {
     before: VecDeque<f32>,
     /// How loud it is when nobody speaks.
     floor: f32,
+    /// And when somebody does.
+    most: f32,
     awake: usize,
     asleep: bool,
     /// Knows other languages, and the voice of the user.
@@ -243,6 +258,12 @@ struct Listener<'a> {
     /// Which of the last steps were loud.
     voice: VecDeque<usize>,
     song: Option<Song>,
+    /// How long ago it heard the word that all of this is about, and how much was loud since somebody was asked
+    /// what was said.
+    age: usize,
+    spoke: usize,
+    /// It waits for a name so long, and so much of it was heard.
+    which: Option<(usize, usize)>,
     /// How much was loud since its name was heard, unless that was looked at already.
     after: Option<usize>,
     /// "Stop" was said, and this long ago; so much was loud since then.
@@ -260,6 +281,7 @@ impl<'a> Listener<'a> {
             then: None,
             before: VecDeque::new(),
             floor: 1e-6,
+            most: 0.0,
             awake: 0,
             asleep: true,
             still: 0,
@@ -269,6 +291,9 @@ impl<'a> Listener<'a> {
             tape: VecDeque::new(),
             voice: VecDeque::new(),
             song: None,
+            age: 0,
+            spoke: 0,
+            which: None,
             after: None,
             stopped: None,
             named: None,
@@ -276,11 +301,11 @@ impl<'a> Listener<'a> {
     }
     /// Nobody speaks, and it waits for nothing.
     fn rests(&self) -> bool {
-        self.both.is_none() && self.then.is_none() && self.song.is_none() && self.stopped.is_none()
+        self.both.is_none() && self.then.is_none() && self.song.is_none() && self.stopped.is_none() && self.which.is_none()
     }
     /// Begin again: what was heard until now is over.
     fn done(&mut self) {
-        (self.both, self.then, self.after, self.song) = (None, None, None, None);
+        (self.both, self.then, self.after, self.song, self.which) = (None, None, None, None, None);
         self.before.clear();
     }
     /// The larger model has answered it, so the patterns need not.
@@ -294,29 +319,59 @@ impl<'a> Listener<'a> {
     fn last(&self, many: usize) -> Vec<f32> {
         self.tape.iter().skip(self.tape.len().saturating_sub(many.min(LONGEST))).copied().collect()
     }
+    /// "Play" was all until now, but the name may follow.
+    fn plays(&mut self) {
+        self.over();
+        self.song = Some(Song { loud: self.spoke, sure: true, say: Say::Play, guess: false });
+    }
+    /// The next thing that is said is a name.
+    fn asks(&mut self) {
+        self.over();
+        self.which = Some((ANSWERS, 0));
+    }
+    fn write(&mut self, long: usize, say: Option<Say>, guess: Option<Say>) {
+        (self.age, self.spoke) = (long, 0);
+        self.named = Some(Named { sound: self.last(long + CALLED), say, when: false, guess, name: false });
+    }
     /// "Play" was heard, and now it depends on what follows.
     fn song(&mut self, new: usize) -> Option<Told> {
         let s = self.song.as_mut()?;
-        s.long += new;
         if self.still == 0 {
             s.loud += new;
         }
-        let (long, say, guess, quiet) = (s.long, s.say, s.guess, s.loud <= REST);
-        let back = say == Say::Back && !guess;
-        let alone = quiet && (back || self.voice.iter().sum::<usize>() < SHORT);
-        let wait = match (alone, guess && say != Say::Play) {
-            (true, _) if back => GOES_ON,
-            (false, false) => ENDS,
-            _ => ALONE,
+        let (say, guess, sure, quiet) = (s.say, s.guess, s.sure, s.loud <= REST);
+        let wait = match say {
+            Say::Back if quiet && !guess => GOES_ON,
+            Say::Play if sure && quiet => THINKS,
+            Say::Play => ENDS,
+            _ if guess || quiet && self.voice.iter().sum::<usize>() < SHORT => ALONE,
+            _ => ENDS,
         };
-        if self.still < wait && long < LONGEST - CALLED {
+        if self.still < wait && self.age < LONGEST - CALLED {
             return None;
         }
         self.song = None;
-        if alone && !guess {
+        if quiet && !guess && (sure || say != Say::Play) {
             return Some(Told::Do(say));
         }
-        self.named = Some(Named { sound: self.last(long + CALLED), say: (!guess).then_some(say), when: false, guess: guess.then_some(say) });
+        self.write(self.age, (!guess).then_some(say), guess.then_some(say));
+        None
+    }
+    /// Somebody was asked for the name of a song.
+    fn answer(&mut self, new: usize) -> Option<Told> {
+        let (left, loud) = self.which.as_mut()?;
+        *left = left.saturating_sub(new);
+        if self.still == 0 {
+            *loud += new;
+        }
+        let (left, loud) = (*left, *loud);
+        if loud > REST * 2 && (self.still >= ENDS || left == 0) {
+            self.which = None;
+            self.named = Some(Named { sound: self.last(ANSWERS - left + RATE / 4), say: None, when: false, guess: None, name: true });
+        } else if left == 0 {
+            self.which = None;
+            return Some(Told::Nothing);
+        }
         None
     }
     fn hear(&mut self, new: &[f32]) -> Option<Told> {
@@ -324,7 +379,9 @@ impl<'a> Listener<'a> {
         self.before.drain(..self.before.len().saturating_sub(BEFORE));
         let power = new.iter().map(|s| s * s).sum::<f32>() / new.len() as f32;
         self.floor = if power < self.floor { self.floor * 0.7 + power * 0.3 } else { (self.floor * 1.004).max(1e-9) };
-        let loud = power > self.floor * 2.5 + 1e-8;
+        // Some microphones are wholly silent between the words. What they whisper then is not loud beside a voice.
+        self.most = power.max(self.most * 0.985);
+        let loud = power > (self.floor * 2.5 + 1e-8).max(self.most * 1e-3);
         self.still = if loud { 0 } else { self.still + new.len() };
         if self.names {
             self.tape.extend(new);
@@ -332,8 +389,13 @@ impl<'a> Listener<'a> {
             self.voice.push_back(if loud { new.len() } else { 0 });
             self.voice.drain(..self.voice.len().saturating_sub(CALLED / new.len()));
         }
+        self.age = self.age.saturating_add(new.len());
+        self.spoke += if loud { new.len() } else { 0 };
         if self.song.is_some() {
             return self.song(new.len());
+        }
+        if self.which.is_some() {
+            return self.answer(new.len());
         }
         if let Some((long, much)) = &mut self.stopped {
             (*long, *much) = (*long + new.len(), *much + if loud { new.len() } else { 0 });
@@ -342,7 +404,7 @@ impl<'a> Listener<'a> {
                 self.stopped = None;
                 // Or "stop" was only the end of something longer.
                 if much > REST * 2 || self.voice.iter().sum::<usize>() >= SHORT * 6 / 5 {
-                    self.named = Some(Named { sound: self.last(long + CALLED), say: None, when: true, guess: None });
+                    self.named = Some(Named { sound: self.last(long + CALLED), say: None, when: true, guess: None, name: false });
                 }
             }
         }
@@ -401,7 +463,7 @@ impl<'a> Listener<'a> {
             self.after = self.names.then_some(0);
         }
         if let Some(many) = since {
-            self.named = Some(Named { sound: self.last(many), say: None, when: false, guess: None });
+            self.write(many - CALLED.min(many), None, None);
         }
         let say = said.and_then(|s| {
             let s = s.strip_prefix(NAME).unwrap_or(&s).trim().to_owned();
@@ -422,7 +484,8 @@ impl<'a> Listener<'a> {
             let guess = guess && said_none;
             if self.names && (matches!(s, Say::Play | Say::Back) || doubt || guess) {
                 (self.stopped, self.named) = (None, None);
-                self.song = Some(Song { long: 0, loud: 0, say: s, guess });
+                self.age = 0;
+                self.song = Some(Song { loud: 0, sure: false, say: s, guess });
                 // The music gets quieter for the rest of it.
                 return (!told).then_some(Told::Name);
             }
@@ -547,6 +610,9 @@ struct Ear<'a> {
     when: bool,
     /// What may be learned if the larger model agrees.
     heard: Option<Heard>,
+    /// How many answers are still to come.
+    #[cfg(test)]
+    open: usize,
     waits: bool,
 }
 impl<'a> Ear<'a> {
@@ -571,6 +637,8 @@ impl<'a> Ear<'a> {
             or: None,
             when: false,
             heard: None,
+            #[cfg(test)]
+            open: 0,
             waits: false,
         }
     }
@@ -583,31 +651,45 @@ impl<'a> Ear<'a> {
     /// What the clerk has done since.
     fn written(&mut self, tell: &dyn Fn(Told)) {
         while let Some(d) = self.clerk.as_ref().and_then(|c| c.done.try_recv().ok()) {
-            match d {
-                Done::Ready(r) => {
-                    self.waits = r == Ready::Yes;
-                    self.listener.names = self.waits;
-                    tell(Told::Names(r));
-                }
-                Done::Wrote(turn, meant) if turn == self.turn => match meant {
-                    // It has stopped already. Something else may have been meant: when to stop, or not that at all.
-                    Some(Meant::Do(s)) if self.when && s != Say::Pause => {
-                        self.last = None;
-                        self.listener.over();
-                        tell(Told::Rather(s));
-                    }
-                    Some(m) if !self.when => {
-                        self.last = self.heard.take().filter(|h| self.learns && m == Meant::Do(h.say)).map(|h| (h, RATE * 5));
-                        self.listener.over();
-                        tell(match m {
-                            Meant::Song(n) => Told::Song(n),
-                            Meant::Do(s) => Told::Do(s),
-                        });
-                    }
-                    _ => tell(self.or.take().map_or(Told::Nothing, Told::Do)),
-                },
-                Done::Wrote(..) => (),
+            self.wrote(d, tell);
+        }
+    }
+    fn wrote(&mut self, d: Done, tell: &dyn Fn(Told)) {
+        #[cfg(test)]
+        if matches!(d, Done::Wrote(..)) {
+            self.open -= 1;
+        }
+        match d {
+            Done::Ready(r) => {
+                self.waits = r == Ready::Yes;
+                self.listener.names = self.waits;
+                tell(Told::Names(r));
             }
+            Done::Wrote(turn, meant) if turn == self.turn => match meant {
+                // It has stopped already. Something else may have been meant: when to stop, or not that at all.
+                Some(Meant::Do(s)) if self.when && s != Say::Pause => {
+                    self.last = None;
+                    self.listener.over();
+                    tell(Told::Rather(s));
+                }
+                // Whoever says "play" may still think about the name.
+                Some(Meant::Do(Say::Play)) if !self.when => self.listener.plays(),
+                // More than "play" was said, so to go on with the last song would be wrong.
+                None if self.or == Some(Say::Play) => {
+                    self.listener.asks();
+                    tell(Told::Which);
+                }
+                Some(m) if !self.when => {
+                    self.last = self.heard.take().filter(|h| self.learns && m == Meant::Do(h.say)).map(|h| (h, RATE * 5));
+                    self.listener.over();
+                    tell(match m {
+                        Meant::Song(n) => Told::Song(n),
+                        Meant::Do(s) => Told::Do(s),
+                    });
+                }
+                _ => tell(self.or.take().map_or(Told::Nothing, Told::Do)),
+            },
+            Done::Wrote(..) => (),
         }
     }
     fn asked(&mut self, what: Ask, tell: &dyn Fn(Told)) {
@@ -616,6 +698,7 @@ impl<'a> Ear<'a> {
                 (self.teach, self.others) = (word.filter(|w| *w < WORDS.len()).map(|w| (w, Teacher::default(), vec![])), 0);
                 self.renew();
             }
+            Ask::Which => self.listener.asks(),
             Ask::Names(on) => {
                 self.turn += 1;
                 self.waits = false;
@@ -656,7 +739,8 @@ impl<'a> Ear<'a> {
             }
         }
         if let Some(Told::Do(_)) = told {
-            self.last = self.listener.pupil.as_mut().and_then(|p| p.heard.take()).map(|h| (h, RATE * 5));
+            let checked = self.heard.take().filter(|h| Some(&Told::Do(h.say)) == told);
+            self.last = self.listener.pupil.as_mut().and_then(|p| p.heard.take()).or(checked).map(|h| (h, RATE * 5));
         }
         if self.stale && self.listener.rests() {
             self.renew();
@@ -674,7 +758,11 @@ impl<'a> Ear<'a> {
                     (self.or, self.when) = (n.say, n.when);
                     // It may not be learned by the next command.
                     self.heard = self.listener.pupil.as_mut().and_then(|p| p.heard.take());
-                    c.write(self.turn, n.sound, n.guess);
+                    #[cfg(test)]
+                    {
+                        self.open += 1;
+                    }
+                    c.write(self.turn, n.sound, n.guess, n.name);
                 } else if !sings && self.listener.song.is_some() {
                     c.soon();
                 }
@@ -858,7 +946,7 @@ mod tests {
                 }
                 if let Some((clerk, n)) = clerk.as_ref().zip(l.named.take()).filter(|_| !done) {
                     let (now, t) = (Instant::now(), at as f32 / RATE as f32);
-                    clerk.write(0, n.sound, n.guess);
+                    clerk.write(0, n.sound, n.guess, n.name);
                     let name = clerk.done.iter().find_map(|d| if let Done::Wrote(_, n) = d { Some(n) } else { None }).unwrap();
                     let name = name.filter(|m| !n.when || matches!(m, Meant::Do(s) if *s != Say::Pause));
                     let song = if let Some(Meant::Song(s)) = &name { s } else { "-" };
@@ -881,6 +969,42 @@ mod tests {
             kept.save(Path::new(&o)).unwrap();
         }
         println!("BUSY {:.1} % of {time:.0} s", busy.as_secs_f32() / time * 100.0);
+    }
+    /// The same with the larger model, and all that is asked and answered with it. It does not have to be quick here, so
+    /// the recording waits while the model works.
+    #[test]
+    #[ignore = "needs the model and recordings"]
+    fn it_is_asked() {
+        let dir = PathBuf::from(std::env::var_os("RUSTY_CALL_DIR").unwrap());
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let (engine, net) = (Engine::new(&dir, TOKENS).unwrap(), Net::new(&dir).unwrap());
+        let mut clerk = Some(Clerk::new(dir.clone()));
+        for f in fs::read_to_string(std::env::var("RUSTY_CALLS").unwrap()).unwrap().lines() {
+            let mut all = wav(f);
+            all.extend((0..RATE * 2).map(|i| (i * 7919 % 101) as f32 * 1e-5 - 5e-4));
+            let mut ear = Ear::new(&engine, &net, &dir, &|_| ());
+            ear.clerk = clerk.take();
+            (ear.waits, ear.listener.names) = (true, true);
+            println!("FILE|{f}");
+            for (n, s) in all.as_chunks::<STEP>().0.iter().enumerate() {
+                let tell = |t: Told| {
+                    let (at, long) = ((n + 1) as f32 * STEP as f32 / RATE as f32, all.len() as f32 / RATE as f32 - 2.0);
+                    match t {
+                        Told::Do(s) | Told::Rather(s) => println!("DO|{f}|{s:?}|{at:.2}|{long:.2}"),
+                        Told::Song(s) => println!("SONG|{f}|{s}|{at:.2}|{long:.2}"),
+                        Told::Which => println!("WHICH|{f}|Which|{at:.2}|{long:.2}"),
+                        _ => (),
+                    }
+                };
+                let turn = ear.turn;
+                ear.hear(s, &tell).unwrap();
+                while ear.turn != turn && ear.open > 0 {
+                    let d = ear.clerk.as_ref().unwrap().done.recv().unwrap();
+                    ear.wrote(d, &tell);
+                }
+            }
+            clerk = ear.clerk.take();
+        }
     }
     /// Makes the file with the Arabic sentences: `RUSTY_SHOWN` is a folder with `voice_word_time.wav`, `RUSTY_LEAVE` a
     /// voice that is left out, `RUSTY_OUT` the file.

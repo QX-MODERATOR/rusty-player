@@ -55,7 +55,7 @@ pub const ARABIC: [(&str, Option<Say>); 25] = [
     ("إيقاف", Some(Say::Pause)),
     ("تشغيل", Some(Say::Play)),
     ("شغل", Some(Say::Play)),
-    ("كمل", Some(Say::Play)),
+    ("كمل", Some(Say::On)),
     ("ارفع الصوت", Some(Say::Louder)),
     ("علي الصوت", Some(Say::Louder)),
     ("اخفض الصوت", Some(Say::Quieter)),

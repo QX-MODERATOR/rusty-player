@@ -6,11 +6,12 @@ use super::{
 };
 
 #[rustfmt::skip]
-const WAYS: [(Say, &[&str]); 21] = [
+const WAYS: [(Say, &[&str]); 22] = [
     (Say::Next, &["التالي", "الأغنية التالية", "الأغنية اللي بعدها", "اللي بعدها", "بعدها", "غير الأغنية", "next", "next song"]),
     (Say::Back, &["السابق", "الأغنية السابقة", "اللي قبلها", "الأغنية اللي قبلها", "ارجع", "رجع", "back", "go back", "previous song"]),
     (Say::Pause, &["توقف", "وقف", "إيقاف", "وقف الأغنية", "وقف الموسيقى", "pause", "stop", "stop the music", "stop the song"]),
-    (Say::Play, &["تشغيل", "شغل", "كمل", "كمل الأغنية", "شغل الأغنية", "شغل الموسيقى", "play", "continue"]),
+    (Say::Play, &["تشغيل", "شغل", "شغل الأغنية", "شغل الموسيقى", "play", "بلاي", "bilay"]),
+    (Say::On, &["كمل", "كمل الأغنية", "continue", "resume"]),
     (Say::Louder, &["ارفع الصوت", "علي الصوت", "زيد الصوت", "louder", "turn it up", "volume up"]),
     (Say::Quieter, &["اخفض الصوت", "وطي الصوت", "نزل الصوت", "خفف الصوت", "quieter", "turn it down", "volume down"]),
     (Say::Mute, &["كتم الصوت", "اكتم الصوت", "mute"]),

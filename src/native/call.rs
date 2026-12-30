@@ -14,6 +14,8 @@ pub(super) struct Calls {
     /// Whether songs can be asked for by name already, and the one that is looked for.
     names: Option<Ready>,
     wanted: Option<String>,
+    /// How often it asked in a row.
+    asked: u8,
     /// When it stopped because somebody said so.
     stopped: Option<Instant>,
 }
@@ -77,7 +79,7 @@ impl Player {
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_millis() as usize) % n
         });
         if let Some(i) = own {
-            self.calls.wanted = None;
+            (self.calls.wanted, self.calls.asked) = (None, 0);
             // Who asks for an artist wants more than one song.
             let artist = self.files[i].artist.split([',', '&']).next().unwrap_or_default().trim().to_owned();
             if crate::music::sings(&artist, &name) {
@@ -90,6 +92,16 @@ impl Player {
         crate::look_for_heard(self.proxy.clone(), name.clone());
         self.calls.wanted = Some(name);
     }
+    /// Asks for a name, and listens for it without being called.
+    fn which(&mut self, what: &str) {
+        // Perhaps it is only somebody else who speaks.
+        self.calls.asked += 1;
+        self.answer(what);
+        if self.calls.asked <= 2 {
+            self.sound.low(true);
+            self.calls.ask(Ask::Which);
+        }
+    }
     pub(super) fn song_came(&mut self, name: &str, song: Option<crate::music::Known>) {
         // Something else may have been said since then.
         if self.calls.wanted.as_deref() != Some(name) {
@@ -98,15 +110,17 @@ impl Player {
         self.calls.wanted = None;
         match song {
             Some(k) if crate::music::sings(&k.artist, name) => {
+                self.calls.asked = 0;
                 let artist = k.artist.split([',', '&']).next().unwrap_or(name).trim().to_owned();
                 self.tune_in(crate::music::Seed::Artist(artist));
             }
             Some(k) => {
                 let name = if k.artist.is_empty() { k.title.clone() } else { format!("{} - {}", k.artist, k.title) };
+                self.calls.asked = 0;
                 self.play_known(k);
                 self.answer(&format!("Playing {name}"));
             }
-            None => self.answer(&format!("Nothing was found for “{name}”")),
+            None => self.which(&format!("Nothing was found for “{name}”. Which song?")),
         }
         self.dirty = true;
     }
@@ -157,6 +171,10 @@ impl Player {
             }
             Told::Shown(word, n) => self.was_shown(word, n),
             Told::Names(r) => (self.calls.names, self.fresh, self.dirty) = (Some(r), true, true),
+            Told::Which => {
+                self.sound.low(true);
+                self.answer("Which song?");
+            }
             Told::Song(name) => {
                 self.sound.low(false);
                 self.play_named(name);
@@ -174,6 +192,9 @@ impl Player {
                     self.play(true);
                 }
                 self.calls.wanted = None;
+                if what != Say::Play {
+                    self.calls.asked = 0;
+                }
                 self.do_said(what);
             }
         }
@@ -208,8 +229,9 @@ impl Player {
                 self.act(Spot::Prev);
                 self.answer("The song before");
             }
-            Say::Play if self.playing && self.now.is_some() => self.answer("It plays already"),
-            Say::Play | Say::Next => {
+            Say::Play if self.playing && self.now.is_some() && self.calls.names == Some(Ready::Yes) => self.which("Which song?"),
+            Say::Play | Say::On if self.playing && self.now.is_some() => self.answer("It plays already"),
+            Say::Play | Say::On | Say::Next => {
                 // With nothing in the queue it would ask for files, and nobody may be there.
                 if self.now.is_some() || !self.around().is_empty() {
                     self.act(Spot::Play);
