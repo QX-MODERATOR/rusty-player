@@ -81,7 +81,8 @@ impl Player {
         }
         // One that is written letter by letter may not be whole yet; that takes Enter.
         let pasted = words.chars().count() > self.tunes.words.chars().count() + 8;
-        if pasted && words.starts_with("https://") && self.follow(&words) {
+        let link = |w: &str| w.starts_with("https://") || crate::room::read(w).is_some();
+        if pasted && link(&words) && self.follow(&words) {
             return self.end_tunes();
         }
         let t = &mut self.tunes;
@@ -192,7 +193,7 @@ impl Player {
     pub(super) fn tune_key(&mut self, key: &Key) {
         match key {
             Key::Escape => self.end_tunes(),
-            Key::Enter if self.tunes.words.starts_with("https://") => {
+            Key::Enter if self.tunes.words.starts_with("https://") || crate::room::read(&self.tunes.words).is_some() => {
                 if self.follow(&self.tunes.words.clone()) {
                     self.end_tunes();
                 } else {

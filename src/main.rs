@@ -27,6 +27,7 @@ mod pin;
 mod power;
 mod remote;
 mod report;
+mod room;
 mod scribe;
 mod search;
 mod session;
@@ -304,6 +305,10 @@ enum Action {
     Say(String),
     /// The songs of a list that a link leads to, with its name.
     Listed(Option<(String, Vec<PathBuf>)>),
+    /// What others do who listen together, the way to them, and the number of a song for them.
+    Room(room::News),
+    Entered(Option<Box<room::Room>>, String, bool),
+    Same(String, Option<String>),
     /// It is nearly morning.
     Dawn,
     /// What a whole file looks like, and how much louder it has to be.

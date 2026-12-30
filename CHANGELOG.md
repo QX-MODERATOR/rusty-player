@@ -1,6 +1,12 @@
-# Rusty Music 0.1.26 (beta)
+# Rusty Music 0.1.27 (beta)
 
-**Rusty plays what you ask for.**
+**Listen together.**
+
+- **The same song at the same moment,** you and a friend, each on your own PC. *Settings → Listen together → Start*, and send the invitation. Your friend copies it and pastes it into the search. Both can choose songs, pause, skip and turn to another part; whoever chose the last song goes on with their own list
+- **Each PC gets the music by itself.** Songs from YouTube and Spotify just play. For a file of yours, your friend hears the same song from YouTube, or their own file if they have it. What you heard together is kept in a list
+- **Private:** only the names of songs and where you are in them are sent, encrypted, through two public servers that cannot read them. Only who has your invitation can, and nothing is sent when you do not listen together
+
+Since 0.1.26: **Rusty plays what you ask for.**
 
 - **Rusty, play…** waits for the name. You can pause before it and say *play* with an Arabic accent, such as رستي بلاي حسين الجسمي. If the name was not understood, or nothing was found, Rusty asks *Which song?* and you only say the name, instead of the last song going on. *Rusty, play* alone still goes on with a paused song. Microphones that take out the noise between words no longer cut your request off
 - **Wake up with music:** *Settings → Morning* plays your queue at a time you choose, once or on certain days, and gets louder over a minute. Rusty Music has to be running, also closed beside the clock. It asks Windows to wake a sleeping PC

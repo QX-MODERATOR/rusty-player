@@ -202,7 +202,11 @@ impl Player {
             let name = self.prefs.all["out"]["name"].as_str().unwrap_or("The one you chose");
             all.push(Some(Item { on: true, ..Item::new("speaker", format!("{} (not connected)", short(name)), Do::Done) }));
         }
-        all.extend([None, Some(Item { note: self.tone_name().into(), ..Item::new("motion", "Equalizer…", Do::Tones) })]);
+        all.extend([
+            None,
+            Some(Item { note: self.tone_name().into(), ..Item::new("motion", "Equalizer…", Do::Tones) }),
+            Some(Item { note: self.mates_state(), ..Item::new("tile-mates", "Listen together…", Do::Mates) }),
+        ]);
         all
     }
     pub(super) fn choose_out(&mut self, i: Option<usize>) {

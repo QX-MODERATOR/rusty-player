@@ -21,7 +21,7 @@ impl Player {
         let on = self.track().map(|t| t.path.clone());
         self.queued = queue.len();
         let mut there: HashSet<PathBuf> = queue.iter().cloned().collect();
-        let own = (0..self.lists.own().len()).map(Shelf::Own).chain([Shelf::Loved, Shelf::Radio]).filter_map(|s| self.lists.songs(s)).flatten();
+        let own = (0..self.lists.own().len()).map(Shelf::Own).chain([Shelf::Loved, Shelf::Radio, Shelf::Mates]).filter_map(|s| self.lists.songs(s)).flatten();
         let more: Vec<PathBuf> = own.chain(&on).filter(|p| kind(p).is_some() && there.insert((*p).clone())).cloned().collect();
         let mut old: HashMap<PathBuf, Track> = std::mem::take(&mut self.files).into_iter().map(|t| (t.path.clone(), t)).collect();
         self.files = queue.into_iter().chain(more).map(|p| old.remove(&p).unwrap_or_else(|| Track::new(p))).collect();
@@ -111,6 +111,7 @@ impl Player {
             Shelf::Most => "most".into(),
             Shelf::Rested => "rested".into(),
             Shelf::Radio => "radio".into(),
+            Shelf::Mates => "mates".into(),
             Shelf::Own(i) => format!("list {}", self.lists.own().get(i).map_or("", |l| &l.name)),
         }
     }
@@ -122,7 +123,8 @@ impl Player {
     }
     pub(super) fn shelves(&self) -> Vec<Shelf> {
         let radio = (!self.lists.radio().songs.is_empty()).then_some(Shelf::Radio);
-        [Shelf::Queue, Shelf::Loved, Shelf::Most, Shelf::Rested].into_iter().chain(radio).chain((0..self.lists.own().len()).map(Shelf::Own)).collect()
+        let mates = self.lists.songs(Shelf::Mates).is_some_and(|s| !s.is_empty()).then_some(Shelf::Mates);
+        [Shelf::Queue, Shelf::Loved, Shelf::Most, Shelf::Rested].into_iter().chain(radio).chain(mates).chain((0..self.lists.own().len()).map(Shelf::Own)).collect()
     }
     pub(super) fn shelf_of(&self, key: &str) -> Option<Shelf> {
         self.shelves().into_iter().find(|s| self.key_of(*s) == key)
@@ -174,6 +176,7 @@ impl Player {
             Shelf::Most => "Most played".into(),
             Shelf::Rested => "Not heard for a month".into(),
             Shelf::Radio => format!("{} radio", self.lists.radio().name),
+            Shelf::Mates => "Heard together".into(),
             Shelf::Own(i) => self.lists.own().get(i).map_or(String::new(), |l| l.name.clone()),
         }
     }
@@ -184,6 +187,7 @@ impl Player {
             Shelf::Queue => "Songs you add come here",
             Shelf::Loved => "Songs with a heart come here",
             Shelf::Radio => "Right-click a song to start its radio",
+            Shelf::Mates => "What you hear with friends comes here",
             Shelf::Own(_) => "Right-click a song to add it here",
             _ if !self.prefs.on("suggest", true) => "“Suggest songs” in the settings counts them",
             Shelf::Most => "Songs you play come here",
@@ -410,6 +414,9 @@ impl Player {
         let mut all = vec![one("queue", Shelf::Queue), None, one("heart", Shelf::Loved), one("chart", Shelf::Most), one("tile-moon", Shelf::Rested)];
         if !self.lists.radio().songs.is_empty() {
             all.push(one("tile-record", Shelf::Radio));
+        }
+        if self.lists.songs(Shelf::Mates).is_some_and(|s| !s.is_empty()) {
+            all.push(one("tile-mates", Shelf::Mates));
         }
         all.push(None);
         all.extend((0..self.lists.own().len()).map(|i| one("playlist", Shelf::Own(i))));

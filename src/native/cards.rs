@@ -104,6 +104,12 @@ pub(super) enum Do {
     KeepQuote,
     /// A playlist from another place.
     Link,
+    /// Listening together: the card, a new room, somebody else's, the invitation, and the end.
+    Mates,
+    Meet,
+    Join,
+    Invite,
+    Leave,
     /// A look back, and at the year after or before.
     Years,
     Year(bool),
@@ -254,6 +260,8 @@ pub(super) enum What {
         count: usize,
     },
     Year,
+    /// Listening together.
+    Mates,
     Clear,
     /// A playlist goes.
     Drop(usize),
@@ -443,6 +451,8 @@ impl Player {
         let Some(until) = self.sleep.filter(|_| self.playing) else { return };
         let left = until.saturating_duration_since(Instant::now()).as_secs_f32();
         if left == 0.0 {
+            // The others may stay awake.
+            self.leave_room();
             self.play(false);
             self.stay_awake();
         } else {
@@ -609,6 +619,7 @@ impl Player {
                 What::Phone => me.draw_phone(g, a, y, &mut spots),
                 What::Words { line, .. } => me.draw_menu(g, a, y, None, None, &me.words_menu(*line), &mut spots),
                 What::Share { path, first, count } => me.draw_share(g, a, (path, *first, *count), thumb.as_deref(), &mut spots),
+                What::Mates => me.draw_mates(g, a, &mut spots),
                 What::Year => me.draw_year(g, a, &past, &mut spots),
                 What::Clear => me.draw_clear(g, a, None, &mut spots),
                 What::Drop(n) => me.draw_clear(g, a, Some(*n), &mut spots),
@@ -664,6 +675,7 @@ impl Player {
             What::Phone => middle(320.0, self.phone_high(320f32.min(w - 32.0)).1),
             What::Words { at, line } => near(*at, 236.0, self.words_menu_high(*line)),
             What::Share { .. } => middle(340.0, self.share_high()),
+            What::Mates => middle(380.0, self.mates_high(380f32.min(w - 32.0)).1),
             What::Year => middle(((self.year_high() - 118.0) * 0.8 + 32.0).max(340.0), self.year_high()),
             What::Clear | What::Drop(_) => middle(320.0, 158.0),
             What::Shelves { at } => near(*at, 268.0, 12.0 + menu_high(&self.shelves_menu())),
@@ -777,6 +789,11 @@ impl Player {
                 title: "For you",
                 cells: vec![switch("tile-star", 0xff2d92, "Suggest songs", "suggest", on("suggest", true)), switch("chart", 0x5e5ce6, "Remember listening time", "diary", on("diary", true)), go("tile-star", 0xff9500, "Your year in music", Do::Years)],
                 note: "Counts on this PC what you play, for this and for the lists “Most played” and “Not heard for a month”. Point at the record on the desktop, and three songs of the queue that could come next appear around it. Listening time is kept for each day on this PC only, for a look back at your year. Switching either off forgets it.",
+            },
+            Group {
+                title: "Together",
+                cells: vec![Cell { tile: "tile-mates", color: 0xff2d55, label: "Listen together".into(), kind: Kind::State(self.mates_state()), act: Some(Do::Mates) }],
+                note: "Hear the same as a friend somewhere else, at the same moment. Only the names of songs and where they are in them are sent, not the music, and only while you do this. They are encrypted: only who has your invitation can read them, not the public servers (EMQX and HiveMQ) that pass them on. For a file of yours, the same song is looked for at YouTube, so that your friend can hear it.",
             },
             Group {
                 title: "Phone",
@@ -1480,6 +1497,21 @@ impl Player {
             Do::Link => {
                 self.open_tunes();
                 self.say("Paste the link of a playlist from YouTube or Spotify");
+            }
+            Do::Mates => self.open(What::Mates),
+            Do::Meet => {
+                self.close();
+                self.enter_room(None);
+            }
+            Do::Join => {
+                self.open_tunes();
+                self.say("Paste the invitation");
+            }
+            Do::Invite => self.invite(),
+            Do::Leave => {
+                self.leave_room();
+                self.close();
+                self.say("You listen alone again");
             }
             Do::Years => self.open_year(),
             Do::Year(later) => self.other_year(later),

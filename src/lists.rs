@@ -16,6 +16,8 @@ pub enum Shelf {
     Rested,
     /// Songs of one artist, or like one song, that go on without end.
     Radio,
+    /// What was heard together with others.
+    Mates,
     Own(usize),
 }
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -30,6 +32,7 @@ struct Kept {
     loved: Vec<PathBuf>,
     lists: Vec<List>,
     radio: List,
+    mates: Vec<PathBuf>,
 }
 pub struct Lists {
     file: PathBuf,
@@ -62,6 +65,7 @@ impl Lists {
         match s {
             Shelf::Loved => Some(&self.all.loved),
             Shelf::Radio => Some(&self.all.radio.songs),
+            Shelf::Mates => Some(&self.all.mates),
             Shelf::Own(i) => self.all.lists.get(i).map(|l| &l.songs),
             _ => None,
         }
@@ -70,6 +74,7 @@ impl Lists {
         match s {
             Shelf::Loved => Some(&mut self.all.loved),
             Shelf::Radio => Some(&mut self.all.radio.songs),
+            Shelf::Mates => Some(&mut self.all.mates),
             Shelf::Own(i) => self.all.lists.get_mut(i).map(|l| &mut l.songs),
             _ => None,
         }
@@ -124,13 +129,13 @@ impl Lists {
     }
     /// A song has another name now.
     pub fn follow(&mut self, old: &Path, new: &Path) {
-        for l in self.all.lists.iter_mut().map(|l| &mut l.songs).chain([&mut self.all.loved, &mut self.all.radio.songs]) {
+        for l in self.all.lists.iter_mut().map(|l| &mut l.songs).chain([&mut self.all.loved, &mut self.all.radio.songs, &mut self.all.mates]) {
             l.iter_mut().filter(|p| **p == old).for_each(|p| *p = new.into());
         }
     }
     /// Its file is gone.
     pub fn lose(&mut self, song: &Path) {
-        for l in self.all.lists.iter_mut().map(|l| &mut l.songs).chain([&mut self.all.loved, &mut self.all.radio.songs]) {
+        for l in self.all.lists.iter_mut().map(|l| &mut l.songs).chain([&mut self.all.loved, &mut self.all.radio.songs, &mut self.all.mates]) {
             l.retain(|p| p != song);
         }
     }

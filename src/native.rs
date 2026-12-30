@@ -8,6 +8,7 @@ mod dawn;
 mod disc;
 mod film;
 mod library;
+mod mates;
 mod motion;
 mod news;
 mod pulse;
@@ -482,6 +483,7 @@ struct Player {
     sleep: Option<Instant>,
     sleep_kind: usize,
     dawn: dawn::Dawn,
+    mates: mates::Mates,
     /// The year that is looked back at.
     look: Option<year::Look>,
     radio: radio::Radio,
@@ -644,6 +646,7 @@ impl Player {
         self.find_covers();
         self.draw_record();
         self.dirty = true;
+        self.shared(true);
     }
     /// Where the songs are in the queue.
     fn list_in(&self, a: Rect) -> Rect {
@@ -680,8 +683,12 @@ impl Player {
             self.keep_place();
         }
         self.publish();
+        self.shared(false);
     }
     fn next(&mut self, by: i64, ended: bool, blend: Option<f32>) {
+        if self.left_to_others(by, ended) {
+            return;
+        }
         let (Some(now), all) = (self.now, self.around()) else { return };
         let n = all.len();
         if n == 0 {
@@ -734,6 +741,9 @@ impl Player {
     }
     /// Where a song of the web is takes seconds to find out, so it is done for those that come next.
     fn prepare(&mut self) {
+        if let Some(next) = self.their_next() {
+            return tube::plan(&self.dir, next, false);
+        }
         let (Some(now), all) = (self.now, self.around()) else { return };
         let mut next = self.up_next.clone();
         if self.shuffled {
@@ -761,6 +771,7 @@ impl Player {
         self.leafed = None;
         self.second = -1;
         self.publish();
+        self.shared(false);
     }
     fn add(&mut self, paths: Vec<PathBuf>) {
         let mut queue = self.queue();
@@ -2058,6 +2069,7 @@ impl Player {
                 let i = SPEEDS.iter().position(|s| *s == self.speed).unwrap_or(2);
                 self.speed = SPEEDS[(i + 1) % SPEEDS.len()];
                 self.sound.speed(self.speed);
+                self.shared(false);
                 self.publish();
             }
             Spot::Line(i) => {
@@ -2286,6 +2298,7 @@ impl Player {
         match h {
             Heard::Ready(id, length) if id == self.turn => {
                 (self.ready, self.failures) = (true, 0);
+                self.mates_ready();
                 self.turn_record();
                 self.publish();
                 self.find_words();
@@ -2298,13 +2311,19 @@ impl Player {
                 }
             }
             Heard::With(out) => self.heard_with(out),
-            Heard::Ended(id) if id == self.turn && self.sleeps_now() => self.play(false),
+            Heard::Ended(id) if id == self.turn && self.sleeps_now() => {
+                self.leave_room();
+                self.play(false);
+            }
             Heard::Ended(id) if id == self.turn => self.next(1, true, None),
             Heard::Failed(id, why) if id == self.turn => {
                 let web = self.track().is_some_and(|t| web::of(&t.path).is_some());
                 eprintln!("A song failed: {why}");
                 self.say(if web { &why } else { "Unable to open this file · Check location or codec" });
                 self.failures += 1;
+                if self.fails_alone() {
+                    return;
+                }
                 // The next one, but not for ever.
                 if self.playing && self.failures < 4 && self.around().len() > 1 {
                     self.next(1, false, None);
@@ -2692,6 +2711,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
         sleep: None,
         sleep_kind: 0,
         dawn: dawn::Dawn::default(),
+        mates: mates::Mates::default(),
         look: None,
         radio: radio::Radio::default(),
         up_next: vec![],
@@ -2780,6 +2800,9 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                 Action::Add(files) => p.add(files),
                 Action::Say(what) => p.say(&what),
                 Action::Dawn => p.dawn_near(),
+                Action::Room(n) => p.room_news(n),
+                Action::Entered(room, code, new) => p.entered(room, code, new),
+                Action::Same(name, id) => p.same_found(name, id),
                 Action::Listed(all) => p.list_came(all),
                 Action::Film => p.film_ready(),
                 Action::Studied(path, all) => p.studied(path, all),
@@ -3038,6 +3061,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                 }
                 p.ask_tunes();
                 p.run_dawn();
+                p.run_mates();
                 if p.rests.as_ref().is_some_and(|r| r.1 <= Instant::now()) {
                     p.rested();
                 }
@@ -3072,6 +3096,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                         p.rest_due(),
                         p.library.offer,
                         p.dawn_due(),
+                        p.mates_due(),
                         ghosts,
                         p.desk.as_ref().and_then(|d| d.view.due()),
                         p.inside.as_ref().and_then(|i| i.due()),
