@@ -2830,6 +2830,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                 }
                 Action::Phone(what) => p.obey(what),
                 Action::Call(what) => p.spoken_to(what),
+                Action::Meant(name, song) => p.song_came(&name, song.map(|s| *s)),
                 Action::Cover(path) => {
                     p.afar.arts += 1;
                     *p.covers.1.lock().unwrap() = None;

@@ -156,6 +156,9 @@ impl Player {
     pub(super) fn play_found(&mut self, i: usize) {
         let Some(k) = self.tunes.found.as_ref().and_then(|f| f.get(i)).cloned() else { return };
         self.end_tunes();
+        self.play_known(k);
+    }
+    pub(super) fn play_known(&mut self, k: Known) {
         if let Some(i) = self.files.iter().position(|t| web::of(&t.path).is_some_and(|w| w.1 == k.id)) {
             return self.select(i, true, None);
         }

@@ -1,6 +1,12 @@
-# Rusty Music 0.1.23 (beta)
+# Rusty Music 0.1.24 (beta)
 
-**Rusty, next.**
+**Rusty, play Fairuz.**
+
+- **Say what to play:** *Rusty, play Fairuz*, *Rusty, play Shape of You*, or رستي شغل تملي معاك. Your own songs come first, even if their names are written in other letters; anything else is looked for at YouTube Music. Switch it on in the settings: *Voice → Rusty, play…*. It needs a larger model, 292 MB to fetch once
+- **It keeps learning:** Rusty remembers how you said the commands it clearly understood, and gets better with your voice by itself. If you say something else right afterwards, it learns nothing from that. *Settings → Voice → Keep learning* switches it off
+- **Private:** your voice is still only heard on your PC, and no sound is kept. For a song you do not have, its name is sent to YouTube Music, like one you write into the search
+
+Since 0.1.23: **rusty, next.**
 
 - **Speak to it:** say *Rusty* and then *next*, *go back*, *pause*, *play*, *louder*, *quieter*, *volume fifty*, *mute*, *shuffle*, *repeat this song*, *start again*, *I love this song* or *what song is this*. In one go, or with a pause. Switch it on in the settings under *Voice*
 - **In Arabic too:** رستي، التالي – السابق – توقف – تشغيل – ارفع الصوت – اخفض الصوت – كتم الصوت – عشوائي – كرر الأغنية – من البداية – أحب هذه الأغنية

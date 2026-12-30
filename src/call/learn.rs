@@ -240,7 +240,8 @@ fn mean<'a>(all: impl Iterator<Item = &'a Look>) -> Look {
 #[derive(Debug, PartialEq)]
 pub enum Found {
     Name,
-    Word(Say),
+    /// And whether there is no doubt.
+    Word(Say, bool),
 }
 /// What was shown by the same voices, compared with what those sound like as a whole.
 struct Set {
@@ -389,7 +390,7 @@ impl<'a> Pupil<'a> {
                     let part = |(a, b): (usize, usize)| (a.max(first)..=b).filter_map(|i| self.raw.get(i - first).copied()).collect();
                     self.heard = Some(Heard { say, name: part(self.said), word: part((from, until)) });
                 }
-                return Some(Found::Word(say));
+                return Some(Found::Word(say, self.far < CLEAR && far < SURE));
             }
         }
         found

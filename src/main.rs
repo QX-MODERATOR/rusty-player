@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod alike;
 mod call;
 mod color;
 mod cover;
@@ -164,6 +165,13 @@ fn look_for(tell: tao::event_loop::EventLoopProxy<Action>, turn: u32, words: Str
         }
     });
 }
+/// The same for a name that was spoken. The first one is played, so nobody waits for pictures.
+fn look_for_heard(tell: tao::event_loop::EventLoopProxy<Action>, name: String) {
+    std::thread::spawn(move || {
+        let all = music::heard(&name).inspect_err(|e| eprintln!("Cannot look for what was said {e}")).unwrap_or_default();
+        let _ = tell.send_event(Action::Meant(name, all.into_iter().next().map(Box::new)));
+    });
+}
 /// The cover of one song of the queue, by its address.
 fn cover_at(route: &str, files: &Mutex<Vec<PathBuf>>, covers: &Covers) -> Option<Reply> {
     let index = route.strip_prefix("/cover/")?.parse::<usize>().ok()?;
@@ -300,6 +308,8 @@ enum Action {
     Pinned(bool),
     /// What was found for the words somebody wrote, and which time that was.
     Tunes(u32, Vec<music::Known>),
+    /// What was found for a name that was spoken.
+    Meant(String, Option<Box<music::Known>>),
     /// The picture of one of them.
     TuneArt(u32, usize, Vec<u8>),
     /// Try to pin, with so many tries left.

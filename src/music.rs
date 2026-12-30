@@ -1,6 +1,9 @@
 //! YouTube Music, asked as its own programs do: songs by their name, and what is written about them. No key and no
 //! account is needed. It is not made for others, so everything here may fail one day.
-use crate::online::{self, get, post_json, Tried};
+use crate::{
+    alike::alike,
+    online::{self, get, post_json, Tried},
+};
 use serde_json::{json, Value};
 
 const MUSIC: &str = "https://music.youtube.com/youtubei/v1/";
@@ -69,6 +72,18 @@ pub fn find(q: &str) -> Tried<Vec<Known>> {
         }
     }
     found
+}
+/// The same for a name that was heard, and may be written in a wrong way: what others look for shows the right one.
+pub fn heard(name: &str) -> Tried<Vec<Known>> {
+    let all = ask("music/get_search_suggestions", false, json!({"input": name})).map(|p| all(&p, "searchSuggestionRenderer").into_iter().map(|r| runs(&r["suggestion"])).collect::<Vec<_>>());
+    let mut meant = (0.75, name.to_owned());
+    for s in all.unwrap_or_default() {
+        let near = alike(name, &s);
+        if near > meant.0 {
+            meant = (near, s);
+        }
+    }
+    find(&meant.1)
 }
 /// The small picture of one that was found, but only from where they are.
 pub fn art(k: &Known) -> Option<Vec<u8>> {

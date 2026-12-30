@@ -64,18 +64,17 @@ impl Table {
         f(what)
     }
 }
-pub struct Net {
+/// A model that is open.
+pub struct Model {
     api: Table,
     env: Any,
     session: Any,
     memory: Any,
-    kept: Vec<(String, Vec<i64>)>,
-    names: [Vec<CString>; 2],
 }
-type Values = Vec<Vec<f32>>;
-
-impl Net {
-    pub fn new(dir: &Path) -> Result<Net, Box<dyn Error>> {
+type Run = unsafe extern "C" fn(Any, *const c_void, *const *const c_char, *const Any, usize, *const *const c_char, usize, *mut Any) -> Status;
+impl Model {
+    /// `dir` has the engine, `file` is the model.
+    pub fn open(dir: &Path, file: &Path, threads: i32) -> Result<Model, Box<dyn Error>> {
         #[repr(C)]
         struct Base {
             api: unsafe extern "C" fn(u32) -> *const *const c_void,
@@ -89,22 +88,16 @@ impl Net {
             if api.0.is_null() {
                 return Err("the engine is another one".into());
             }
-            let kept = kept();
-            let all = |first: &str, new: &str| -> Vec<CString> {
-                let more = kept.iter().map(|k| format!("{new}{}", k.0)).chain([format!("{new}processed_lens")]);
-                [first.to_string()].into_iter().chain(more).filter_map(|n| CString::new(n).ok()).collect()
-            };
-            let names = [all("x", ""), all("encoder_out", "new_")];
-            let mut n = Net { api, env: null_mut(), session: null_mut(), memory: null_mut(), kept, names };
+            let mut n = Model { api, env: null_mut(), session: null_mut(), memory: null_mut() };
             let mut options = null_mut();
             let env: unsafe extern "C" fn(i32, *const c_char, *mut Any) -> Status = n.api.at(3);
             n.api.check(env(3, c"rusty".as_ptr(), &mut n.env))?;
             let new: unsafe extern "C" fn(*mut Any) -> Status = n.api.at(10);
             n.api.check(new(&mut options))?;
-            let threads: unsafe extern "C" fn(Any, i32) -> Status = n.api.at(24);
-            let path: Vec<u16> = dir.join("encoder.onnx").as_os_str().encode_wide().chain([0]).collect();
+            let many: unsafe extern "C" fn(Any, i32) -> Status = n.api.at(24);
+            let path: Vec<u16> = file.as_os_str().encode_wide().chain([0]).collect();
             let open: unsafe extern "C" fn(Any, *const u16, Any, *mut Any) -> Status = n.api.at(7);
-            let done = n.api.check(threads(options, 1)).and_then(|()| n.api.check(open(n.env, path.as_ptr(), options, &mut n.session)));
+            let done = n.api.check(many(options, threads)).and_then(|()| n.api.check(open(n.env, path.as_ptr(), options, &mut n.session)));
             n.api.free(100, options);
             done?;
             let memory: unsafe extern "C" fn(i32, i32, *mut Any) -> Status = n.api.at(69);
@@ -120,39 +113,73 @@ impl Net {
         }
         Ok(v)
     }
-    fn run(&self, seen: &mut [f32], old: &mut Values, count: &mut [i64; 1], to: &mut Vec<Look>) -> Result<(), Box<dyn Error>> {
-        let mut given = vec![self.value(seen, &[1, WINDOW as i64, BANDS as i64], 1)?];
-        for (v, (_, shape)) in old.iter_mut().zip(&self.kept) {
-            given.push(self.value(v, shape, 1)?);
-        }
-        given.push(self.value(count, &[1], 7)?);
-        let [ins, outs] = [0, 1].map(|i| self.names[i].iter().map(|n| n.as_ptr()).collect::<Vec<_>>());
-        let mut got: Vec<Any> = vec![null_mut(); outs.len()];
+    /// `got` is told what comes out, one after the other, and how much each has.
+    fn run(&self, ins: &[CString], given: Vec<Any>, outs: &[CString], mut got: impl FnMut(usize, *const f32, usize)) -> Result<(), Box<dyn Error>> {
+        let [ins, names] = [ins, outs].map(|n| n.iter().map(|n| n.as_ptr()).collect::<Vec<_>>());
+        let mut all: Vec<Any> = vec![null_mut(); outs.len()];
         unsafe {
-            type Run = unsafe extern "C" fn(Any, *const c_void, *const *const c_char, *const Any, usize, *const *const c_char, usize, *mut Any) -> Status;
             let run: Run = self.api.at(9);
-            let done = self.api.check(run(self.session, null(), ins.as_ptr(), given.as_ptr(), given.len(), outs.as_ptr(), outs.len(), got.as_mut_ptr()));
+            let done = self.api.check(run(self.session, null(), ins.as_ptr(), given.as_ptr(), given.len(), names.as_ptr(), names.len(), all.as_mut_ptr()));
             given.into_iter().for_each(|v| self.api.free(96, v));
             done?;
-            let data = |v: Any| -> Result<*const f32, Box<dyn Error>> {
-                let get: unsafe extern "C" fn(Any, *mut *mut c_void) -> Status = self.api.at(51);
-                let mut p = null_mut();
-                self.api.check(get(v, &mut p))?;
-                Ok(p as _)
-            };
-            let new = std::slice::from_raw_parts(data(got[0])?, HOP / 4 * SIZE);
-            to.extend(new.as_chunks::<SIZE>().0);
-            for (o, v) in old.iter_mut().zip(&got[1..]) {
-                let new = std::slice::from_raw_parts(data(*v)?, o.len());
-                o.copy_from_slice(new);
-            }
-            count[0] = *(data(got[got.len() - 1])? as *const i64);
-            got.into_iter().for_each(|v| self.api.free(96, v));
+            let done = all.iter().enumerate().try_for_each(|(i, v)| {
+                let (data, shape, count): (unsafe extern "C" fn(Any, *mut Any) -> Status, unsafe extern "C" fn(Any, *mut Any) -> Status, unsafe extern "C" fn(Any, *mut usize) -> Status) =
+                    (self.api.at(51), self.api.at(65), self.api.at(64));
+                let (mut p, mut s, mut n) = (null_mut(), null_mut(), 0);
+                self.api.check(data(*v, &mut p))?;
+                self.api.check(shape(*v, &mut s))?;
+                let counted = self.api.check(count(s, &mut n));
+                self.api.free(99, s);
+                counted?;
+                got(i, p as _, n);
+                Ok(())
+            });
+            all.into_iter().for_each(|v| self.api.free(96, v));
+            done
         }
-        Ok(())
+    }
+    /// For a model that wants a sound and says one row of numbers for each moment.
+    pub fn rows(&self, sound: &mut [f32]) -> Result<Vec<f32>, Box<dyn Error>> {
+        let (shape, mut rows) = ([1, sound.len() as i64], vec![]);
+        let given = vec![self.value(sound, &shape, 1)?];
+        self.run(&[c"x".into()], given, &[c"logits".into()], |_, p, n| rows = unsafe { std::slice::from_raw_parts(p, n) }.to_vec())?;
+        Ok(rows)
     }
 }
-impl Drop for Net {
+/// The model that hears the sentences.
+pub struct Net {
+    model: Model,
+    kept: Vec<(String, Vec<i64>)>,
+    names: [Vec<CString>; 2],
+}
+type Values = Vec<Vec<f32>>;
+impl Net {
+    pub fn new(dir: &Path) -> Result<Net, Box<dyn Error>> {
+        let kept = kept();
+        let all = |first: &str, new: &str| -> Vec<CString> {
+            let more = kept.iter().map(|k| format!("{new}{}", k.0)).chain([format!("{new}processed_lens")]);
+            [first.to_string()].into_iter().chain(more).filter_map(|n| CString::new(n).ok()).collect()
+        };
+        let names = [all("x", ""), all("encoder_out", "new_")];
+        Ok(Net { model: Model::open(dir, &dir.join("encoder.onnx"), 1)?, kept, names })
+    }
+    fn run(&self, seen: &mut [f32], old: &mut Values, count: &mut [i64; 1], to: &mut Vec<Look>) -> Result<(), Box<dyn Error>> {
+        let mut given = vec![self.model.value(seen, &[1, WINDOW as i64, BANDS as i64], 1)?];
+        for (v, (_, shape)) in old.iter_mut().zip(&self.kept) {
+            given.push(self.model.value(v, shape, 1)?);
+        }
+        given.push(self.model.value(count, &[1], 7)?);
+        let last = self.names[1].len() - 1;
+        self.model.run(&self.names[0], given, &self.names[1], |i, p, n| unsafe {
+            match i {
+                0 => to.extend(std::slice::from_raw_parts(p, n.min(HOP / 4 * SIZE)).as_chunks::<SIZE>().0),
+                i if i == last => count[0] = *(p as *const i64),
+                i => old[i - 1].copy_from_slice(std::slice::from_raw_parts(p, n)),
+            }
+        })
+    }
+}
+impl Drop for Model {
     fn drop(&mut self) {
         unsafe {
             for (how, what) in [(94, self.memory), (95, self.session), (92, self.env)] {

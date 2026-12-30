@@ -1,6 +1,6 @@
 //! What the player does when somebody speaks to it.
 use super::*;
-use crate::call::{Ask, Call, Say, State, Told, TIMES};
+use crate::call::{Ask, Call, Ready, Say, State, Told, TIMES};
 
 #[derive(Default)]
 pub(super) struct Calls {
@@ -11,6 +11,9 @@ pub(super) struct Calls {
     pub(super) lesson: Option<Lesson>,
     pub(super) hears: bool,
     pub(super) muted: bool,
+    /// Whether songs can be asked for by name already, and the one that is looked for.
+    names: Option<Ready>,
+    wanted: Option<String>,
 }
 pub(super) struct Lesson {
     pub(super) word: usize,
@@ -41,12 +44,57 @@ impl Player {
             let proxy = self.proxy.clone();
             self.calls.own = Some(Call::new(self.dir.join("tools").join("call"), self.sound.tap(), move |t| drop(proxy.send_event(Action::Call(t)))));
             self.calls_learn();
+            self.calls_names();
         }
         self.fresh = true;
     }
     /// Whether it gets to know the voice better with every command.
     pub(super) fn calls_learn(&self) {
         self.calls.ask(Ask::Learn(self.prefs.on("learns", true)));
+    }
+    /// Whether songs are played by their names, which needs a model of its own.
+    pub(super) fn calls_names(&mut self) {
+        (self.calls.names, self.calls.wanted) = (None, None);
+        self.calls.ask(Ask::Names(self.prefs.on("named", false)));
+    }
+    pub(super) fn names_state(&self) -> String {
+        match &self.calls.names {
+            None => "Getting ready…".into(),
+            Some(Ready::Fetching(n)) => format!("Fetching, {n} %"),
+            Some(Ready::Yes) => "Ready".into(),
+            Some(Ready::Fails(why)) => why.clone(),
+        }
+    }
+    /// Somebody said the name of a song, or of who sings. The own ones come first.
+    fn play_named(&mut self, name: String) {
+        let own = crate::alike::best(&name, self.files.iter().map(|t| (&t.title[..], &t.artist[..])), |n| {
+            // Another one each time.
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_millis() as usize) % n
+        });
+        if let Some(i) = own {
+            self.calls.wanted = None;
+            self.select(i, true, None);
+            return self.answer(&format!("Playing {}", self.files[i].name()));
+        }
+        self.answer(&format!("Looking for “{name}”…"));
+        crate::look_for_heard(self.proxy.clone(), name.clone());
+        self.calls.wanted = Some(name);
+    }
+    pub(super) fn song_came(&mut self, name: &str, song: Option<crate::music::Known>) {
+        // Something else may have been said since then.
+        if self.calls.wanted.as_deref() != Some(name) {
+            return;
+        }
+        self.calls.wanted = None;
+        match song {
+            Some(k) => {
+                let name = if k.artist.is_empty() { k.title.clone() } else { format!("{} - {}", k.artist, k.title) };
+                self.play_known(k);
+                self.answer(&format!("Playing {name}"));
+            }
+            None => self.answer(&format!("Nothing was found for “{name}”")),
+        }
+        self.dirty = true;
     }
     /// For the settings: which microphone it is, or why there is none.
     pub(super) fn calls_state(&self) -> String {
@@ -94,8 +142,15 @@ impl Player {
                 }
             }
             Told::Shown(word, n) => self.was_shown(word, n),
+            Told::Names(r) => (self.calls.names, self.fresh, self.dirty) = (Some(r), true, true),
+            Told::Song(name) => {
+                self.sound.low(false);
+                self.play_named(name);
+                self.dirty = true;
+            }
             Told::Do(what) => {
                 self.sound.low(false);
+                self.calls.wanted = None;
                 self.do_said(what);
             }
         }

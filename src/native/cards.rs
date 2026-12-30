@@ -763,9 +763,11 @@ impl Player {
                     };
                     all.extend(on("call", false).then(|| Cell { tile: "tile-star", color: 0x34c759, label: "Teach it your voice".into(), kind: Kind::State(known), act: Some(Do::Voice) }));
                     all.extend(on("call", false).then(|| switch("tile-layers", 0xff9f0a, "Keep learning", "learns", on("learns", true))));
+                    all.extend(on("call", false).then(|| switch("music", 0x0a84ff, "Rusty, play…", "named", on("named", false))));
+                    all.extend((on("call", false) && on("named", false)).then(|| Cell { tile: "tile-words", color: 0x5ac8fa, label: "Model for names".into(), kind: Kind::Says(self.names_state()), act: None }));
                     all
                 },
-                note: "Say “Rusty” and then: next, go back, pause, play, louder, quieter, volume fifty, mute, shuffle, repeat this song, start again, I love this song, or what song is this. In Arabic: رستي التالي، السابق، توقف، تشغيل، ارفع الصوت، اخفض الصوت. If it does not understand you, teach it your voice; with “Keep learning” it also remembers how you said what it understood, so it gets better by itself. While this is on, the microphone is used all the time, but only on this PC: no sound is kept, and nothing is sent. The first time, 9 MB are fetched for it.",
+                note: "Say “Rusty” and then: next, go back, pause, play, louder, quieter, volume fifty, mute, shuffle, repeat this song, start again, I love this song, or what song is this. In Arabic: رستي التالي، السابق، توقف، تشغيل، ارفع الصوت، اخفض الصوت. If it does not understand you, teach it your voice; with “Keep learning” it also remembers how you said what it understood, so it gets better by itself. While this is on, the microphone is used all the time, but only on this PC: no sound is kept, and nothing is sent. The first time, 9 MB are fetched for it.\n\nWith “Rusty, play…” you can also say what to play: “Rusty, play Fairuz”, or رستي شغل فيروز. Your own songs come first; for anything else, the name is looked for at YouTube Music, like one you write into the search. It needs a larger model, 292 MB to fetch once, and about 700 MB of memory for a moment while it writes down a name.",
             },
             Group {
                 title: "Music",
@@ -1325,6 +1327,7 @@ impl Player {
                     }
                     "call" => self.calls_changed(),
                     "learns" => self.calls_learn(),
+                    "named" => self.calls_names(),
                     "words" if on => self.find_words(),
                     "words" => self.sheet = Sheet::None,
                     "scribe" if on => self.write_words(),
