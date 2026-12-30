@@ -22,7 +22,8 @@
 - **Favourites and playlists.** A heart on every song, playlists of your own from its menu, and lists that make themselves: *Most played* and *Not heard for a month*. The name above the queue opens them all.
 - **Your phone is the remote,** if you want. *Settings → Phone remote* shows a code; scan it, and the browser of the phone has the cover or a turning record, the moving lyrics, your playlists, the same search as on the PC, the equalizer and the settings. It can be the speaker too, alone or together with the PC. Nothing has to be installed.
 - **Suggests what could come next** from your queue: what fits, what you forgot and what you never played.
-- **Listens to you**, if you want: “Rusty, next” or “رستي، التالي”, also over loud music. Say a word three times, and it learns your accent or a word of your own. It keeps learning from what it understood. With a larger model, 292 MB to fetch once, you can say what to play: “Rusty, play Fairuz” or “رستي شغل فيروز”. The recognition runs on your PC and no sound is kept or sent; only the name of a song you do not have goes to YouTube Music, to look for it.
+- **Goes on like a radio.** Write the name of an artist and choose the radio, or right-click a song: more and more songs that go well together follow, without end.
+- **Listens to you**, if you want: “Rusty, next” or “رستي، التالي”, also over loud music. Say a word three times, and it learns your accent or a word of your own. It keeps learning from what it understood. With a larger model, 292 MB to fetch once, you can say what to play: “Rusty, play Fairuz” or “رستي شغل فيروز”. The recognition runs on your PC and no sound is kept or sent; only the name of a song you do not have goes to YouTube Music, to look for it. Say the name of an artist, and it goes on like a radio.
 - **Remembers your place**, to the second.
 - **Looks the way you like.** Light and dark, three accents, glass, and a toolbar you can arrange.
 
@@ -67,7 +68,7 @@ There is no account and no telemetry. These are asked over the internet, and nob
 | [Deezer](https://www.deezer.com) | the names of songs without a cover, and Arabic names of songs without lyrics | *Settings → Find covers* and *Find lyrics* |
 | [YouTube](https://www.youtube.com) | the names of songs Deezer has no cover for, and which songs from the web you play | *Settings → Find covers*; do not add songs from the web |
 | [LRCLIB](https://lrclib.net), YouTube Music | artist and title of songs you play | *Settings → Find lyrics* |
-| YouTube Music, YouTube | what you write in the search bar at the top, or in the search on your phone | do not use it |
+| YouTube Music, YouTube | what you write in the search bar at the top, or in the search on your phone; for a radio, the artist or the song it begins with | do not use it |
 | [AcoustID](https://acoustid.org) | a code made of the sound and the length of songs Deezer does not know, never the sound itself | *Settings → Find covers* |
 
 **Your Chrome history** is read only after you click *Allow*, and only while you have its window open. A copy of the history file is made in the folder below, only the YouTube and Spotify pages are read from it, and it is deleted right after. Nothing of it is kept or sent, except the songs you add or play, and the numbers of uncertain videos if you click *Let YouTube sort these*. *Stop reading* takes the permission back.

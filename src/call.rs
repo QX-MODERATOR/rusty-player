@@ -191,6 +191,8 @@ const SPEAKS: usize = RATE;
 const ENDS: usize = RATE * 6 / 10;
 /// After a "play" that stands alone it does not wait so long, and so much of what follows may still be its end.
 const ALONE: usize = RATE * 35 / 100;
+/// "Back" sounds like the middle of some Arabic sentences, which would go on at once.
+const GOES_ON: usize = RATE / 8;
 const REST: usize = RATE * 15 / 100;
 /// Who says no more than its name and one word needs less than this.
 const SHORT: usize = RATE;
@@ -299,8 +301,15 @@ impl<'a> Listener<'a> {
         if self.still == 0 {
             s.loud += new;
         }
-        let (long, say, guess, alone) = (s.long, s.say, s.guess, s.loud <= REST && self.voice.iter().sum::<usize>() < SHORT);
-        if self.still < if alone || guess && say != Say::Play { ALONE } else { ENDS } && long < LONGEST - CALLED {
+        let (long, say, guess, quiet) = (s.long, s.say, s.guess, s.loud <= REST);
+        let back = say == Say::Back && !guess;
+        let alone = quiet && (back || self.voice.iter().sum::<usize>() < SHORT);
+        let wait = match (alone, guess && say != Say::Play) {
+            (true, _) if back => GOES_ON,
+            (false, false) => ENDS,
+            _ => ALONE,
+        };
+        if self.still < wait && long < LONGEST - CALLED {
             return None;
         }
         self.song = None;
@@ -411,7 +420,7 @@ impl<'a> Listener<'a> {
                 p.forget();
             }
             let guess = guess && said_none;
-            if self.names && (s == Say::Play || doubt || guess) {
+            if self.names && (matches!(s, Say::Play | Say::Back) || doubt || guess) {
                 (self.stopped, self.named) = (None, None);
                 self.song = Some(Song { long: 0, loud: 0, say: s, guess });
                 // The music gets quieter for the rest of it.

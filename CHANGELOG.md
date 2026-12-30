@@ -1,6 +1,13 @@
-# Rusty Music 0.1.24 (beta)
+# Rusty Music 0.1.25 (beta)
 
-**Rusty, play Fairuz.**
+**A radio of any artist.**
+
+- **Radio:** *Rusty, play Fairuz* now goes on with more and more of Fairuz, and of others who go well with her, until you stop it. Write the name of an artist into the search on the PC or the phone and choose *Fairuz radio*, or right-click any song and choose *Start a radio* for songs like it. *Rusty, more like this* does the same for the song that plays. It is a list of its own, so your queue stays as it is
+- **Rusty understands more Arabic:** with *Rusty, play…* switched on, the larger model also checks the commands. That helps above all over music, and what was no command is ignored more often. Everyday wordings work too, such as رستي، وطّي الصوت or رستي، غيّر الأغنية
+- **New things to say:** *Rusty, show the lyrics* and *hide the lyrics*, or رستي، حطّ كلمات الأغنية. *Rusty, sleep in twenty minutes* or *sleep after this song*; with *Rusty, play…* also *stop in twenty minutes* and رستي، وقّف بعد عشرين دقيقة
+- **More times for the sleep timer:** 5, 10 and 20 minutes, and 2 hours
+
+Since 0.1.24: **rusty, play Fairuz.**
 
 - **Say what to play:** *Rusty, play Fairuz*, *Rusty, play Shape of You*, or رستي شغل تملي معاك. Your own songs come first, even if their names are written in other letters; anything else is looked for at YouTube Music. Switch it on in the settings: *Voice → Rusty, play…*. It needs a larger model, 292 MB to fetch once
 - **It keeps learning:** Rusty remembers how you said the commands it clearly understood, and gets better with your voice by itself. If you say something else right afterwards, it learns nothing from that. *Settings → Voice → Keep learning* switches it off
