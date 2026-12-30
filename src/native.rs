@@ -469,6 +469,8 @@ struct Player {
     covers: Covers,
     proxy: EventLoopProxy<Action>,
     keys: ModifiersState,
+    /// The key that the last letter came from, as the keyboard counts them.
+    pressed: u8,
     cards: Vec<Card>,
     leaving: Vec<(Layer, Instant)>,
     /// The cards have to be drawn again, once or for as long as something moves there.
@@ -527,6 +529,21 @@ struct Places {
     wave: Rect,
     seek: Rect,
     strip: Rect,
+}
+
+/// Letters, each with the key it came from.
+type Typed = Vec<(u16, u8)>;
+/// The letter for a shortcut. One of another script, as on an Arabic keyboard, counts as what is on the same key
+/// of an English one.
+fn latin(c: char, key: u8) -> char {
+    match (c, key) {
+        _ if c.is_ascii() => c.to_ascii_lowercase(),
+        ('؟', _) => '?',
+        (_, 0x10..=0x1b) => char::from(b"qwertyuiop[]"[key as usize - 0x10]),
+        (_, 0x1e..=0x26) => char::from(b"asdfghjkl"[key as usize - 0x1e]),
+        (_, 0x2c..=0x32) => char::from(b"zxcvbnm"[key as usize - 0x2c]),
+        _ => c,
+    }
 }
 
 impl Player {
@@ -2157,9 +2174,18 @@ impl Player {
             _ => (),
         }
     }
-    fn chars(&mut self, typed: &RefCell<Vec<u16>>) {
+    fn chars(&mut self, typed: &RefCell<Typed>) {
         let new = std::mem::take(&mut *typed.borrow_mut());
-        char::decode_utf16(new).flatten().for_each(|c| self.char(c));
+        let mut keys = new.iter().map(|t| t.1);
+        for c in char::decode_utf16(new.iter().map(|t| t.0)) {
+            self.pressed = keys.next().unwrap_or(0);
+            if let Ok(c) = c {
+                if c.len_utf16() == 2 {
+                    keys.next();
+                }
+                self.char(c);
+            }
+        }
     }
     /// A character, as the keyboard of the user has it. Ctrl and a letter come as one of the first 26.
     fn char(&mut self, c: char) {
@@ -2190,7 +2216,7 @@ impl Player {
                 return;
             }
             _ if self.typing => return,
-            _ => match c.to_ascii_lowercase() {
+            _ => match latin(c, self.pressed) {
                 ' ' | 'k' => Spot::Play,
                 '?' => Spot::Help,
                 'n' => Spot::Next,
@@ -2479,7 +2505,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
         eprintln!("Cannot bring everything over {e}");
     }
     // What is typed, from Windows itself: the events of the window do not always say which letter it was.
-    let typed: Rc<RefCell<Vec<u16>>> = Rc::default();
+    let typed: Rc<RefCell<Typed>> = Rc::default();
     let hears = typed.clone();
     // Where a button is pressed, too: a pointer that left and came back to the same place is not told of otherwise.
     let pressed: Rc<Cell<(i16, i16)>> = Rc::default();
@@ -2488,7 +2514,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
         .with_msg_hook(move |m| {
             let m = unsafe { &*(m as *const MSG) };
             if m.message == WM_CHAR {
-                hears.borrow_mut().push(m.wParam.0 as u16);
+                hears.borrow_mut().push((m.wParam.0 as u16, (m.lParam.0 >> 16) as u8));
             } else if (WM_LBUTTONDOWN..=WM_RBUTTONUP).contains(&m.message) {
                 feels.set((m.lParam.0 as i16, (m.lParam.0 >> 16) as i16));
             }
@@ -2699,6 +2725,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
         covers,
         proxy,
         keys: ModifiersState::empty(),
+        pressed: 0,
         cards: vec![],
         leaving: vec![],
         fresh: false,

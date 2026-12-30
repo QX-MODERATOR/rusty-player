@@ -607,6 +607,12 @@ mod tests {
         assert_eq!(room::read(&f.string()), Some(code));
     }
     #[test]
+    fn shortcuts_work_with_an_arabic_keyboard() {
+        assert_eq!((latin('ن', 0x25), latin('ى', 0x31), latin('؟', 0x35)), ('k', 'n', '?'));
+        // Where letters are elsewhere, what is written on the key counts.
+        assert_eq!((latin('M', 0x27), latin('é', 0x03)), ('m', 'é'));
+    }
+    #[test]
     fn it_goes_on_while_nobody_says_anything() {
         let when = Instant::now() - Duration::from_secs(2);
         let n = Now { on: true, at: 10.0, speed: 1.5, when };
