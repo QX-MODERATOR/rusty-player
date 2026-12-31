@@ -440,6 +440,11 @@ struct Player {
     power: power::Power,
     blended: bool,
     failures: u32,
+    /// The song that is on has failed and waits for somebody to press play. Whether it was tried once more already.
+    dead: bool,
+    mended: bool,
+    /// When the song was asked for.
+    begun: Instant,
     prefs: Prefs,
     palette: Palette,
     dark: bool,
@@ -654,7 +659,7 @@ impl Player {
         crate::report::trim(&self.dir);
         self.turn += 1;
         self.new_film();
-        (self.ready, self.blended) = (false, false);
+        (self.ready, self.blended, self.dead, self.mended, self.begun) = (false, false, false, false, Instant::now());
         self.stop_writing();
         (self.sheet, self.leaf, self.leafed) = (Sheet::None, 0.0, None);
         self.envelope = [0.0; HISTORY];
@@ -672,6 +677,23 @@ impl Player {
         self.draw_record();
         self.dirty = true;
         self.shared(true);
+    }
+    /// The same song once more from where it was, as what it came from is broken.
+    fn mend(&mut self) {
+        let Some(path) = self.track().map(|t| t.path.clone()) else { return };
+        let at = self.sound.at().0;
+        self.turn += 1;
+        (self.ready, self.dead, self.mended, self.begun) = (false, false, true, Instant::now());
+        self.sound.load(self.turn, opened(&self.dir, &path), self.loud_of(&path), None);
+        self.sound.seek(at);
+        self.dirty = true;
+    }
+    /// Whether the song still has to come from YouTube. One that comes at once is not worth a word.
+    fn fetches(&self) -> bool {
+        !self.ready && !self.dead && self.begun.elapsed() >= SOON && self.track().is_some_and(|t| web::of(&t.path).is_some())
+    }
+    fn fetches_from(&self) -> Option<Instant> {
+        (!self.ready && !self.dead).then_some(self.begun + SOON).filter(|t| *t > Instant::now())
     }
     /// Where the songs are in the queue.
     fn list_in(&self, a: Rect) -> Rect {
@@ -701,6 +723,9 @@ impl Player {
             self.risen();
         }
         self.playing = on && self.now.is_some();
+        if self.playing && self.dead {
+            self.mend();
+        }
         self.sound.play(self.playing);
         self.turn_record();
         self.dirty = true;
@@ -1297,8 +1322,10 @@ impl Player {
         let goal = self.playing as u8 as f32;
         g.circle(line.x + 4.0, line.cy(), 4.0, p.dim.mix(p.accent, self.glide(Go::On(Spot::Move), goal, goal, 65.0)));
         let web = web::of(&t.path).is_some();
-        let status = if !self.ready && web {
-            "Getting it from YouTube"
+        let status = if self.dead {
+            "Press play to try again"
+        } else if !self.ready && web {
+            "Fetching from YouTube"
         } else if !self.ready {
             "Loading"
         } else if self.playing {
@@ -1979,6 +2006,8 @@ impl Player {
             let song = match over {
                 Some(Spot::Row(i)) => self.files.get(i).map(|t| t.path.clone()),
                 Some(Spot::Idea(i)) => self.ideas.get(i).map(|t| t.0.clone()),
+                Some(Spot::Do(Do::Found(i))) => self.tunes.path(i),
+                Some(Spot::Do(Do::Own(i))) => self.files.get(i).map(|t| t.path.clone()),
                 _ => None,
             };
             self.rests = song.filter(|p| web::of(p).is_some()).map(|p| (p, Instant::now() + Duration::from_millis(350)));
@@ -2360,6 +2389,16 @@ impl Player {
             Heard::Failed(id, why) if id == self.turn => {
                 let web = self.track().is_some_and(|t| web::of(&t.path).is_some());
                 eprintln!("A song failed: {why}");
+                self.dead = true;
+                if web && !online::connected() {
+                    self.play(false);
+                    self.say("No internet connection");
+                    return;
+                }
+                // It was heard until now, so another address will do. To go on with the next would surprise.
+                if web && self.ready && !self.mended {
+                    return self.mend();
+                }
                 self.say(if web { &why } else { "Unable to open this file · Check location or codec" });
                 self.failures += 1;
                 if self.fails_alone() {
@@ -2477,6 +2516,8 @@ impl TextStyle {
         TextStyle { align: Align::Right, ..self }
     }
 }
+/// Within that a song comes that was made ready before.
+const SOON: Duration = Duration::from_millis(250);
 fn opened(dir: &Path, path: &Path) -> sound::Open {
     if web::of(path).is_none() {
         return sound::file(path.into());
@@ -2709,6 +2750,9 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
         power: power::now(),
         blended: false,
         failures: 0,
+        dead: false,
+        mended: false,
+        begun: Instant::now(),
         palette: Palette::new(true, rgb(HUES[0]), 0.62),
         dark: true,
         queue_open: prefs.on("queue", true),
@@ -3152,6 +3196,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                         p.message,
                         p.tip_at,
                         p.rests.as_ref().map(|r| r.1),
+                        p.fetches_from(),
                         p.tunes.due,
                         p.tunes.hint,
                         soon,

@@ -178,8 +178,17 @@ macro_rules! soon {
     }};
 }
 const PATIENCE: Duration = Duration::from_secs(12);
+/// For tests: no piece comes while the file `RUSTY_BREAK` is there, and with something in it there is no internet either.
+#[cfg(debug_assertions)]
+fn broken() -> Option<bool> {
+    fs::metadata(std::env::var_os("RUSTY_BREAK")?).ok().map(|m| m.len() > 0)
+}
 /// So many bytes of a file from there on, and how many it has.
 pub fn part(url: &str, from: u64, many: u64) -> Tried<(Vec<u8>, Option<u64>)> {
+    #[cfg(debug_assertions)]
+    if broken().is_some() {
+        return Err("it is broken".into());
+    }
     // The same connection for every piece.
     thread_local!(static CLIENT: std::cell::OnceCell<HttpClient> = const { std::cell::OnceCell::new() });
     let client = CLIENT.with(|c| match c.get() {
@@ -195,6 +204,16 @@ pub fn part(url: &str, from: u64, many: u64) -> Tried<(Vec<u8>, Option<u64>)> {
     let whole = answer.Content()?.Headers()?.ContentRange()?.Length().and_then(|l| l.Value()).ok();
     let bytes = read(&soon!(answer.Content()?.ReadAsBufferAsync()?))?;
     Ok((bytes, whole))
+}
+/// Whether there is an internet to ask.
+pub fn connected() -> bool {
+    #[cfg(debug_assertions)]
+    if broken() == Some(true) {
+        return false;
+    }
+    use windows::Networking::Connectivity::{NetworkConnectivityLevel as Level, NetworkInformation};
+    let level = NetworkInformation::GetInternetConnectionProfile().and_then(|p| p.GetNetworkConnectivityLevel());
+    level.is_ok_and(|l| l != Level::None && l != Level::LocalAccess)
 }
 /// Send a form. What comes back may be a refusal, which says why.
 pub fn post(url: &str, form: &str) -> Result<Vec<u8>> {

@@ -66,6 +66,24 @@ pub enum Say {
     Sleep(u8),
     Never,
 }
+/// What counts of that which the larger model has understood, after the small one heard `or`, or "stop" (`when`).
+/// It must never turn "play" or "stop" into another song.
+fn settled(meant: Option<Meant>, or: Option<Say>, when: bool) -> Option<Meant> {
+    let other = |s: &Say| matches!(s, Say::Next | Say::Back);
+    match meant {
+        // Only what sounds like it is worth hearing after that, and when to stop, or that it shall not.
+        Some(Meant::Do(s)) if when => matches!(s, Say::Louder | Say::Quieter | Say::Sleep(_) | Say::Never).then_some(Meant::Do(s)),
+        Some(Meant::Song(_)) if when => None,
+        Some(Meant::Do(s)) if or == Some(Say::Play) && other(&s) => Some(Meant::Do(Say::Play)),
+        // "Play the next song" is no name.
+        Some(Meant::Song(n)) => {
+            let bare = n.strip_prefix("the ").unwrap_or(&n);
+            let says = SAYS.iter().find(|s| s.0 == bare && other(&s.1));
+            Some(says.map_or(Meant::Song(n.clone()), |s| Meant::Do(s.1)))
+        }
+        m => m,
+    }
+}
 const SAYS: [(&str, Say); 57] = [
     ("next", Say::Next),
     ("go next", Say::Next),
@@ -665,9 +683,9 @@ impl<'a> Ear<'a> {
                 self.listener.names = self.waits;
                 tell(Told::Names(r));
             }
-            Done::Wrote(turn, meant) if turn == self.turn => match meant {
+            Done::Wrote(turn, meant) if turn == self.turn => match settled(meant, self.or, self.when) {
                 // It has stopped already. Something else may have been meant: when to stop, or not that at all.
-                Some(Meant::Do(s)) if self.when && s != Say::Pause => {
+                Some(Meant::Do(s)) if self.when => {
                     self.last = None;
                     self.listener.over();
                     tell(Told::Rather(s));
@@ -1005,6 +1023,20 @@ mod tests {
             }
             clerk = ear.clerk.take();
         }
+    }
+    #[test]
+    fn play_and_stop_never_become_another_song() {
+        let to = |s| Some(Meant::Do(s));
+        for s in [Say::Next, Say::Back, Say::Again, Say::Play] {
+            assert_eq!(settled(to(s), None, true), None);
+        }
+        assert_eq!(settled(Some(Meant::Song("hello".into())), None, true), None);
+        assert_eq!(settled(to(Say::Sleep(10)), None, true), to(Say::Sleep(10)));
+        assert_eq!(settled(to(Say::Next), Some(Say::Play), false), to(Say::Play));
+        assert_eq!(settled(to(Say::Next), None, false), to(Say::Next));
+        assert_eq!(settled(Some(Meant::Song("the next song".into())), Some(Say::Play), false), to(Say::Next));
+        let song = Some(Meant::Song("next to me".into()));
+        assert_eq!(settled(song.clone(), Some(Say::Play), false), song);
     }
     /// Makes the file with the Arabic sentences: `RUSTY_SHOWN` is a folder with `voice_word_time.wav`, `RUSTY_LEAVE` a
     /// voice that is left out, `RUSTY_OUT` the file.

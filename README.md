@@ -70,7 +70,7 @@ There is no account and no telemetry. This program will not transfer any informa
 | | gets | turn it off |
 | --- | --- | --- |
 | [Deezer](https://www.deezer.com) | the names of songs without a cover, and Arabic names of songs without lyrics | *Settings → Find covers* and *Find lyrics* |
-| [YouTube](https://www.youtube.com) | the names of songs Deezer has no cover for, and which songs from the web you play | *Settings → Find covers*; do not add songs from the web |
+| [YouTube](https://www.youtube.com) | the names of songs Deezer has no cover for, and which songs from the web you play, or are likely to play next | *Settings → Find covers*; do not add songs from the web |
 | [LRCLIB](https://lrclib.net), YouTube Music | artist and title of songs you play | *Settings → Find lyrics* |
 | YouTube Music, YouTube | what you write in the search bar at the top or on the desktop, also while you write it, or in the search on your phone; for a radio, the artist or the song it begins with | do not use it |
 | [Spotify](https://www.spotify.com) | the number of a song or a list you paste, or found in your Chrome history | do not add songs from there |

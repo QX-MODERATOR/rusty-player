@@ -258,6 +258,8 @@ impl Song {
 pub(super) struct Now {
     pub song: Option<Song>,
     pub playing: bool,
+    /// It still comes from YouTube.
+    pub fetches: bool,
     pub at: f64,
     pub length: f64,
     pub accent: Color,
@@ -492,6 +494,7 @@ pub(super) struct Disc {
     /// When it was drawn.
     frame: Instant,
     saying: Option<(String, Option<Instant>)>,
+    fetches: bool,
     past: Option<(Vec<Song>, usize, Instant)>,
     hand: Option<Hand>,
     hover: Option<Thing>,
@@ -596,6 +599,7 @@ impl Disc {
             asleep: false,
             frame: now,
             saying: None,
+            fetches: false,
             past: None,
             hand: None,
             hover: None,
@@ -1341,6 +1345,7 @@ impl Disc {
         let (title, artist) = match (&self.saying, idea, self.shown()) {
             (Some(s), ..) => (s.0.clone(), String::new()),
             (_, Some(i), _) => i,
+            (.., Some(s)) if self.fetches && self.past.is_none() => (s.title.clone(), "Fetching from YouTube…".into()),
             (.., Some(s)) => (s.title.clone(), s.artist.clone()),
             _ => return,
         };
@@ -1593,6 +1598,7 @@ impl Disc {
         let same = |a: &Option<Rc<Vec<f32>>>, b: &Option<Rc<Vec<f32>>>| a.as_ref().map(Rc::as_ptr) == b.as_ref().map(Rc::as_ptr);
         let cuts = !same(&self.grooves, &now.grooves);
         let stills = std::mem::replace(&mut self.calm, now.calm) != now.calm;
+        let fetches = std::mem::replace(&mut self.fetches, now.fetches) != now.fetches;
         (self.playing, self.at, self.length) = (now.playing, now.at, now.length);
         (self.accent, self.grooves, self.lyrics) = (now.accent, now.grooves, now.lyrics);
         if looks || went || stills {
@@ -1619,6 +1625,9 @@ impl Disc {
             return;
         } else if looks || cuts || long && !self.moments().is_empty() {
             self.repaint();
+        }
+        if fetches && !other {
+            self.write_words();
         }
         if looks && !other {
             self.colours.clear();
@@ -2134,7 +2143,7 @@ impl Player {
                 _ => None,
             };
             let (song, accent, calm) = (self.track().map(Song::of), self.palette.accent, self.prefs.on("calm", false));
-            d.view.hear(Now { song, playing: self.playing, at, length, accent, calm, lyrics, grooves: self.grooves.clone() });
+            d.view.hear(Now { song, playing: self.playing, fetches: self.fetches(), at, length, accent, calm, lyrics, grooves: self.grooves.clone() });
             for (path, side) in d.view.wants() {
                 if let Some(b) = self.picture(&path, side) {
                     d.view.give(path, side, b);

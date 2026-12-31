@@ -1,6 +1,13 @@
-# Rusty Music 0.1.28 (beta)
+# Rusty Music 0.1.29 (beta)
 
-**A search bar of glass on your desktop.**
+**Songs from YouTube begin sooner and sound better.**
+
+- **Faster:** a song from YouTube begins about a second sooner after a search or after *Rusty*, and the first song a search found is made ready while you look at it, so it often begins at once. Songs you played in the last hours are not looked up again, even after a restart
+- **Better sound:** songs from YouTube now come as Opus, which keeps the high notes that were cut off before. Songs you have downloaded already stay as they are; remove and download one again to get the better sound
+- **See what it waits for:** the record on your desktop says *Fetching from YouTube…* until the song begins
+- ***Play* and *pause* no longer go to the next song.** When the connection to a song broke, for example after a long pause, the player went on with the next one. Now it fetches the same song again and goes on where it was, and without internet it stops there and says so. Rusty also never takes *play* or *pause* for *next* or *back* on second thought, and the music is silent while it asks *Which song?*, so that it does not take a singer for you
+
+Since 0.1.27: **a search bar of glass on your desktop.**
 
 - **Search from the desktop:** a bar of glass that looks like a part of the wallpaper, behind your windows. Click it and write, and it grows into a card with what it found; Enter plays the first song, Esc closes it. Drag it anywhere. *Settings → Search on the desktop* has its size, its glass and its place, or turns it off
 - **A better search,** on the desktop and at the top of the window: wider, with your own songs first, then songs, artists, albums and playlists with their pictures, how long each song is, and suggestions while you write. It forgives typing mistakes, and finds your songs whether you write a name in Arabic or in Latin letters. What you looked for lately is kept on your PC until you press *Forget*

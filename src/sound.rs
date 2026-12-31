@@ -418,7 +418,8 @@ struct Mix {
     /// Quieter towards sleep.
     sleep: f32,
     /// Quieter while somebody speaks to the player, and how much just now.
-    low: bool,
+    /// How much of it is heard while somebody speaks to the player.
+    low: f32,
     lower: f32,
     seen: VecDeque<Pair>,
     /// Who sings can be made quiet.
@@ -505,7 +506,7 @@ impl Mix {
         }
         for o in out.iter_mut() {
             self.now += (goal - self.now).clamp(-slope, slope);
-            self.lower += ((if self.low { 0.15 } else { 1.0 }) - self.lower) * 5e-4;
+            self.lower += (self.low - self.lower) * 5e-4;
             // Louder than possible is bent, not cut.
             *o = o.map(|s| soft(s * self.now * self.lower));
         }
@@ -542,7 +543,7 @@ impl Sound {
             volume: 0.75,
             now: 0.0,
             sleep: 1.0,
-            low: false,
+            low: 1.0,
             lower: 1.0,
             seen: VecDeque::new(),
             hush: Hush::new(RATE as f32),
@@ -628,7 +629,11 @@ impl Sound {
     }
     /// Somebody speaks to the player.
     pub fn low(&self, on: bool) {
-        self.with(|m| m.low = on);
+        self.with(|m| m.low = if on { 0.15 } else { 1.0 });
+    }
+    /// Nothing is heard, so that nobody takes a singer for whoever answers.
+    pub fn silent(&self) {
+        self.with(|m| m.low = 0.0);
     }
     /// The music without who sings.
     pub fn hush(&self, on: bool) {
@@ -996,7 +1001,7 @@ mod tests {
             volume: 1.0,
             now: 1.0,
             sleep: 1.0,
-            low: false,
+            low: 1.0,
             lower: 1.0,
             seen: VecDeque::new(),
             hush: Hush::new(RATE as f32),
@@ -1032,7 +1037,7 @@ mod tests {
                 volume: 1.0,
                 now: 1.0,
                 sleep: 1.0,
-                low: false,
+                low: 1.0,
                 lower: 1.0,
                 seen: VecDeque::new(),
                 hush: Hush::new(RATE as f32),
@@ -1061,7 +1066,7 @@ mod tests {
             volume: 0.0,
             now: 0.0,
             sleep: 1.0,
-            low: false,
+            low: 1.0,
             lower: 1.0,
             seen: VecDeque::new(),
             hush: Hush::new(RATE as f32),
@@ -1126,7 +1131,7 @@ mod tests {
             volume: 1.0,
             now: 1.0,
             sleep: 1.0,
-            low: false,
+            low: 1.0,
             lower: 1.0,
             seen: VecDeque::new(),
             hush: Hush::new(RATE as f32),
@@ -1179,7 +1184,7 @@ mod tests {
         s.volume(0.0);
         s.load(7, if path.exists() { file(path) } else { crate::tube::song(std::env::var("RUSTY_DIR").unwrap().into(), song) }, 1.0, None);
         s.play(true);
-        let (h, t) = rx.recv_timeout(Duration::from_secs(60)).unwrap();
+        let (h, t) = rx.iter().find(|h| !matches!(h.0, Heard::With(_))).unwrap();
         println!("{h:?} after {:.1} s", (t - begun).as_secs_f32());
         let Heard::Ready(7, length) = h else { panic!() };
         thread::sleep(Duration::from_secs(3));

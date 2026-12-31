@@ -439,3 +439,34 @@ impl Teacher {
         None
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// How near each word in `RUSTY_OWN` is to the others: one time of it is left out, and looked for among the rest.
+    #[test]
+    #[ignore = "needs what somebody has shown"]
+    fn words_are_apart() {
+        let own = Taught::load(Path::new(&std::env::var("RUSTY_OWN").unwrap()));
+        let arabic = Taught::read(include_bytes!("../../assets/call/arabic.bin"), ARABIC.len());
+        for (w, all) in own.words.iter().enumerate().skip(1) {
+            for (n, one) in all.iter().enumerate() {
+                let score = |shown: Vec<&Vec<Look>>, mean: &Look| {
+                    let mut t: Vec<Trace> = shown.iter().map(|l| Trace::new(l.iter().map(|l| unit(l, mean)).collect())).collect();
+                    one.iter().enumerate().for_each(|(i, l)| t.iter_mut().for_each(|t| t.see(&unit(l, mean), i)));
+                    near(&t, 0).0
+                };
+                let mut f: Vec<(f32, String)> = own
+                    .words
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .map(|(v, s)| (score(s.iter().enumerate().filter(|(m, _)| v != w || *m != n).map(|s| s.1).collect(), &own.mean), format!("{:?}", WORDS[v].unwrap())))
+                    .collect();
+                f.extend(ARABIC.iter().zip(&arabic.words).filter_map(|(a, s)| a.1.map(|say| (score(s.iter().collect(), &arabic.mean), format!("ar {say:?}")))));
+                f.sort_by(|a, b| a.0.total_cmp(&b.0));
+                println!("{:?} {n}: {:?}", WORDS[w].unwrap(), f.iter().take(5).map(|f| format!("{:.2} {}", f.0, f.1)).collect::<Vec<_>>());
+            }
+        }
+    }
+}

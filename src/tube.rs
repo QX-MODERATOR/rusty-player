@@ -2,15 +2,18 @@
 //! for a new version every few days, and lies in the folder `tools`. When YouTube asks for a riddle to be
 //! solved, `QuickJS` is fetched to solve it. The sound itself is read piece by piece while it plays.
 use crate::{online, sound};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     fs,
-    io::{self, Read, Seek, SeekFrom, Write},
+    io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::{Arc, Condvar, Mutex},
+    process::{Child, Command, Stdio},
+    sync::{
+        mpsc::{channel, RecvTimeoutError},
+        Arc, Condvar, Mutex, Once,
+    },
     thread,
     time::{Duration, Instant, SystemTime},
 };
@@ -35,15 +38,31 @@ static FETCHING: Mutex<()> = Mutex::new(());
 
 impl Tool {
     /// Where it is, fetched if it is not there. `anew`: look for a new version now.
-    fn path(&self, dir: &Path, anew: bool) -> Tried<PathBuf> {
-        let _one = FETCHING.lock().unwrap_or_else(|e| e.into_inner());
+    fn path(&'static self, dir: &Path, anew: bool) -> Tried<PathBuf> {
         let to = dir.join("tools").join(self.file);
         let sum = to.with_extension("sum");
-        let age = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| SystemTime::now().duration_since(t).ok());
-        let have = to.exists();
-        if have && age(&sum).is_some_and(|a| a < if anew { Duration::from_secs(3600) } else { STALE }) {
+        let young = |most: Duration| {
+            let age = fs::metadata(&sum).and_then(|m| m.modified()).ok().and_then(|t| SystemTime::now().duration_since(t).ok());
+            to.exists() && age.is_some_and(|a| a < most)
+        };
+        if !anew && to.exists() {
+            if !young(STALE) {
+                // Nobody waits for the new one while the old one still does.
+                let dir = dir.to_owned();
+                thread::spawn(move || {
+                    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                    if let Err(e) = self.path(&dir, true) {
+                        eprintln!("No new {} {e}", self.file);
+                    }
+                });
+            }
             return Ok(to);
         }
+        let _one = FETCHING.lock().unwrap_or_else(|e| e.into_inner());
+        if young(Duration::from_secs(3600)) {
+            return Ok(to);
+        }
+        let have = to.exists();
         match self.fetch(&to, &sum) {
             // The old one may still do.
             Err(e) if have => eprintln!("No new {} {e}", self.file),
@@ -62,7 +81,13 @@ impl Tool {
             }
             let half = to.with_extension("part");
             fs::write(&half, bytes)?;
-            fs::rename(half, to)?;
+            // One that runs cannot be written over, but it can be moved out of the way.
+            let old = to.with_extension("old");
+            let _ = fs::remove_file(&old);
+            if fs::rename(&half, to).is_err() {
+                fs::rename(to, &old)?;
+                fs::rename(&half, to)?;
+            }
         }
         Ok(fs::write(kept, sum)?)
     }
@@ -85,39 +110,105 @@ fn place(line: &str) -> Option<Place> {
     let host = url.strip_prefix("https://")?.split('/').next()?;
     host.ends_with(".googlevideo.com").then(|| Place { url: url.into(), size: size.parse().unwrap_or(0), length: length.parse().unwrap_or(0.0) })
 }
-/// It takes three seconds, or a little more on a slow line.
+/// It takes one or two seconds, or a little more on a slow line.
 const PATIENCE: Duration = Duration::from_secs(30);
-fn ask(tool: &Path, solver: Option<&Path>, id: &str) -> Tried<Place> {
+/// Only kinds that `sound` can read, the best first: Opus keeps the high notes that the other one leaves out.
+const KINDS: &str = "774/141/251/bestaudio[acodec=opus]/140/bestaudio[ext=m4a]";
+fn start(tool: &Path, solver: Option<&Path>) -> io::Result<Child> {
     let mut c = Command::new(tool);
     c.args(["--ignore-config", "--no-playlist", "--no-warnings", "--no-js-runtimes", "--socket-timeout", "15"]);
     if let Some(s) = solver {
-        c.arg("--js-runtimes").arg(format!("quickjs:{}", s.display()));
+        // The last one, a video, is often refused, so it is only taken if nothing helps.
+        c.arg("--js-runtimes").arg(format!("quickjs:{}", s.display())).arg("-f").arg(format!("{KINDS}/best[ext=mp4][acodec^=mp4a]"));
+    } else {
+        // Lists of other kinds would only take time.
+        c.args(["--extractor-args", "youtube:skip=hls,dash,translated_subs", "-f", KINDS]);
     }
-    // Only kinds that `sound` can read. The last one, a video, is often refused, so it is only taken if nothing helps.
-    let kinds = if solver.is_some() { "140/bestaudio[ext=m4a]/best[ext=mp4][acodec^=mp4a]" } else { "140/bestaudio[ext=m4a]" };
-    c.args(["-f", kinds, "--print", "%(filesize,filesize_approx)s %(duration)s %(url)s"]);
-    c.arg("--").arg(format!("https://www.youtube.com/watch?v={id}"));
-    let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(CREATE_NO_WINDOW.0 | BELOW_NORMAL_PRIORITY_CLASS.0).spawn()?;
-    let all = |from: Option<Box<dyn Read + Send>>| {
-        thread::spawn(move || {
-            let mut b = vec![];
-            let _ = from.map(|mut f| f.read_to_end(&mut b));
-            String::from_utf8_lossy(&b).into_owned()
-        })
-    };
-    let out = all(child.stdout.take().map(|o| Box::new(o) as _));
-    let bad = all(child.stderr.take().map(|o| Box::new(o) as _));
-    let begun = Instant::now();
-    while child.try_wait()?.is_none() {
-        if begun.elapsed() > PATIENCE {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("YouTube does not answer".into());
+    c.args(["--print", "%(filesize,filesize_approx)s %(duration)s %(url)s", "-a", "-"]);
+    c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(CREATE_NO_WINDOW.0 | BELOW_NORMAL_PRIORITY_CLASS.0).spawn()
+}
+
+/// It takes longer to start than to ask, so one is started before it is needed, and waits until it hears which video
+/// is meant. Without a word it ends by itself, also when the player is gone.
+struct Spare {
+    one: Option<Child>,
+    /// Until then there shall be one.
+    until: Option<Instant>,
+    runs: bool,
+}
+static SPARE: (Mutex<Spare>, Condvar) = (Mutex::new(Spare { one: None, until: None, runs: false }), Condvar::new());
+fn spare() -> std::sync::MutexGuard<'static, Spare> {
+    SPARE.0.lock().unwrap_or_else(|e| e.into_inner())
+}
+/// Somebody may want a song in a moment, or in so many seconds.
+pub fn warm(dir: &Path, seconds: u64) {
+    // It is only fetched for a song that is really played.
+    if !dir.join("tools").join(FINDER.file).exists() {
+        return;
+    }
+    let mut s = spare();
+    s.until = s.until.max(Some(Instant::now() + Duration::from_secs(seconds)));
+    if std::mem::replace(&mut s.runs, true) {
+        return;
+    }
+    let dir = dir.to_owned();
+    thread::spawn(move || {
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        loop {
+            // Nobody should wait for that with the lock.
+            let new = if spare().one.is_none() { FINDER.path(&dir, false).and_then(|t| Ok(start(&t, None)?)).inspect_err(|e| eprintln!("None waits {e}")).ok() } else { None };
+            let mut s = spare();
+            let failed = new.is_none() && s.one.is_none();
+            s.one = s.one.take().or(new);
+            loop {
+                let left = s.until.map_or(Duration::ZERO, |t| t.saturating_duration_since(Instant::now()));
+                if left.is_zero() || failed {
+                    (s.one, s.until, s.runs) = (None, None, false);
+                    return;
+                }
+                if s.one.is_none() {
+                    break;
+                }
+                s = SPARE.1.wait_timeout(s, left).unwrap_or_else(|e| e.into_inner()).0;
+            }
         }
-        thread::sleep(Duration::from_millis(20));
+    });
+}
+/// It may have ended for a reason of its own.
+fn alive(mut c: Child) -> Option<Child> {
+    matches!(c.try_wait(), Ok(None)).then_some(c)
+}
+fn ask(tool: &Path, solver: Option<&Path>, id: &str) -> Tried<Place> {
+    let waits = if solver.is_none() { spare().one.take().and_then(alive) } else { None };
+    SPARE.1.notify_all();
+    let mut child = waits.map_or_else(|| start(tool, solver), Ok)?;
+    let (tell, told) = channel();
+    if let Some(mut to) = child.stdin.take() {
+        writeln!(to, "https://www.youtube.com/watch?v={id}")?;
     }
-    let (out, bad) = (out.join().unwrap_or_default(), bad.join().unwrap_or_default());
-    out.lines().find_map(place).ok_or_else(|| why(&bad).into())
+    let (out, bad) = (child.stdout.take(), child.stderr.take());
+    let bad = thread::spawn(move || {
+        let mut b = vec![];
+        let _ = bad.map(|mut f| f.read_to_end(&mut b));
+        String::from_utf8_lossy(&b).into_owned()
+    });
+    thread::spawn(move || {
+        let lines = out.into_iter().flat_map(|o| BufReader::new(o).lines()).map_while(Result::ok);
+        for p in lines.filter_map(|l| place(&l)) {
+            // It tidies up after that, which takes half a second more.
+            let _ = tell.send(p);
+        }
+    });
+    let said = told.recv_timeout(PATIENCE);
+    if said == Err(RecvTimeoutError::Timeout) {
+        let _ = child.kill();
+    }
+    thread::spawn(move || child.wait());
+    match said {
+        Ok(p) => Ok(p),
+        Err(RecvTimeoutError::Timeout) => Err("YouTube does not answer".into()),
+        Err(_) => Err(why(&bad.join().unwrap_or_default()).into()),
+    }
 }
 /// What went wrong, in a few words.
 fn why(said: &str) -> String {
@@ -139,12 +230,33 @@ fn why(said: &str) -> String {
     .into()
 }
 
-/// Addresses are good for some hours.
-type Known = HashMap<String, (Place, Instant)>;
+/// Addresses are good for some hours, also when the player was closed in the meantime.
+type Known = HashMap<String, (Place, SystemTime)>;
 static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
 const GOOD: Duration = Duration::from_secs(4 * 60 * 60);
+fn young(p: &(Place, SystemTime)) -> bool {
+    p.1.elapsed().is_ok_and(|e| e < GOOD)
+}
 fn known<T>(f: impl FnOnce(&mut Known) -> T) -> T {
     f(KNOWN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default())
+}
+fn list(dir: &Path) -> PathBuf {
+    dir.join("tools").join("known.json")
+}
+fn remembered(text: &[u8]) -> Known {
+    let v: Value = serde_json::from_slice(text).unwrap_or_default();
+    let one = |v: &Value| {
+        let p = place(&format!("{} {} {}", v["size"].as_u64()?, v["length"].as_f64()?, v["url"].as_str()?))?;
+        Some((v["id"].as_str()?.to_owned(), (p, SystemTime::UNIX_EPOCH + Duration::from_secs(v["at"].as_u64()?))))
+    };
+    v.as_array().into_iter().flatten().filter_map(one).filter(|k| young(&k.1)).collect()
+}
+fn remember(dir: &Path) {
+    let all: Vec<Value> = known(|k| {
+        let since = |t: SystemTime| t.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        k.iter().map(|(id, (p, t))| json!({"id": id, "url": p.url, "size": p.size, "length": p.length, "at": since(*t)})).collect()
+    });
+    let _ = fs::write(list(dir), Value::from(all).to_string());
 }
 #[cfg(test)]
 pub fn forget() {
@@ -153,7 +265,9 @@ pub fn forget() {
 }
 /// Where the sound is. `solve`: ask with everything there is, because it was refused before.
 fn find(dir: &Path, id: &str, solve: bool) -> Tried<Place> {
-    if let Some(p) = known(|k| k.get(id).filter(|p| p.1.elapsed() < GOOD).map(|p| p.0.clone())) {
+    static READ: Once = Once::new();
+    READ.call_once(|| known(|k| k.extend(remembered(&fs::read(list(dir)).unwrap_or_default()))));
+    if let Some(p) = known(|k| k.get(id).filter(|p| young(p)).map(|p| p.0.clone())) {
         return Ok(p);
     }
     // Most songs come without a riddle, and much sooner.
@@ -167,9 +281,10 @@ fn find(dir: &Path, id: &str, solve: bool) -> Tried<Place> {
         ask(&FINDER.path(dir, true)?, Some(&SOLVER.path(dir, false)?), id)
     })?;
     known(|k| {
-        k.retain(|_, p| p.1.elapsed() < GOOD);
-        k.insert(id.into(), (p.clone(), Instant::now()))
+        k.retain(|_, p| young(p));
+        k.insert(id.into(), (p.clone(), SystemTime::now()))
     });
+    remember(dir);
     Ok(p)
 }
 /// The number of the video with a song that is only known by name.
@@ -274,13 +389,24 @@ fn good(dir: &Path, id: &str) -> Tried<Start> {
     let once = |solve: bool| -> Tried<_> {
         let p = find(dir, id, solve)?;
         let whole = || -> Tried<_> {
-            let (first, all) = part(&p.url, 0, PIECE)?;
+            let end = |size: u64| part(&p.url, size - 1000, 1000);
+            // Both at once.
+            let (first, whole) = thread::scope(|s| {
+                let last = (p.size > PIECE).then(|| {
+                    s.spawn(|| {
+                        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                        end(p.size).is_ok()
+                    })
+                });
+                (part(&p.url, 0, PIECE), last.is_some_and(|l| l.join().unwrap_or(false)))
+            });
+            let (first, all) = first?;
             let size = all.unwrap_or(p.size);
             if size == 0 {
                 return Err("YouTube did not say how long it is".into());
             }
-            if size > PIECE {
-                part(&p.url, size - 1000, 1000)?;
+            if size > PIECE && !(whole && size == p.size) {
+                end(size)?;
             }
             Ok((size, first))
         };
@@ -294,6 +420,9 @@ fn good(dir: &Path, id: &str) -> Tried<Start> {
     };
     let mut last = None;
     for solve in [false, false, false, true] {
+        if !online::connected() {
+            return Err("No internet connection".into());
+        }
         match once(solve) {
             Err(e) if !e.to_string().contains("not available") => last = Some(e),
             done => return done,
@@ -471,7 +600,6 @@ impl MediaSource for Far {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
     #[test]
     fn only_addresses_of_youtube_are_followed() {
         let p = place("4267501 264 https://rr1---sn-x.googlevideo.com/videoplayback?a=b").unwrap();
@@ -479,6 +607,15 @@ mod tests {
         assert_eq!(place("NA 264 https://rr1.googlevideo.com/v").unwrap().size, 0);
         assert!(place("1 2 https://example.com/x.googlevideo.com").is_none() && place("ERROR").is_none());
         assert!(place("1 2 http://rr1.googlevideo.com/v").is_none());
+    }
+    #[test]
+    fn addresses_are_remembered_for_some_hours() {
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs();
+        let one = |id: &str, url: &str, at: u64| json!({"id": id, "url": url, "size": 5, "length": 2.5, "at": at});
+        let good = "https://rr1.googlevideo.com/v";
+        let all = remembered(json!([one("a", good, now - 60), one("b", good, now - 20000), one("c", "https://example.com/v", now), {"id": "d"}]).to_string().as_bytes());
+        assert_eq!((all.len(), &all["a"].0), (1, &Place { url: good.into(), size: 5, length: 2.5 }));
+        assert!(remembered(b"nothing").is_empty());
     }
     #[test]
     fn a_tool_has_to_come_from_its_own_place() {
@@ -505,6 +642,10 @@ mod tests {
             song(dir.clone(), id.into())().map(|_| t.elapsed().as_millis()).map_err(|e| e.to_string())
         };
         println!("cold {:?}", begin("9Bp8jTqyjJI"));
+        known(|k| k.clear());
+        warm(&dir, 20);
+        thread::sleep(Duration::from_secs(3));
+        println!("one waited {:?}", begin("9Bp8jTqyjJI"));
         let next = ["f3JzHb6XGUc", "JGwWNGJdvx8"];
         plan(&dir, next.iter().map(|id| crate::web::path("youtube", id, "a - b")).collect(), false);
         let t = Instant::now();

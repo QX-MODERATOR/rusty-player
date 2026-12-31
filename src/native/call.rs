@@ -16,6 +16,8 @@ pub(super) struct Calls {
     wanted: Option<String>,
     /// How often it asked in a row.
     asked: u8,
+    /// "Play" was said, so the song that waits goes on if no name comes.
+    goes_on: bool,
     /// When it stopped because somebody said so.
     stopped: Option<Instant>,
 }
@@ -98,7 +100,7 @@ impl Player {
         self.calls.asked += 1;
         self.answer(what);
         if self.calls.asked <= 2 {
-            self.sound.low(true);
+            self.sound.silent();
             self.calls.ask(Ask::Which);
         }
     }
@@ -154,10 +156,17 @@ impl Player {
                 self.dirty = true;
             }
             Told::Name => {
+                // A song may be wanted.
+                tube::warm(&self.dir, 30);
                 self.sound.low(true);
                 self.answer("I'm listening…");
             }
-            Told::Nothing => self.sound.low(false),
+            Told::Nothing => {
+                self.sound.low(false);
+                if std::mem::take(&mut self.calls.goes_on) && !self.playing {
+                    self.do_said(Say::Play);
+                }
+            }
             Told::Known(all) => {
                 self.calls.known = all;
                 (self.fresh, self.dirty) = (true, true);
@@ -172,10 +181,12 @@ impl Player {
             Told::Shown(word, n) => self.was_shown(word, n),
             Told::Names(r) => (self.calls.names, self.fresh, self.dirty) = (Some(r), true, true),
             Told::Which => {
-                self.sound.low(true);
+                self.sound.silent();
+                self.calls.goes_on = !self.playing;
                 self.answer("Which song?");
             }
             Told::Song(name) => {
+                self.calls.goes_on = false;
                 self.sound.low(false);
                 self.play_named(name);
                 self.dirty = true;
@@ -191,7 +202,7 @@ impl Player {
                 if self.calls.stopped.take().is_some_and(|t| instead && t.elapsed() < Duration::from_secs(12)) {
                     self.play(true);
                 }
-                self.calls.wanted = None;
+                (self.calls.wanted, self.calls.goes_on) = (None, false);
                 if what != Say::Play {
                     self.calls.asked = 0;
                 }
