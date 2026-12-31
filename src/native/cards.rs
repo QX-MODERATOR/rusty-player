@@ -775,7 +775,8 @@ impl Player {
                 title: "Appearance",
                 cells: [
                     Some(Cell { tile: "tile-sun", color: 0x0a84ff, label: "Theme".into(), kind: Kind::Modes, act: None }),
-                    Some(Cell { tile: "tile-brush", color: 0xbf5af2, label: "Accent color".into(), kind: Kind::Hues, act: None }),
+                    Some(switch("image", 0x34c759, "Color from the cover", "coverHue", on("coverHue", true))),
+                    Some(Cell { tile: "tile-brush", color: 0xbf5af2, label: if on("coverHue", true) { "Without a cover" } else { "Accent color" }.into(), kind: Kind::Hues, act: None }),
                     self.glass.frosted.then(|| value("tile-drop", 0x32ade6, "Glass", Which::Glass)),
                     Some(switch("tile-record", 0xff6b35, "3D record in the window", "vinyl", on("vinyl", true))),
                     Some(switch("motion", 0x30b0c7, "Reduce motion", "calm", on("calm", false))),
@@ -820,11 +821,11 @@ impl Player {
             Group {
                 title: "Online",
                 cells: {
-                    let mut all = vec![switch("image", 0x34c759, "Find covers", "online", on("online", true)), switch("tile-words", 0xffb800, "Find lyrics", "words", on("words", true))];
+                    let mut all = vec![switch("image", 0x34c759, "Find covers", "online", on("online", true)), switch("tile-words", 0xffb800, "Find lyrics", "words", on("words", true)), switch("heart", 0xff2d55, "Likes and plays", "counts", on("counts", true))];
                     all.extend(self.writes.then(|| switch("tile-scribe", 0xaf52de, "Write missing lyrics (AI)", "scribe", on("scribe", true))));
                     all
                 },
-                note: "Covers send the names of songs without one to Deezer and YouTube, and for those they do not know a code made of their sound to AcoustID. Lyrics send the artist and title of the songs you play to LRCLIB and YouTube Music, and Arabic ones to Deezer for their other spelling. The search sends what you write, also while you write it, to YouTube Music, and to YouTube if little is found there. What you looked for lately stays on this PC.",
+                note: "Covers send the names of songs without one to Deezer and YouTube, and for those they do not know a code made of their sound to AcoustID. Lyrics send the artist and title of the songs you play to LRCLIB and YouTube Music, and Arabic ones to Deezer for their other spelling. Likes and plays ask YouTube about the song that plays; the name of a file is only sent if covers may be found too. The search sends what you write, also while you write it, to YouTube Music, and to YouTube if little is found there. What you looked for lately stays on this PC.",
             },
             Group {
                 title: "Songs from the web",
@@ -1412,6 +1413,8 @@ impl Player {
                         self.find_covers();
                     }
                     "vinyl" => self.no_vinyl = false,
+                    "coverHue" => self.set_follows(on),
+                    "counts" => self.ask_counts(),
                     "desk" | "deskDeep" | "deskOver" | "deskHands" => self.desk_changed(),
                     "bar" => self.quest_changed(),
                     "suggest" => {
@@ -1476,7 +1479,7 @@ impl Player {
             Do::Mode(i) => self.set_mode(i),
             Do::Hue(i) => {
                 self.prefs.set("hue", i);
-                self.theme();
+                self.set_follows(false);
             }
             Do::Buttons => self.open(What::Buttons),
             Do::Keys => self.open(What::Keys),
@@ -1977,7 +1980,22 @@ impl Player {
     }
 
     // What something is called, for those who wait with the pointer on it.
-    fn called(&self, s: Spot) -> Option<&'static str> {
+    fn called(&self, s: Spot) -> Option<std::borrow::Cow<'static, str>> {
+        if s == Spot::Counts {
+            let c = self.counts();
+            let all = [c.likes.map(|n| format!("{} likes", facts::whole(n))), c.plays.map(|n| format!("{} plays", facts::whole(n)))];
+            let mine = self.track().map_or(0, |t| self.plays.count(&remote::id(&t.path)).0);
+            let mine = (mine > 0).then(|| format!("{mine} by you"));
+            return Some(all.into_iter().flatten().chain(mine).collect::<Vec<_>>().join(" · ").into());
+        }
+        if let Spot::Idea(i) = s {
+            // It has no room for that itself.
+            let (path, why) = self.ideas.get(i)?;
+            return Some(format!("{} · {why}", self.files.iter().find(|t| t.path == *path)?.name()).into());
+        }
+        self.named(s).map(Into::into)
+    }
+    fn named(&self, s: Spot) -> Option<&'static str> {
         Some(match s {
             Spot::Do(Do::Song(a)) => match a {
                 Act::Play if self.playing => "Play or pause",
@@ -1995,6 +2013,8 @@ impl Player {
             Spot::Add => "Add files (Ctrl+O)",
             Spot::Folder => "Select folder (Ctrl+Shift+O)",
             Spot::Hue => "Change accent",
+            Spot::Artist => "Play a radio of this artist",
+            Spot::Fold => "Show or hide",
             Spot::Theme => ["Theme · light", "Theme · dark", "Theme · auto"][self.mode()],
             Spot::Still => "Motion",
             Spot::Queue => "Toggle queue (Q)",
@@ -2035,12 +2055,12 @@ impl Player {
         self.tip_at = None;
         let Some(text) = self.over.filter(|_| self.down.is_none()).and_then(|s| self.called(s)) else { return };
         let (p, scale, (w, h)) = (self.palette, self.scale(), self.size());
-        let wide = self.gfx.shared.measure(text, 12.0, 400, None).0 + 20.0;
+        let wide = self.gfx.shared.measure(&text, 12.0, 400, None).0 + 20.0;
         let _ = self.tip.paint(wide, 26.0, scale, |g| {
             let a = rect(0.0, 0.0, wide, 26.0);
             g.fill(a, 8.0, if self.dark { rgb(0x2c2c30) } else { rgb(0xfbfbfd) });
             g.stroke(a, 8.0, 1.0, p.rim);
-            g.text(text, a, style(12.0, 400, p.text).middle());
+            g.text(&text, a, style(12.0, 400, p.text).middle());
         });
         let of = |all: &[(Rect, Spot)]| all.iter().rev().find(|s| Some(s.1) == self.over).map(|s| s.0);
         let Some(by) = self.cards.last().map_or_else(|| self.spots.iter().find_map(|s| of(s)), |c| of(&c.spots)) else { return };

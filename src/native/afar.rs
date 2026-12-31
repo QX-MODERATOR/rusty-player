@@ -370,7 +370,7 @@ impl Player {
             "hue" => {
                 if let Some(n) = nth.filter(|n| *n < HUES.len()) {
                     self.prefs.set("hue", n);
-                    self.theme();
+                    self.set_follows(false);
                 }
             }
             "set" => {

@@ -7,6 +7,7 @@ mod desk;
 mod diary;
 mod draw;
 mod ear;
+mod facts;
 mod far;
 mod glass;
 mod heed;
@@ -129,8 +130,17 @@ fn look_for_heard(tell: tao::event_loop::EventLoopProxy<Action>, name: String) {
 fn tune_in(tell: tao::event_loop::EventLoopProxy<Action>, turn: u32, seed: music::Seed) {
     std::thread::spawn(move || {
         let dice = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_millis() as usize);
-        let all = music::station(&seed, dice).inspect_err(|e| eprintln!("No radio {e}")).unwrap_or_default();
-        let _ = tell.send_event(Action::Radio(turn, all));
+        let mut any = false;
+        let mut came = |all: Vec<music::Known>| {
+            any |= !all.is_empty();
+            let _ = tell.send_event(Action::Radio(turn, all));
+        };
+        if let Err(e) = music::station(&seed, dice, &mut came) {
+            eprintln!("No radio {e}");
+        }
+        if !any {
+            let _ = tell.send_event(Action::Radio(turn, vec![]));
+        }
     });
 }
 /// How often to see whether the window is covered.
@@ -216,6 +226,8 @@ enum Action {
     Sound(sound::Heard),
     /// A few words for the user.
     Say(String),
+    /// How long songs are, or how many like one.
+    Fresh(facts::Fresh),
     /// The songs of a list that a link leads to, with its name.
     Listed(Option<(String, Vec<PathBuf>)>),
     /// What others do who listen together, the way to them, and the number of a song for them.

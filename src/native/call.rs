@@ -76,6 +76,15 @@ impl Player {
         // "Fairuz radio" says it clearly.
         let clear = ["radio", "راديو"].into_iter().find_map(|w| name.strip_suffix(w).or(name.strip_prefix(w))).map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
         let name = clear.unwrap_or(name);
+        // "Like Adele" is a wish for her songs.
+        let who = crate::music::whose(&name);
+        if who != name {
+            if let Some(t) = self.files.iter().find(|t| crate::music::sings(&t.artist, who)) {
+                let artist = t.artist.split([',', '&']).next().unwrap_or(who).trim().to_owned();
+                (self.calls.wanted, self.calls.asked) = (None, 0);
+                return self.tune_in(crate::music::Seed::Artist(artist));
+            }
+        }
         let own = crate::alike::best(&name, self.files.iter().map(|t| (&t.title[..], &t.artist[..])), |n| {
             // Another one each time.
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_millis() as usize) % n
@@ -111,7 +120,7 @@ impl Player {
         }
         self.calls.wanted = None;
         match song {
-            Some(k) if crate::music::sings(&k.artist, name) => {
+            Some(k) if crate::music::sings(&k.artist, crate::music::whose(name)) => {
                 self.calls.asked = 0;
                 let artist = k.artist.split([',', '&']).next().unwrap_or(name).trim().to_owned();
                 self.tune_in(crate::music::Seed::Artist(artist));

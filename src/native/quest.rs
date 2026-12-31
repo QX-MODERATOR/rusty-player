@@ -165,7 +165,7 @@ type Hold = ((i32, i32), (f32, f32), bool);
 type Painted = (bool, u32, u64, (f32, f32), usize, bool);
 
 /// To try it while somebody else writes at this PC: it does not take the keys.
-fn quiet() -> bool {
+pub(super) fn quiet() -> bool {
     cfg!(debug_assertions) && std::env::var_os("RUSTY_QUIET").is_some()
 }
 fn watch(all: Arc<Behind>) {

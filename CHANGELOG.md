@@ -1,6 +1,15 @@
-# Rusty Music 0.1.29 (beta)
+# Rusty Music 0.1.30 (beta)
 
-**Songs from YouTube begin sooner and sound better.**
+**Likes and plays, and a tidier window in the colours of the cover.**
+
+- **How many like it:** beside the artist stand the likes and plays the song has at YouTube, with a red heart. Point at them for the exact numbers and how often you played it yourself. The record on the desktop shows them while the pointer is there. A file of yours has them only if YouTube surely has the same song. *Settings → Online → Likes and plays* turns them off
+- **The colour of the cover:** buttons, the line of the song and the song in the queue take the colour of its cover. Covers without a colour leave your own. *Settings → Color from the cover* turns it off
+- **One record instead of two:** while the large record plays, its cover stands beside the name. Open the lyrics, and the large record shrinks into the small one
+- **More room for the queue:** *Could come next* is one slim row that you can fold away, without songs that come next anyway. Each song shows how long it is; the ✕ comes with the pointer
+- **The radio of an artist plays only that artist:** your own songs and all that YouTube Music has, in another order each time. Click the artist's name, or say “Rusty, play like Billie Eilish”, “songs by …” or “أغاني …”
+- **Calmer lyrics:** the buttons for their timing come with the pointer, and a word that is sung no longer touches the one beside it
+
+Since 0.1.28: **songs from YouTube begin sooner and sound better.**
 
 - **Faster:** a song from YouTube begins about a second sooner after a search or after *Rusty*, and the first song a search found is made ready while you look at it, so it often begins at once. Songs you played in the last hours are not looked up again, even after a restart
 - **Better sound:** songs from YouTube now come as Opus, which keeps the high notes that were cut off before. Songs you have downloaded already stay as they are; remove and download one again to get the better sound

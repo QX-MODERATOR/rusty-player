@@ -28,6 +28,7 @@ use crate::{
     color::{rgb, Color, Palette},
     cover::Art,
     draw::{decode, rect, Align, Bitmap, Gfx, Layer, Painter, Rect, TextStyle, MONO},
+    facts,
     glass::Glass,
     heed, history,
     keep::{self, Keeper},
@@ -84,7 +85,9 @@ const BANDS: usize = 64;
 const BLEND: f64 = 5.0;
 const ROW: f32 = 48.0;
 /// How high the songs that could come next are.
-const IDEAS: f32 = 132.0;
+const IDEAS: f32 = 78.0;
+/// The same while it is folded.
+const FOLDED: f32 = 30.0;
 const SPEEDS: [f64; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 
 struct Track {
@@ -129,6 +132,11 @@ enum Spot {
     Row(usize),
     /// One of the songs that could come next.
     Idea(usize),
+    /// Shows them or not.
+    Fold,
+    /// Who sings the song that is on, and how many like it.
+    Artist,
+    Counts,
     Remove(usize),
     Heart(usize),
     /// Fetch a song of the web, to have it here.
@@ -173,7 +181,7 @@ enum Spot {
 impl Spot {
     /// What it does, for those who wait with the pointer on it.
     fn button(self) -> bool {
-        !matches!(self, Spot::Move | Spot::List | Spot::Search | Spot::Row(_) | Spot::Do(Do::Field(_)))
+        !matches!(self, Spot::Move | Spot::List | Spot::Counts | Spot::Search | Spot::Row(_) | Spot::Do(Do::Field(_)))
     }
 }
 
@@ -440,6 +448,13 @@ struct Player {
     power: power::Power,
     blended: bool,
     failures: u32,
+    facts: facts::Facts,
+    /// The colour of the cover that is on.
+    tint: Option<Color>,
+    /// The place of the small record has the cover, as the large one is there.
+    square: bool,
+    /// The pointer is at the song.
+    near: bool,
     /// The song that is on has failed and waits for somebody to press play. Whether it was tried once more already.
     dead: bool,
     mended: bool,
@@ -675,6 +690,8 @@ impl Player {
         }
         self.find_covers();
         self.draw_record();
+        self.take_hue();
+        self.forget(|k| k == Go::On(Spot::Counts));
         self.dirty = true;
         self.shared(true);
     }
@@ -697,8 +714,14 @@ impl Player {
     }
     /// Where the songs are in the queue.
     fn list_in(&self, a: Rect) -> Rect {
-        let ideas = if self.has_ideas() { IDEAS } else { 0.0 };
-        rect(a.x + 10.0, a.y + 94.0, a.w - 20.0, (a.h - 94.0 - 42.0 - ideas).max(0.0))
+        rect(a.x + 10.0, a.y + 94.0, a.w - 20.0, (a.h - 94.0 - 42.0 - self.ideas_high()).max(0.0))
+    }
+    fn ideas_high(&self) -> f32 {
+        match (self.has_ideas(), self.prefs.on("ideas", true)) {
+            (false, _) => 0.0,
+            (_, false) => FOLDED,
+            _ => IDEAS,
+        }
     }
     /// A low window keeps its room for the queue.
     fn has_ideas(&self) -> bool {
@@ -899,7 +922,27 @@ impl Player {
         self.draw_record();
         self.dirty = true;
     }
+    fn set_follows(&mut self, on: bool) {
+        self.prefs.set("coverHue", on);
+        self.take_hue();
+        self.theme();
+    }
+    /// The colour of the cover, as soon as it is there; until then that of the one before.
+    fn take_hue(&mut self) {
+        let Some(path) = self.track().map(|t| t.path.clone()).filter(|_| self.follows_cover()) else { return };
+        let Some(Some(b)) = self.pictures.get(&(path, 256)) else { return };
+        let new = disc::main_hue(b);
+        if std::mem::replace(&mut self.tint, new) != new {
+            self.theme();
+        }
+    }
+    fn follows_cover(&self) -> bool {
+        self.prefs.on("coverHue", true)
+    }
     fn hue(&self) -> Color {
+        if let Some(c) = self.tint.filter(|_| self.follows_cover()) {
+            return c;
+        }
         rgb(HUES[self.prefs.number("hue", 0.0) as usize % HUES.len()])
     }
     fn draw_record(&mut self) {
@@ -923,8 +966,17 @@ impl Player {
             let _ = self.record.melt(620);
         }
         self.label = now;
+        let square = self.square;
         let _ = self.record.paint(d, d, scale, |g| {
             let (c, all) = (d / 2.0, rect(0.0, 0.0, d, d));
+            if square {
+                // The large record is there, so this is only its cover.
+                g.fill(all, 14.0, p.accent);
+                if let Some(b) = &label {
+                    g.image(b, all, 14.0, 1.0);
+                }
+                return g.stroke(all, 14.0, 1.0, Color::WHITE.alpha(0.1));
+            }
             g.circle(c, c, c, rgb(0x0c0d11));
             // The light in the grooves.
             for (x, y) in [(0.2, 0.12), (0.8, 0.88)] {
@@ -950,6 +1002,21 @@ impl Player {
         let _ = self.record.place(at(l.record.x, l.record.y, scale));
         let _ = v.SetIsVisible(self.now.is_some());
     }
+    /// The large record becomes the small one when its place is needed, or gives it only its cover back.
+    fn change_record(&mut self) {
+        let _ = self.record.melt(260);
+        self.draw_record();
+        self.turn_record();
+        let (l, k) = (self.places(), self.scale());
+        let Ok(v) = self.record.visual.cast::<Visual>() else { return };
+        let size = (l.record.w * k, l.record.h * k);
+        if self.square || self.now.is_none() {
+            return self.grow(&v, size, 0.9, 1.0, 420);
+        }
+        let large = l.scope.h * 0.74;
+        self.slide(&v, self.record.placed(), (l.scope.cx() - l.record.cx(), l.scope.cy() - l.record.cy()), false, 560);
+        self.grow(&v, size, large / l.record.w.max(1.0), 1.0, 560);
+    }
     /// In a small window the queue lies over the song.
     fn covered(&self) -> bool {
         // An empty queue has less to offer than the ways to fill it.
@@ -957,6 +1024,16 @@ impl Player {
     }
     /// Windows turns the record; it costs this program nothing.
     fn turn_record(&mut self) {
+        if self.square {
+            // A cover stands upright.
+            if self.turning.take().is_some() {
+                if let Ok(v) = self.record.visual.cast::<CompositionObject>() {
+                    let _ = v.StopAnimation(h!("RotationAngleInDegrees"));
+                }
+                let _ = self.record.visual.SetRotationAngleInDegrees(0.0);
+            }
+            return;
+        }
         let on = self.playing && self.ready && !self.prefs.on("calm", false);
         let begin = || -> Win<AnimationController> {
             let c = &self.gfx.compositor;
@@ -1010,6 +1087,11 @@ impl Player {
             self.open = open;
             self.again(1 << SONG | 1 << SCOPE | 1 << WAVE | 1 << WORDS | 1 << NAME | 1 << STRIP);
             self.draw_record();
+        }
+        let square = self.large_record();
+        if square != self.square {
+            self.square = square;
+            self.change_record();
         }
         let all = std::mem::take(&mut self.dirty) || self.shade.is_some();
         let cards = self.alive.get() & 1 << CARDS;
@@ -1070,7 +1152,7 @@ impl Player {
                     // The name before goes the way this one comes.
                     std::mem::swap(&mut self.left, &mut self.layers[NAME]);
                 }
-                self.put(NAME, a, |me, g, _| me.draw_name(g, &l));
+                self.put(NAME, a, |me, g, spots| me.draw_name(g, &l, spots));
             }
             if there && on(STRIP) {
                 self.put(STRIP, strip_in(&l, self.full), |me, g, spots| me.draw_strip(g, &l, spots));
@@ -1094,7 +1176,8 @@ impl Player {
                 if on(NEXT) {
                     let ideas: Vec<PathBuf> = if self.has_ideas() { self.ideas.iter().map(|i| i.0.clone()).collect() } else { vec![] };
                     let ideas: Vec<_> = ideas.iter().map(|p| self.picture(p, 72)).collect();
-                    let b = rect(a.x + 10.0, a.bottom() - 42.0 - IDEAS, a.w - 20.0, IDEAS);
+                    let high = self.ideas_high();
+                    let b = rect(a.x + 10.0, a.bottom() - 42.0 - high, a.w - 20.0, high);
                     self.put(NEXT, b, |me, g, spots| me.draw_ideas(g, b, &ideas, spots));
                     if std::mem::take(&mut self.ideas_came) {
                         self.come(NEXT, (0.0, 10.0), 0.0, 360);
@@ -1372,28 +1455,83 @@ impl Player {
             }
         }
         // When they come, for those that were timed for another recording.
-        let moves = has && self.singing && matches!(self.sheet, Sheet::Timed(_)) && line.w > 366.0;
+        let may = has && self.singing && matches!(self.sheet, Sheet::Timed(_)) && line.w > 366.0;
+        // Only while the pointer is there, for it is seldom needed.
+        let shows = self.glide(Go::Hot(Spot::Later), (may && self.near) as u8 as f32, 0.0, 70.0);
+        let moves = may && shows > 0.02;
         if moves {
             let b = rect(line.right() - 202.0, line.y, 96.0, 24.0);
-            g.fill(b, 12.0, p.text.alpha(0.08));
-            g.text(&format!("{}{:.1} s", if self.late > 0.0 { "+" } else { "" }, self.late), b, style(12.0, 400, p.dim).middle());
+            let faint = |c: Color| c.alpha(c.a * shows);
+            g.fill(b, 12.0, p.text.alpha(0.08 * shows));
+            g.text(&format!("{}{:.1} s", if self.late > 0.0 { "+" } else { "" }, self.late), b, style(12.0, 400, p.dim.alpha(p.dim.a * shows)).middle());
             for (sign, spot, x) in [("−", Spot::Sooner, b.x), ("+", Spot::Later, b.right() - 26.0)] {
                 let r = rect(x, b.y, 26.0, 24.0);
-                g.fill(r, 12.0, p.text.alpha(0.12 * self.warm(spot)));
-                g.text(sign, r, style(15.0 * self.size_of(spot), 400, p.dim.mix(p.text, self.warm(spot))).middle());
-                spots.push((r, spot));
+                g.fill(r, 12.0, p.text.alpha(0.12 * self.warm(spot) * shows));
+                g.text(sign, r, style(15.0 * self.size_of(spot), 400, faint(p.dim.mix(p.text, self.warm(spot)))).middle());
+                if self.near {
+                    spots.push((r, spot));
+                }
             }
         }
-        let come = come * if mic { 110.0 / 74.0 } else { 1.0 } + if moves { 104.0 / 74.0 } else { 0.0 };
+        let come = come * if mic { 110.0 / 74.0 } else { 1.0 } + 104.0 / 74.0 * if may { shows } else { 0.0 };
         g.text(&t.format(), rect(line.right() - (74.0 * come).max(if film { 42.0 } else { 0.0 }) - 90.0, line.y, 90.0, line.h), style(12.0, MONO, p.dim).right());
     }
     /// What the song is called.
-    fn draw_name(&self, g: &mut Painter, l: &Places) {
+    fn draw_name(&self, g: &mut Painter, l: &Places, spots: &mut Vec<(Rect, Spot)>) {
         let ((p, _), a) = (self.tone(), name_in(l));
         let Some(t) = self.track() else { return };
         let size = letters(l);
         g.text(&t.title, rect(a.x, a.y, a.w, size * 1.35), style(size, 600, p.text));
-        g.text(&t.artist, rect(a.x, a.y + 2.0 + size * 1.35, a.w, 20.0), style(14.0, 400, p.dim));
+        let y = a.y + 2.0 + size * 1.35;
+        let mut x = a.x;
+        if !t.artist.is_empty() {
+            let (warm, wide) = (self.warm(Spot::Artist), (g.measure(&t.artist, 14.0, 500) + 2.0).min(a.w));
+            let ink = p.text.alpha(0.86);
+            g.text(&t.artist, rect(x, y, wide, 20.0), style(14.0, 500, ink.mix(p.accent, warm)));
+            g.fill(rect(x, y + 18.5, wide - 2.0, 1.0), 0.0, p.accent.alpha(0.7 * warm));
+            spots.push((rect(x, y, wide, 20.0), Spot::Artist));
+            x += wide + 10.0;
+        }
+        // How many like it and have played it, as soon as somebody knows.
+        let c = self.counts();
+        let come = self.glide(Go::On(Spot::Counts), c.any() as u8 as f32, 0.0, 110.0);
+        let (from, loved) = (x, self.lit(Spot::Love, self.now.is_some_and(|i| self.loves(i))));
+        for (n, sign) in [(c.likes, "heart"), (c.plays, "play")] {
+            let Some(text) = n.map(facts::short) else { continue };
+            let wide = g.measure(&text, 13.0, 400) + 2.0;
+            let dot = if x > a.x { 13.0 } else { 0.0 };
+            if x + dot + 18.0 + wide > a.right() {
+                break;
+            }
+            if dot > 0.0 {
+                g.circle(x + 1.5, y + 10.5, 1.5, p.dim.alpha(p.dim.a * 0.7 * come));
+                x += dot;
+            }
+            let (dim, spot) = (p.dim.alpha(p.dim.a * come), rect(x, y + 3.5, 14.0, 14.0));
+            if sign == "heart" {
+                // Yours is one of them.
+                let side = 13.5 * (1.0 + 0.5 * (loved * std::f32::consts::PI).sin());
+                g.icon(sign, spot.center(side, side), rgb(shelf::RED).alpha((0.85 + 0.15 * loved) * come), true);
+            } else {
+                g.icon(sign, spot.center(12.0, 12.0), dim, true);
+            }
+            g.text(&text, rect(x + 18.0, y, wide, 20.0), style(13.0, 400, dim));
+            x += 18.0 + wide + 9.0;
+        }
+        if c.any() && x > from {
+            spots.push((rect(from, y, x - from, 20.0), Spot::Counts));
+        }
+    }
+    fn counts(&self) -> facts::Counts {
+        self.track().filter(|_| self.prefs.on("counts", true)).map_or(Default::default(), |t| self.facts.counts(&t.path))
+    }
+    /// Who likes the song that is on.
+    fn ask_counts(&mut self) {
+        // The names of files go only out if their covers may be looked for, too.
+        let may = |t: &&Track| self.prefs.on("counts", true) && (web::of(&t.path).is_some() || self.prefs.on("online", true));
+        if let Some((path, name)) = self.track().filter(may).map(|t| (t.path.clone(), t.name())) {
+            self.facts.count(&path, name, self.sound.at().1);
+        }
     }
     /// The cover, or what the waveform is drawn on; that has a layer of its own.
     fn draw_scope(&self, g: &mut Painter, l: &Places, stage: Option<&Bitmap>, web: bool) {
@@ -1606,6 +1744,7 @@ impl Player {
         let covers: Vec<_> = some.iter().map(|(_, i)| self.files[*i].path.clone()).collect::<Vec<_>>().iter().map(|p| self.picture(p, 72)).collect();
         let on = self.now.and_then(|now| shown.iter().position(|i| *i == now));
         self.beat.set(None);
+        self.facts.measure(some.iter().map(|(_, i)| &self.files[*i].path));
         let (lies, takes) = (self.lies(), !matches!(self.shelf, Shelf::Most | Shelf::Rested));
         self.put(ROWS, rect(list.x, list.y, list.w + 6.0, list.h), |me, g, spots| {
             let (p, _) = me.tone();
@@ -1646,7 +1785,16 @@ impl Player {
                     g.image(b, pic, 8.0, clear * there);
                 }
                 let (web, here, comes) = (web::of(&t.path).is_some(), me.keeper.has(&t.path), me.keeper.comes(&t.path));
-                let end = r.right() - if takes { 32.0 } else { 4.0 };
+                // How long it is, until the pointer comes and wants the button that takes it away.
+                let long = me.facts.long(&t.path).map(facts::clock);
+                let end = r.right()
+                    - if long.is_some() {
+                        42.0
+                    } else if takes {
+                        32.0
+                    } else {
+                        4.0
+                    };
                 // One of the web can be fetched, always at the same place.
                 let down = rect(end - 26.0, r.cy() - 14.0, 26.0, 28.0);
                 let end = if web { end - 26.0 } else { end };
@@ -1665,12 +1813,15 @@ impl Player {
                 if two {
                     g.text(&t.artist, rect(words.x, words.y + 24.0, words.w, 17.0), style(12.0, 400, faint(p.dim)));
                 }
-                me.draw_heart(g, heart, 15.0, Spot::Heart(*i), loved, p.dim.mix(rgb(shelf::PINK), held).alpha(under));
+                me.draw_heart(g, heart, 15.0, Spot::Heart(*i), loved, p.dim.mix(rgb(shelf::RED), held).alpha(under));
                 let x = rect(r.right() - 32.0, r.cy() - 14.0, 28.0, 28.0);
                 if takes {
                     g.fill(x, 8.0, p.track.alpha(p.track.a * off));
-                    let quiet = 0.48 + 0.52 * under.max(lit);
-                    g.icon("remove", x.center(16.0, 16.0), faint(p.dim.alpha(p.dim.a * quiet)), false);
+                    g.icon("remove", x.center(16.0, 16.0), faint(p.dim.alpha(p.dim.a * under)), false);
+                }
+                if let Some(long) = &long {
+                    let gone = if takes { under } else { 0.0 };
+                    g.text(long, rect(r.right() - 60.0, r.y, 52.0, ROW), style(11.5, 400, faint(p.dim.alpha(p.dim.a * (1.0 - gone)))).right());
                 }
                 // Only the part in the list can be touched.
                 let (top, end) = (r.y.max(list.y), r.bottom().min(list.bottom()));
@@ -1704,22 +1855,34 @@ impl Player {
         }
         let (p, _) = self.tone();
         g.fill(rect(all.x, all.y, all.w, 1.0), 0.0, p.line);
-        g.text("Could come next", rect(all.x + 4.0, all.y + 8.0, all.w - 8.0, 18.0), style(12.0, 600, p.dim));
+        let (open, warm) = (self.prefs.on("ideas", true), self.warm(Spot::Fold));
+        let head = rect(all.x, all.y + 4.0, all.w, 24.0);
+        g.text("Could come next", rect(head.x + 4.0, head.y, head.w - 36.0, head.h), style(12.0, 600, p.dim.mix(p.text, warm)));
+        g.icon(if open { "down" } else { "tile-up" }, rect(head.right() - 22.0, head.cy() - 7.0, 14.0, 14.0), p.dim.mix(p.text, warm), false);
+        spots.push((head, Spot::Fold));
+        if !open {
+            return;
+        }
         let wide = (all.w - 8.0) / 3.0;
-        for (i, ((path, why), picture)) in self.ideas.iter().zip(pictures).enumerate() {
-            let b = rect(all.x + i as f32 * (wide + 4.0), all.y + 30.0, wide, 99.0);
+        for (i, ((path, _), picture)) in self.ideas.iter().zip(pictures).enumerate() {
+            let b = rect(all.x + i as f32 * (wide + 4.0), all.y + 30.0, wide, 44.0);
             let (warm, size) = (self.warm(Spot::Idea(i)), self.size_of(Spot::Idea(i)));
-            g.fill(b, 12.0, p.track.alpha(p.track.a * warm));
-            let side = 48.0 * (1.0 + 0.05 * warm) * size;
-            let pic = rect(b.cx() - side / 2.0, b.y + 31.0 - side / 2.0, side, side);
-            g.fill(pic, 10.0, p.track);
+            g.fill(b, 10.0, p.card.mix(p.track, warm));
+            let side = 34.0 * (1.0 + 0.04 * warm) * size;
+            let pic = rect(b.x + 22.0 - side / 2.0, b.cy() - side / 2.0, side, side);
+            g.fill(pic, 7.0, p.track);
             if let Some(b) = picture {
-                g.image(b, pic, 10.0, 1.0);
+                g.image(b, pic, 7.0, 1.0);
             }
-            let words = b.inset(4.0, 0.0);
+            let words = rect(b.x + 45.0, b.y, b.w - 50.0, b.h);
             let title = self.files.iter().find(|t| t.path == *path).map_or("", |t| &t.title);
-            g.text(title, rect(words.x, b.y + 60.0, words.w, 17.0), style(12.0, 600, p.text).middle());
-            g.text(why, rect(words.x, b.y + 77.0, words.w, 15.0), style(11.0, 400, p.dim).middle());
+            // In two lines, and no more.
+            let high = |wrap| self.gfx.shared.measure(title, 12.0, 600, wrap).1;
+            let (line, high) = (high(None), high(Some(words.w)).min(2.0 * high(None)));
+            let a = rect(words.x, b.cy() - high / 2.0, words.w, high);
+            g.clip(a);
+            g.text(title, rect(a.x, a.y, a.w, high + line * 4.0), TextStyle { wrap: true, ..style(12.0, 600, p.text) });
+            g.unclip();
             spots.push((b, Spot::Idea(i)));
         }
     }
@@ -1997,6 +2160,7 @@ impl Player {
             (_, Some(s)) if s.button() || matches!(s, Spot::Row(_)) => CursorIcon::Hand,
             _ => CursorIcon::Default,
         });
+        self.come_near();
         if over != self.over {
             if self.cards.is_empty() {
                 self.touch(self.over);
@@ -2015,6 +2179,14 @@ impl Player {
             self.hide_tip();
         }
     }
+    /// Whether the pointer is at the song, or what is written there.
+    fn come_near(&mut self) {
+        let l = self.places();
+        let near = self.pointer.0 >= 0.0 && self.cards.is_empty() && rect(l.song.x, l.song.y, l.song.w, l.seek.y - l.song.y).contains(self.pointer.0, self.pointer.1);
+        if std::mem::replace(&mut self.near, near) != near && self.singing {
+            self.again(1 << SONG);
+        }
+    }
     /// Says whether the program ends.
     fn act(&mut self, spot: Spot) {
         if !matches!(spot, Spot::Do(_)) {
@@ -2031,9 +2203,14 @@ impl Player {
             Spot::Add => self.ask_files(),
             Spot::Folder => self.ask_folder(),
             Spot::Hue => {
-                let n = (self.prefs.number("hue", 0.0) as usize + 1) % HUES.len();
-                self.prefs.set("hue", n);
-                self.theme();
+                // That of the cover, each of the others, and again.
+                let next = (self.prefs.number("hue", 0.0) as usize + 1) % HUES.len();
+                let own = self.follows_cover() || next > 0;
+                if own {
+                    self.prefs.set("hue", if self.follows_cover() { 0 } else { next });
+                }
+                self.set_follows(!own);
+                self.say(if own { "A colour of your own" } else { "The colour of the cover" });
             }
             Spot::Theme => {
                 // Dark, light, as Windows has it, and again.
@@ -2070,6 +2247,18 @@ impl Player {
                     self.select(i, true, None);
                 }
             }
+            Spot::Fold => {
+                self.prefs.set("ideas", !self.prefs.on("ideas", true));
+                self.ideas_came = true;
+                self.dirty = true;
+            }
+            Spot::Artist => {
+                let sings = |t: &Track| t.artist.split([',', '&']).next().unwrap_or_default().trim().to_owned();
+                if let Some(name) = self.track().map(sings).filter(|n| !n.is_empty()) {
+                    self.tune_in(crate::music::Seed::Artist(name));
+                }
+            }
+            Spot::Counts => (),
             Spot::Film => {
                 self.play(!self.playing);
                 // Twice in a row for the whole screen.
@@ -2373,6 +2562,10 @@ impl Player {
                 self.publish();
                 self.find_words();
                 self.study(length);
+                if let Some(path) = self.track().map(|t| t.path.clone()) {
+                    self.facts.lasts(&path, length);
+                }
+                self.ask_counts();
                 self.prepare();
                 if self.prefs.on("offline", false) {
                     if let Some(t) = self.track() {
@@ -2750,6 +2943,10 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
         power: power::now(),
         blended: false,
         failures: 0,
+        facts: facts::Facts::new(&dir, proxy.clone()),
+        tint: None,
+        square: false,
+        near: false,
         dead: false,
         mended: false,
         begun: Instant::now(),
@@ -2954,12 +3151,17 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                     }
                     if on && side == 256 {
                         p.draw_record();
+                        p.take_hue();
                     }
                     if on && p.karaoke() {
                         p.again(1 << BACK);
                     }
                     p.fresh = true;
                     p.again(1 << HEAD | 1 << SCOPE | 1 << ROWS | 1 << NEXT);
+                }
+                Action::Fresh(new) => {
+                    p.facts.learn(new);
+                    p.again(1 << NAME | 1 << ROWS);
                 }
                 Action::Phone(what) => p.obey(what),
                 Action::Call(what) => p.spoken_to(what),
@@ -3067,8 +3269,9 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                     }
                     p.hover();
                 }
-                WindowEvent::CursorLeft { .. } if p.down.is_none() => {
+                WindowEvent::CursorLeft { .. } if p.down.is_none() && !quest::quiet() => {
                     p.pointer = (-1.0, -1.0);
+                    p.come_near();
                     let over = p.over.take();
                     p.touch(over);
                     p.fresh |= !p.cards.is_empty();

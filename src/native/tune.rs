@@ -279,7 +279,7 @@ impl Player {
         let first = |k: &'_ Known| k.artist.split([',', '&']).next().unwrap_or_default().trim().len();
         let f = self.tunes.found.as_ref()?;
         let words = f.meant.as_deref().unwrap_or(&self.tunes.words);
-        f.songs.iter().find(|k| music::sings(&k.artist, words)).map(|k| &k.artist[..first(k)])
+        f.songs.iter().find(|k| music::sings(&k.artist, music::whose(words))).map(|k| &k.artist[..first(k)])
     }
     /// The radio of somebody else that was found.
     pub(super) fn play_star(&mut self, i: usize) {

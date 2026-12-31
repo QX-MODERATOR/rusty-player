@@ -10,7 +10,7 @@ use std::collections::HashSet;
 /// Not heard for so long, a song may come back.
 const REST: u64 = 30 * 24 * 60 * 60;
 const MOST: usize = 50;
-pub(super) const PINK: u32 = 0xff375f;
+pub(super) const RED: u32 = 0xff3b4a;
 /// Seconds of listening that are kept at once.
 const HEARD: f64 = 300.0;
 
@@ -461,7 +461,7 @@ impl Player {
         let lit = self.lit(spot, loved);
         let side = side * self.size_of(spot) * (1.0 + 0.34 * (lit * std::f32::consts::PI).sin());
         g.icon("heart", b.center(side, side), quiet.alpha(quiet.a * (1.0 - lit)), false);
-        g.icon("heart", b.center(side, side), rgb(PINK).alpha(lit), true);
+        g.icon("heart", b.center(side, side), rgb(RED).alpha(lit), true);
     }
     /// The button that fetches a song: an arrow, then a ring that fills, then a tick.
     pub(super) fn draw_down(&self, g: &Painter, b: Rect, (spot, here, comes): (Spot, bool, Option<f32>), p: Palette, there: f32) {

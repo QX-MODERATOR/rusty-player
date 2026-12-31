@@ -11,7 +11,7 @@ use std::{
     f32::consts::{FRAC_PI_2, PI},
     fs::File,
     io::{Seek, SeekFrom},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering::Relaxed},
         Arc, Condvar, Mutex, MutexGuard,
@@ -731,6 +731,10 @@ pub struct Study {
     pub loud: f32,
     /// How loud each of 1008 parts is, for the grooves of a record.
     pub grooves: Vec<f32>,
+}
+/// How long a file is, without reading all of it.
+pub fn length(path: &Path) -> Option<f64> {
+    Song::open(file(path.into())().ok()?).ok().map(|s| s.length).filter(|l| *l > 0.0)
 }
 pub fn study(open: Open) -> Tried<Study> {
     let mut song = Song::open(open()?)?;

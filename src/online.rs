@@ -305,6 +305,15 @@ fn category(page: &str) -> Option<(bool, u32)> {
     let text = |k: &str| page.split_once(k)?.1.split('"').next();
     Some((text("\"category\":\"")? == "Music", text("\"lengthSeconds\":\"")?.parse().ok()?))
 }
+/// How many like a video, and how often it was played. Some do not show the first.
+pub fn counts(id: &str) -> Tried<crate::facts::Counts> {
+    let page = String::from_utf8_lossy(&get(&format!("https://www.youtube.com/watch?hl=en&v={id}"))?).into_owned();
+    Some(counted(&page, id)).filter(|c| c.any()).ok_or_else(|| "YouTube does not say it".into())
+}
+fn counted(page: &str, id: &str) -> crate::facts::Counts {
+    let number = |k: &str| page.split_once(k)?.1.split('"').next()?.parse().ok();
+    crate::facts::Counts { likes: number(&format!("\"externalVideoId\":\"{id}\",\"likeCount\":\"")), plays: number("\"viewCount\":\"") }
+}
 /// The number of the video that has this song.
 pub fn whole(name: &str) -> Tried<Option<String>> {
     clip(name)
@@ -410,6 +419,13 @@ pub fn extra(name: &str, title: &str, artist: &str) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_page_says_how_many_like_it() {
+        let page = r#""viewCount":"3295522871","x":{"externalVideoId":"other","likeCount":"5"},"externalVideoId":"YQHsXMglC9A","likeCount":"19420411"}"#;
+        let c = super::counted(page, "YQHsXMglC9A");
+        assert_eq!((c.likes, c.plays), (Some(19420411), Some(3295522871)));
+        assert!(!super::counted("Before you continue", "a").any());
+    }
     #[test]
     fn a_page_says_whether_it_is_music() {
         assert_eq!(super::category(r#"{"lengthSeconds":"212","x":1,"category":"Music","y":"category"}"#), Some((true, 212)));

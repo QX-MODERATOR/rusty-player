@@ -105,6 +105,8 @@ struct Piece {
     nth: Option<usize>,
     at: (f32, f32),
     wide: f32,
+    /// By how much it may grow without touching the words beside it.
+    grows: f32,
     /// What it was told last.
     told: Cell<[f32; 4]>,
 }
@@ -265,6 +267,8 @@ impl Line {
         for (word, (b, all_letters)) in boxes.iter().zip(&letters).enumerate() {
             let parts = if all_letters.len() > 1 { &all_letters[..] } else { std::slice::from_ref(b) };
             let many = all_letters.len() > 1;
+            // Less than the space on either side of it.
+            let grows = (s.size * 0.2 / b.w.max(1.0)).min(GROWS);
             for (i, r) in parts.iter().enumerate() {
                 // Whole pixels, so that it is as sharp as the others; at its ends with room for what hangs over.
                 let (first, last) = (i == 0, i + 1 == parts.len());
@@ -302,7 +306,7 @@ impl Line {
                 let along = |x: f32| ((if rtl { b.right() - x } else { x - b.x }) / b.w.max(1.0)).clamp(0.0, 1.0);
                 let part = if rtl { (along(r.right()), along(r.x)) } else { (along(r.x), along(r.right())) };
                 let told = Cell::new([f32::NAN; 4]);
-                pieces.push(Piece { all: own, base, lit, hue, clip, shine, under, word, part, nth: many.then_some(i), at: (x0, y0), wide: w, told });
+                pieces.push(Piece { all: own, base, lit, hue, clip, shine, under, word, part, nth: many.then_some(i), at: (x0, y0), wide: w, grows, told });
             }
         }
         on.Children()?.InsertAtTop(&all)?;
@@ -346,7 +350,7 @@ impl Line {
                 0.0
             };
             let mine = ((done - p.part.0) / (p.part.1 - p.part.0).max(0.001)).clamp(0.0, 1.0);
-            let (mut up, mut grown) = (w.jump.at * JUMP, 1.0 + w.jump.at * GROWS);
+            let (mut up, mut grown) = (w.jump.at * JUMP, 1.0 + w.jump.at * p.grows);
             if let Some(nth) = p.nth.filter(|_| on && time > w.from && time < w.to + 0.3) {
                 // The wave begins when the word is held, and is over when it ends.
                 let much = ramp((time - w.from) as f32, 0.3, 0.8) * (1.0 - ramp((time - w.to) as f32, -0.15, 0.3)) * n.much.min(1.0);

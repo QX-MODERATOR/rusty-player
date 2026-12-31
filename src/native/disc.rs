@@ -46,6 +46,9 @@ const KEY: f32 = 36.0;
 const KEYS_AT: f32 = 171.0;
 /// The room for the line that is sung.
 const VERSE: Rect = Rect { x: 0.0, y: 0.0, w: 254.0, h: 126.0 };
+/// So many of the queue that come next are no news.
+const COMING: usize = 10;
+const HEART: char = '♥';
 /// The room for the title.
 const TALK: f32 = 278.0;
 /// How long something takes to become dark or bright.
@@ -186,6 +189,31 @@ pub(super) fn colours(cover: Option<&Bitmap>, accent: Color) -> Vec<[f32; 3]> {
     };
     (0..LAMPS).map(one).collect()
 }
+/// The colour that a cover is remembered by, bright enough for buttons. A grey one has none.
+pub(super) fn main_hue(b: &Bitmap) -> Option<Color> {
+    // Around the circle in steps of 15 degrees: how much there is of it, and what it is on average.
+    let mut all = [[0f32; 4]; 24];
+    let pixels = b.bgra.as_chunks::<4>().0;
+    for p in pixels.iter().step_by(7) {
+        let c = Color { r: p[2] as f32 / 255.0, g: p[1] as f32 / 255.0, b: p[0] as f32 / 255.0, a: 1.0 };
+        let (top, low) = (c.r.max(c.g).max(c.b), c.r.min(c.g).min(c.b));
+        // Strong colours count, not those that are nearly grey, black or white.
+        let much = (top - low) * smooth(top - low, 0.1, 0.3);
+        let bin = &mut all[(c.hsl().0 / 15.0) as usize % 24];
+        (bin[0], bin[1], bin[2], bin[3]) = (bin[0] + c.r * much, bin[1] + c.g * much, bin[2] + c.b * much, bin[3] + much);
+    }
+    // Neighbours belong together.
+    let near = |i: usize| [i + 23, i, i + 1].map(|k| all[k % 24]);
+    let much = |i: usize| near(i).iter().map(|b| b[3]).sum::<f32>();
+    let best = (0..24).max_by(|a, b| much(*a).total_cmp(&much(*b)))?;
+    let sum = much(best);
+    if sum < pixels.len() as f32 / 7.0 * 0.012 {
+        return None;
+    }
+    let [r, g, b] = [0, 1, 2].map(|k| near(best).iter().map(|b| b[k]).sum::<f32>() / sum);
+    let (h, s, _) = Color { r, g, b, a: 1.0 }.hsl();
+    Some(Color::from_hsl(h, s.clamp(0.5, 0.9), 0.7))
+}
 /// How much of a lamp belongs to a part of the spectrum: the deep notes are below, the high ones above, and those
 /// that are felt more than heard are everywhere.
 fn share(band: usize, x: f32, y: f32) -> f32 {
@@ -260,6 +288,8 @@ pub(super) struct Now {
     pub playing: bool,
     /// It still comes from YouTube.
     pub fetches: bool,
+    /// How many like it.
+    pub counts: String,
     pub at: f64,
     pub length: f64,
     pub accent: Color,
@@ -495,6 +525,7 @@ pub(super) struct Disc {
     frame: Instant,
     saying: Option<(String, Option<Instant>)>,
     fetches: bool,
+    counts: String,
     past: Option<(Vec<Song>, usize, Instant)>,
     hand: Option<Hand>,
     hover: Option<Thing>,
@@ -600,6 +631,7 @@ impl Disc {
             frame: now,
             saying: None,
             fetches: false,
+            counts: String::new(),
             past: None,
             hand: None,
             hover: None,
@@ -1333,7 +1365,17 @@ impl Disc {
         let ink = self.ink(self.tones[0]);
         let _ = l.paint(TALK, 46.0, self.scale, |g| {
             g.text(title, rect(8.0, 0.0, TALK - 16.0, 25.0), self.beside(title, style(18.0, 600, ink)));
-            g.text(artist, rect(8.0, 25.0, TALK - 16.0, 19.0), self.beside(artist, style(13.0, 400, ink.alpha(0.88))));
+            let s = style(13.0, 400, ink.alpha(0.88));
+            let Some((name, counts)) = artist.split_once(HEART) else { return g.text(artist, rect(8.0, 25.0, TALK - 16.0, 19.0), self.beside(artist, s)) };
+            // The heart has a colour of its own, so each part is written for itself.
+            let parts = [(name.trim_end(), s), ("♥", TextStyle { color: rgb(shelf::RED), ..s }), (counts.trim_start(), s)];
+            let mut wide = parts.map(|(t, _)| if t.is_empty() { 0.0 } else { g.measure(t, 13.0, 400) + 5.0 });
+            wide[0] = wide[0].min(TALK - 16.0 - wide[1] - wide[2]).max(0.0);
+            let mut x = if self.left { 8.0 } else { TALK - 3.0 - wide.iter().sum::<f32>() };
+            for ((t, s), w) in parts.into_iter().zip(wide) {
+                g.text(t, rect(x, 25.0, w, 19.0), s);
+                x += w;
+            }
         });
         let _ = l.shadow(6.0 * self.scale, self.tones[0].cast().alpha(0.75), self.scale);
     }
@@ -1346,6 +1388,9 @@ impl Disc {
             (Some(s), ..) => (s.0.clone(), String::new()),
             (_, Some(i), _) => i,
             (.., Some(s)) if self.fetches && self.past.is_none() => (s.title.clone(), "Fetching from YouTube…".into()),
+            (.., Some(s)) if self.near.is_some() && self.past.is_none() && !self.counts.is_empty() => {
+                (s.title.clone(), if s.artist.is_empty() { self.counts.clone() } else { format!("{}  ·  {}", s.artist, self.counts) })
+            }
             (.., Some(s)) => (s.title.clone(), s.artist.clone()),
             _ => return,
         };
@@ -1599,6 +1644,7 @@ impl Disc {
         let cuts = !same(&self.grooves, &now.grooves);
         let stills = std::mem::replace(&mut self.calm, now.calm) != now.calm;
         let fetches = std::mem::replace(&mut self.fetches, now.fetches) != now.fetches;
+        let counts = std::mem::replace(&mut self.counts, now.counts.clone()) != now.counts;
         (self.playing, self.at, self.length) = (now.playing, now.at, now.length);
         (self.accent, self.grooves, self.lyrics) = (now.accent, now.grooves, now.lyrics);
         if looks || went || stills {
@@ -1626,7 +1672,7 @@ impl Disc {
         } else if looks || cuts || long && !self.moments().is_empty() {
             self.repaint();
         }
-        if fetches && !other {
+        if (fetches || counts) && !other {
             self.write_words();
         }
         if looks && !other {
@@ -1727,6 +1773,7 @@ impl Disc {
         }
         if gone(self.near.flatten()) {
             self.near = None;
+            self.write_words();
             self.feel_grip();
             self.set_fan();
         }
@@ -1772,10 +1819,8 @@ impl Disc {
         if either(|t| matches!(t, Thing::Moment(_))) {
             self.draw_marks();
         }
-        if either(|t| matches!(t, Thing::Idea(_))) {
-            self.write_words();
-        }
         self.near = if over.is_some() { Some(None) } else { self.near.map(|_| Some(Instant::now() + Duration::from_millis(700))) };
+        self.write_words();
         self.feel_grip();
         self.set_fan();
     }
@@ -2053,7 +2098,8 @@ impl Player {
         (self.wants_desk() || self.wants_quest() || self.playing).then_some(if self.desk.as_ref().is_some_and(|d| d.turns()) { crate::QUICK } else { crate::LOOK })
     }
     pub(super) fn look(&mut self, target: &EventLoopWindowTarget<Action>) {
-        self.sight = remote::in_sight(self.window.hwnd());
+        // One that is tried out lies behind the others, and is to be seen in pictures.
+        self.sight = quest::quiet() || remote::in_sight(self.window.hwnd());
         (self.power, self.rate) = (crate::power::now(), super::pulse::rate());
         self.look_quest();
         if !self.wants_desk() {
@@ -2143,7 +2189,10 @@ impl Player {
                 _ => None,
             };
             let (song, accent, calm) = (self.track().map(Song::of), self.palette.accent, self.prefs.on("calm", false));
-            d.view.hear(Now { song, playing: self.playing, fetches: self.fetches(), at, length, accent, calm, lyrics, grooves: self.grooves.clone() });
+            let c = self.counts();
+            let counts = [c.likes.map(|n| format!("{HEART} {}", facts::short(n))), c.plays.map(|n| format!("▶ {}", facts::short(n)))];
+            let counts = counts.into_iter().flatten().collect::<Vec<_>>().join("  ·  ");
+            d.view.hear(Now { song, counts, playing: self.playing, fetches: self.fetches(), at, length, accent, calm, lyrics, grooves: self.grooves.clone() });
             for (path, side) in d.view.wants() {
                 if let Some(b) = self.picture(&path, side) {
                     d.view.give(path, side, b);
@@ -2197,7 +2246,16 @@ impl Player {
         let mut ideas = vec![];
         if let Some(on) = self.now.filter(|_| self.prefs.on("suggest", true)) {
             let queue: Vec<_> = self.files.iter().map(|t| (remote::id(&t.path), t.artist.clone())).collect();
-            for (i, why) in self.plays.choose(&queue, on, suggest::now()) {
+            // Those that are about to come anyway, or were just heard, are no news.
+            let row = self.on_shelf(self.from);
+            let at = row.iter().position(|i| *i == on).unwrap_or(0);
+            let near = row.iter().skip(at.saturating_sub(COMING / 2)).take(at.min(COMING / 2) + COMING + 1).copied();
+            let wished = self.up_next.iter().filter_map(|p| self.files.iter().position(|t| t.path == *p));
+            let soon: std::collections::HashSet<usize> = near.chain(wished).filter(|i| *i != on).collect();
+            let some: Vec<usize> = (0..queue.len()).filter(|i| !soon.contains(i)).collect();
+            let left: Vec<_> = some.iter().map(|i| queue[*i].clone()).collect();
+            let at = some.iter().position(|i| *i == on).unwrap_or(0);
+            for (i, why) in self.plays.choose(&left, at, suggest::now()).into_iter().map(|(i, why)| (some[i], why)) {
                 let why = match why {
                     suggest::Why::After => "Often next".into(),
                     suggest::Why::Artist => "Same artist".into(),
@@ -2268,6 +2326,14 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_cover_lends_its_strongest_colour() {
+        // Blue, green and red of each, as the pixels are stored.
+        let cover = |all: [([u8; 3], usize); 2]| Bitmap::new(20, 20, all.iter().flat_map(|(c, n)| [c[0], c[1], c[2], 255].repeat(*n)).collect());
+        let hue = main_hue(&cover([([200, 200, 200], 300), ([220, 60, 20], 100)])).unwrap();
+        assert!((hue.hsl().0 - 228.0).abs() < 3.0 && hue.hsl().2 > 0.65, "{hue:?}");
+        assert_eq!(main_hue(&cover([([200, 200, 200], 300), ([20, 22, 21], 100)])), None, "a grey one has none");
+    }
     #[test]
     fn the_needle_follows_the_song() {
         // At the beginning it is at the edge, at the end beside the label, and at rest on neither.

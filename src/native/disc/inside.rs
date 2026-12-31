@@ -143,11 +143,14 @@ impl Player {
         let web = self.track().is_some_and(|t| web::of(&t.path).is_some());
         self.prefs.on("vinyl", true) && !self.no_vinyl && !self.filmed() && (web || self.on_vinyl)
     }
+    /// Whether the large record is there now.
+    pub(in crate::native) fn large_record(&self) -> bool {
+        self.vinyl() && self.now.is_some() && !self.lyrics_on() && !self.full && self.places().scope.h >= 90.0
+    }
     /// Bring it up to date, and draw its next picture if it is time.
     pub(in crate::native) fn run_vinyl(&mut self, ripe: bool) {
         let (l, k) = (self.places(), self.scale());
-        let wanted = self.vinyl() && self.now.is_some() && !self.lyrics_on() && !self.full && l.scope.h >= 90.0;
-        if !wanted {
+        if !self.large_record() {
             // It takes some memory, which others may have once it is out of use.
             if let Some(i) = &mut self.inside {
                 if std::mem::take(&mut i.seen) {

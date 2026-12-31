@@ -185,28 +185,110 @@ pub fn weave<T>(most: Vec<T>, some: Vec<T>) -> Vec<T> {
         }
     }
 }
-/// The songs of a radio. `dice` makes it another one each time.
-pub fn station(seed: &Seed, dice: usize) -> Tried<Vec<Known>> {
-    let mut found = match seed {
+/// Whether somebody is one of those who sing.
+pub fn among(artist: &str, name: &str) -> bool {
+    sings(artist, name) || artist.split([',', '&']).any(|a| sings(a.trim(), name))
+}
+/// The songs of a radio, a part at a time. `dice` makes it another one each time.
+pub fn station(seed: &Seed, dice: usize, tell: &mut dyn FnMut(Vec<Known>)) -> Tried<()> {
+    let found = match seed {
         Seed::Song(Some(id), _) => like(id)?,
         Seed::Song(None, name) => {
             let first = songs(name)?.into_iter().next().ok_or("nobody knows this song")?;
             like(&first.id)?
         }
         Seed::Artist(name) => {
-            let mut own = known(&ask("search", false, json!({"query": name, "params": SONGS}))?, 20);
-            own.retain(|k| sings(&k.artist, name));
-            let first = dice % own.len().clamp(1, 5);
-            let from = own.get(first).ok_or("nobody has this name")?.id.clone();
-            own.rotate_left(first);
-            let (more, others) = like(&from).unwrap_or_default().into_iter().partition(|k| sings(&k.artist, name));
-            own.extend::<Vec<_>>(more);
-            weave(own, others)
+            // Only this one, and all there is.
+            if !all_of(name, dice, tell).inspect_err(|e| eprintln!("No page of this artist {e}")).unwrap_or(false) {
+                let mut own = songs(name)?;
+                own.retain(|k| sings(&k.artist, name));
+                tell(once(mix(own, dice)));
+            }
+            return Ok(());
         }
     };
+    tell(once(found));
+    Ok(())
+}
+/// Only artists.
+const PEOPLE: &str = "EgWKAQIgAWoMEA4QChADEAQQCRAF";
+/// So many songs of one are enough, a hundred at a time.
+const MANY: usize = 6;
+/// All songs of an artist, those that are heard most first. Says whether there were any.
+fn all_of(name: &str, dice: usize, tell: &mut dyn FnMut(Vec<Known>)) -> Tried<bool> {
+    let page = ask("search", false, json!({"query": name, "params": PEOPLE}))?;
+    let one = |r: &Value| {
+        let who = runs(&r["flexColumns"][0]["musicResponsiveListItemFlexColumnRenderer"]["text"]);
+        let id = all(&r["navigationEndpoint"], "browseId").first()?.as_str().filter(|i| i.starts_with("UC"))?.to_owned();
+        Some((who, id))
+    };
+    // The name may be written in other letters there, but then it is the first one.
+    let people: Vec<_> = all(&page, "musicResponsiveListItemRenderer").into_iter().filter_map(one).collect();
+    let other = |w: &str| w.is_ascii() != name.is_ascii();
+    let Some((who, id)) = people.iter().find(|p| sings(&p.0, name)).or(people.first().filter(|p| other(&p.0))) else { return Ok(false) };
+    let page = ask("browse", false, json!({"browseId": id}))?;
+    let shelf = all(&page, "musicShelfRenderer").into_iter().flat_map(|s| all(s, "browseId")).filter_map(|v| v.as_str()).find(|l| l.starts_with("VL"));
+    let Some(shelf) = shelf else { return Ok(false) };
+    let mut page = ask("browse", false, json!({"browseId": shelf}))?;
+    let mut any = false;
+    for n in 1.. {
+        let found: Vec<Known> = all(&page, "musicResponsiveListItemRenderer").into_iter().filter_map(|r| theirs(r, who)).collect();
+        any |= !found.is_empty();
+        tell(once(mix(found, dice)));
+        let next = all(&page, "continuationCommand").first().and_then(|c| c["token"].as_str()).map(str::to_owned);
+        let Some(next) = next.filter(|_| n < MANY) else { break };
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let Ok(more) = ask("browse", false, json!({"continuation": next})) else { break };
+        page = more;
+    }
+    Ok(any)
+}
+/// A row in the list of an artist.
+fn theirs(r: &Value, who: &str) -> Option<Known> {
+    let mut rows = r["flexColumns"].as_array()?.iter().map(|c| runs(&c["musicResponsiveListItemFlexColumnRenderer"]["text"]));
+    let (title, artist) = (rows.next()?, rows.next().unwrap_or_default());
+    let id = r["playlistItemData"]["videoId"].as_str()?.to_owned();
+    Some(Known { id, title, artist: if artist.is_empty() { who.to_owned() } else { artist }, ..Default::default() })
+}
+/// In another order each time, but what most people like still comes sooner.
+fn mix<T>(mut all: Vec<T>, dice: usize) -> Vec<T> {
+    for part in all.chunks_mut(20) {
+        scatter(part, dice);
+    }
+    all
+}
+/// In any order.
+pub fn scatter<T>(all: &mut [T], dice: usize) {
+    let mut dice = dice | 1;
+    for i in (1..all.len()).rev() {
+        dice = dice.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        all.swap(i, (dice >> 8) % (i + 1));
+    }
+}
+/// What a song is called, without what stands in brackets: other recordings of it are the same song.
+pub fn core(title: &str) -> String {
+    let bare = online::words(title.split(['(', '[']).next().unwrap_or_default()).concat();
+    // Some begin with one.
+    if bare.is_empty() {
+        online::words(title).concat()
+    } else {
+        bare
+    }
+}
+/// Who is meant by "like Adele" or "songs by Adele". A song may be called like that too, so it has to be compared with
+/// who sings.
+pub fn whose(words: &str) -> &str {
+    const BEFORE: [&str; 14] =
+        ["something like ", "songs like ", "music like ", "like ", "some songs by ", "all songs by ", "songs by ", "songs of ", "music by ", "something by ", "أغاني ", "اغاني ", "مثل ", "زي "];
+    let words = words.trim();
+    let start = |w: &&str| words.get(..w.len()).is_some_and(|s| s.eq_ignore_ascii_case(w));
+    BEFORE.iter().find(|w| start(w)).map_or(words, |w| words[w.len()..].trim())
+}
+/// No song twice.
+fn once(mut found: Vec<Known>) -> Vec<Known> {
     let mut there = std::collections::HashSet::new();
-    found.retain(|k| there.insert(k.id.clone()) && there.insert(online::words(k.title.split(['(', '[']).next().unwrap_or_default()).concat() + "|" + &online::words(&k.artist).concat()));
-    Ok(found)
+    found.retain(|k| there.insert(k.id.clone()) && there.insert(core(&k.title) + "|" + &online::words(&k.artist).concat()));
+    found
 }
 /// So many songs of a list are taken, a hundred at a time.
 const PAGES: usize = 20;
@@ -262,6 +344,12 @@ pub fn whole(w: &Whole) -> Tried<(String, Vec<PathBuf>)> {
 }
 pub fn songs(q: &str) -> Tried<Vec<Known>> {
     Ok(known(&ask("search", false, json!({"query": q, "params": SONGS}))?, 20))
+}
+/// How many seconds these videos have, by their numbers.
+pub fn lengths(ids: &[String]) -> Tried<std::collections::HashMap<String, f64>> {
+    let page = ask("music/get_queue", false, json!({"videoIds": ids}))?;
+    let one = |r: &Value| Some((r["videoId"].as_str()?.to_owned(), seconds(&runs(&r["lengthText"]))?));
+    Ok(all(&page, "playlistPanelVideoRenderer").into_iter().filter_map(one).collect())
 }
 /// What somebody may mean who writes this. Songs that only exist as a video come after the others.
 pub fn find(q: &str) -> Tried<Vec<Known>> {
@@ -436,6 +524,18 @@ mod tests {
         assert_eq!(spotify("<html>"), None);
     }
     #[test]
+    fn the_songs_of_somebody() {
+        assert_eq!(["like Billie Eilish", "Songs by Adele", "أغاني فيروز", "Adele", "li"].map(whose), ["Billie Eilish", "Adele", "فيروز", "Adele", "li"]);
+        assert!(!sings("Madonna", whose("Like a Prayer")));
+        assert!(among("Zedd, Alessia Cara", "Alessia Cara") && !among("Billie Eilish", "Taylor Swift"));
+        assert!(core("Style (Taylor's Version)") == core("Style") && core("(I Can't) Go") != core("(You) Go"));
+        let mut all: Vec<_> = (0..50).collect();
+        all = mix(all, 7);
+        assert!(all != (0..50).collect::<Vec<_>>() && all[..20].iter().all(|n| *n < 20));
+        all.sort();
+        assert_eq!(all, (0..50).collect::<Vec<_>>());
+    }
+    #[test]
     fn two_and_then_one() {
         assert_eq!(weave(vec![1, 2, 3, 4, 5], vec![10, 20]), [1, 2, 10, 3, 4, 20, 5]);
         assert_eq!(weave(vec![1], vec![10, 20, 30]), [1, 10, 20, 30]);
@@ -444,8 +544,13 @@ mod tests {
     #[test]
     #[ignore = "asks YouTube Music"]
     fn a_radio_goes_on() {
-        for seed in [Seed::Artist("فيروز".into()), Seed::Artist("Adele".into()), Seed::Song(None, "Ed Sheeran - Shape of You".into())] {
-            let all = station(&seed, 1).unwrap();
+        for seed in [Seed::Artist("فيروز".into()), Seed::Artist("Taylor Swift".into()), Seed::Artist("Billie Eilish".into()), Seed::Song(None, "Ed Sheeran - Shape of You".into())] {
+            let mut all = vec![];
+            station(&seed, 1, &mut |more| all.extend(more)).unwrap();
+            if let Seed::Artist(name) = &seed {
+                let others: Vec<_> = all.iter().filter(|k| !among(&k.artist, name)).map(|k| &k.artist).collect();
+                println!("Others: {others:?}");
+            }
             println!("{seed:?} {}: {:#?}", all.len(), all.iter().take(14).map(|k| format!("{} | {}", k.artist, k.title)).collect::<Vec<_>>());
             assert!(all.len() > 20);
         }
