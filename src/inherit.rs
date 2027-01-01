@@ -23,11 +23,9 @@ pub fn all(from: &Path, to: &Path) -> io::Result<()> {
     }
     say("Whisper", whisper(from, to));
     say("the queue", queue(from, to));
-    for name in ["place.json", "acoustid.key"] {
-        let (theirs, mine) = (from.join(name), to.join(name));
-        if theirs.exists() && !mine.exists() {
-            say(name, fs::copy(theirs, mine).map(drop));
-        }
+    let (theirs, mine) = (from.join("place.json"), to.join("place.json"));
+    if theirs.exists() && !mine.exists() {
+        say("the place", fs::copy(theirs, mine).map(drop));
     }
     let (theirs, mine) = (from.join("plays.json"), to.join("plays.json"));
     if theirs.exists() {

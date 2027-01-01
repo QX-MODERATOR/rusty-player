@@ -214,8 +214,8 @@ pub fn station(seed: &Seed, dice: usize, tell: &mut dyn FnMut(Vec<Known>)) -> Tr
 const PEOPLE: &str = "EgWKAQIgAWoMEA4QChADEAQQCRAF";
 /// So many songs of one are enough, a hundred at a time.
 const MANY: usize = 6;
-/// All songs of an artist, those that are heard most first. Says whether there were any.
-fn all_of(name: &str, dice: usize, tell: &mut dyn FnMut(Vec<Known>)) -> Tried<bool> {
+/// How somebody is called there, and the page about them.
+fn page_of(name: &str) -> Tried<Option<(String, Value)>> {
     let page = ask("search", false, json!({"query": name, "params": PEOPLE}))?;
     let one = |r: &Value| {
         let who = runs(&r["flexColumns"][0]["musicResponsiveListItemFlexColumnRenderer"]["text"]);
@@ -225,14 +225,69 @@ fn all_of(name: &str, dice: usize, tell: &mut dyn FnMut(Vec<Known>)) -> Tried<bo
     // The name may be written in other letters there, but then it is the first one.
     let people: Vec<_> = all(&page, "musicResponsiveListItemRenderer").into_iter().filter_map(one).collect();
     let other = |w: &str| w.is_ascii() != name.is_ascii();
-    let Some((who, id)) = people.iter().find(|p| sings(&p.0, name)).or(people.first().filter(|p| other(&p.0))) else { return Ok(false) };
-    let page = ask("browse", false, json!({"browseId": id}))?;
+    let Some((who, id)) = people.iter().find(|p| sings(&p.0, name)).or(people.first().filter(|p| other(&p.0))) else { return Ok(None) };
+    Ok(Some((who.clone(), ask("browse", false, json!({"browseId": id}))?)))
+}
+/// What is known about somebody who sings.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Person {
+    pub name: String,
+    /// How many listen.
+    pub heard: String,
+    /// The wide picture, without its size.
+    pub art: Option<String>,
+    pub songs: Vec<Known>,
+    pub albums: Vec<Whole>,
+    pub singles: Vec<Whole>,
+    /// Others whom the same people like.
+    pub others: Vec<Whole>,
+}
+pub fn person(name: &str) -> Tried<Option<Person>> {
+    Ok(page_of(name)?.map(|(who, page)| about(&who, &page)))
+}
+fn about(who: &str, page: &Value) -> Person {
+    let head = page["header"].as_object().and_then(|h| h.values().next()).unwrap_or(&Value::Null);
+    let wide = all(&head["thumbnail"], "url").into_iter().filter_map(|u| u.as_str()).find_map(|u| u.rsplit_once("=w"));
+    let mut p = Person { name: who.to_owned(), heard: runs(&head["monthlyListenerCount"]), art: wide.map(|u| u.0.to_owned()), ..Default::default() };
+    if let Some(shelf) = all(page, "musicShelfRenderer").first() {
+        p.songs = once(all(shelf, "musicResponsiveListItemRenderer").into_iter().filter_map(|r| theirs(r, who)).collect());
+    }
+    for shelf in all(page, "musicCarouselShelfRenderer") {
+        let title = runs(&shelf["header"]["musicCarouselShelfBasicHeaderRenderer"]["title"]);
+        let one = |v: &Value| {
+            let (name, by) = (runs(&v["title"]), runs(&v["subtitle"]));
+            let id = all(v, "playlistId").into_iter().filter_map(|i| i.as_str()).find(|i| i.starts_with("OLAK5uy_"));
+            Whole { id: id.unwrap_or_default().to_owned(), name, by, album: true, art: small(v) }
+        };
+        let mut some: Vec<Whole> = all(shelf, "musicTwoRowItemRenderer").into_iter().map(one).collect();
+        match &title[..] {
+            "Albums" | "Singles & EPs" => {
+                some.retain(|w| !w.id.is_empty());
+                *if title == "Albums" { &mut p.albums } else { &mut p.singles } = some;
+            }
+            "Fans might also like" => p.others = some.into_iter().map(|w| Whole { album: false, ..w }).collect(),
+            _ => (),
+        }
+    }
+    p
+}
+/// The same picture in another size, if it is one that can be had in any.
+pub fn sized(url: &str, w: u32, h: u32) -> String {
+    match url.rsplit_once("=w") {
+        Some((bare, _)) => format!("{bare}=w{w}-h{h}-p-l90-rj"),
+        None if url.contains(".googleusercontent.com/") => format!("{url}=w{w}-h{h}-p-l90-rj"),
+        None => url.to_owned(),
+    }
+}
+/// All songs of an artist, those that are heard most first. Says whether there were any.
+fn all_of(name: &str, dice: usize, tell: &mut dyn FnMut(Vec<Known>)) -> Tried<bool> {
+    let Some((who, page)) = page_of(name)? else { return Ok(false) };
     let shelf = all(&page, "musicShelfRenderer").into_iter().flat_map(|s| all(s, "browseId")).filter_map(|v| v.as_str()).find(|l| l.starts_with("VL"));
     let Some(shelf) = shelf else { return Ok(false) };
     let mut page = ask("browse", false, json!({"browseId": shelf}))?;
     let mut any = false;
     for n in 1.. {
-        let found: Vec<Known> = all(&page, "musicResponsiveListItemRenderer").into_iter().filter_map(|r| theirs(r, who)).collect();
+        let found: Vec<Known> = all(&page, "musicResponsiveListItemRenderer").into_iter().filter_map(|r| theirs(r, &who)).collect();
         any |= !found.is_empty();
         tell(once(mix(found, dice)));
         let next = all(&page, "continuationCommand").first().and_then(|c| c["token"].as_str()).map(str::to_owned);
@@ -248,7 +303,8 @@ fn theirs(r: &Value, who: &str) -> Option<Known> {
     let mut rows = r["flexColumns"].as_array()?.iter().map(|c| runs(&c["musicResponsiveListItemFlexColumnRenderer"]["text"]));
     let (title, artist) = (rows.next()?, rows.next().unwrap_or_default());
     let id = r["playlistItemData"]["videoId"].as_str()?.to_owned();
-    Some(Known { id, title, artist: if artist.is_empty() { who.to_owned() } else { artist }, ..Default::default() })
+    let from = rows.find(|r| r.ends_with(" plays")).unwrap_or_default();
+    Some(Known { id, title, artist: if artist.is_empty() { who.to_owned() } else { artist }, art: small(r), from, ..Default::default() })
 }
 /// In another order each time, but what most people like still comes sooner.
 fn mix<T>(mut all: Vec<T>, dice: usize) -> Vec<T> {
@@ -336,6 +392,10 @@ pub fn list((service, kind, id): (&str, &str, &str)) -> Tried<(String, Vec<PathB
 /// All songs of one that was found. In albums nobody says again who sings.
 pub fn whole(w: &Whole) -> Tried<(String, Vec<PathBuf>)> {
     let (_, songs) = list((web::YOUTUBE, if w.album { "album" } else { "playlist" }, &w.id))?;
+    // All of an album have its cover.
+    if let Some(art) = w.art.as_deref().filter(|_| w.album) {
+        songs.iter().filter_map(|p| web::of(p)).for_each(|(_, id)| online::shown(id, art));
+    }
     let named = |p: PathBuf| match (web::of(&p), p.file_stem().map(|s| s.to_string_lossy().into_owned())) {
         (Some((_, id)), Some(name)) if w.album && !w.by.is_empty() && !name.contains(" - ") => web::path(web::YOUTUBE, id, &format!("{} - {name}", w.by)),
         _ => p,

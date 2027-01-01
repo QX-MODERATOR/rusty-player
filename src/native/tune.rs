@@ -281,12 +281,12 @@ impl Player {
         let words = f.meant.as_deref().unwrap_or(&self.tunes.words);
         f.songs.iter().find(|k| music::sings(&k.artist, music::whose(words))).map(|k| &k.artist[..first(k)])
     }
-    /// The radio of somebody else that was found.
+    /// The page of somebody that was found.
     pub(super) fn play_star(&mut self, i: usize) {
         if let Some(name) = self.tunes.found.as_ref().and_then(|f| f.people.get(i)).map(|p| p.name.clone()) {
             self.remember_words();
             self.end_tunes();
-            self.tune_in(music::Seed::Artist(name));
+            self.meet(&name);
         }
     }
     /// Get an album or a playlist, as if its link had been pasted.
@@ -295,6 +295,9 @@ impl Player {
         self.remember_words();
         self.end_tunes();
         self.show();
+        self.get_list(w);
+    }
+    pub(super) fn get_list(&mut self, w: music::Whole) {
         self.say(if w.album { "Getting the album…" } else { "Getting the playlist…" });
         let tell = self.proxy.clone();
         thread::spawn(move || {
@@ -305,6 +308,11 @@ impl Player {
     /// Fetch one that was found, without playing it. It goes to the end of the queue.
     pub(super) fn fetch_found(&mut self, i: usize) {
         let Some(path) = self.tunes.found.as_ref().and_then(|f| f.songs.get(i)).map(path_of) else { return };
+        self.fetch_path(path);
+        // Their places may be others now.
+        self.own_tunes();
+    }
+    pub(super) fn fetch_path(&mut self, path: PathBuf) {
         let at = |me: &Player| me.files.iter().position(|t| web::same(&t.path, &path));
         if at(self).is_none() {
             let mut queue = self.queue();
@@ -315,8 +323,6 @@ impl Player {
         if let Some(n) = at(self) {
             self.fetch(n);
         }
-        // Their places may be others now.
-        self.own_tunes();
     }
     pub(super) fn play_radio(&mut self) {
         if let Some(name) = self.sung().map(str::to_owned) {
@@ -532,7 +538,7 @@ impl Player {
                 Line::Star(i) => {
                     let Some(w) = found.people.get(i) else { continue };
                     round = 21.0;
-                    (w.name.clone(), "Play the radio of this artist".into(), picture(found.songs.len() + i), 0.0)
+                    (w.name.clone(), "Artist".into(), picture(found.songs.len() + i), 0.0)
                 }
                 Line::Whole(i) => {
                     let Some(w) = found.lists.get(i) else { continue };
@@ -572,8 +578,12 @@ impl Player {
                 touch(b, down);
             }
             let end = rect(r.right() - 32.0, r.cy() - 8.0, 16.0, 16.0);
-            let whole = matches!(l, Line::Whole(_));
-            g.icon(if whole { "plus" } else { "play" }, end, p.accent.alpha(0.35 + 0.65 * warm), !whole);
+            let (sign, full) = match l {
+                Line::Whole(_) => ("plus", false),
+                Line::Star(_) => ("tile-go", false),
+                _ => ("play", true),
+            };
+            g.icon(sign, end, p.accent.alpha(0.35 + 0.65 * warm), full);
         }
         let high: f32 = lines.iter().map(|l| l.high()).sum();
         if high > a.h + 8.0 {
@@ -588,7 +598,10 @@ impl Player {
         own.into_iter().filter_map(|p| self.picture(&p, 72).map(|b| (p, b))).collect()
     }
 }
-/// One that was found, as a song of the queue.
-fn path_of(k: &Known) -> PathBuf {
+/// One that was found, as a song of the queue. Its picture is known as well.
+pub(super) fn path_of(k: &Known) -> PathBuf {
+    if let Some(url) = &k.art {
+        online::shown(&k.id, url);
+    }
     web::path("youtube", &k.id, &if k.artist.is_empty() { k.title.clone() } else { format!("{} - {}", k.artist, k.title) })
 }

@@ -72,10 +72,17 @@ body:not(.still) .arm{transform:rotate(3deg)}
 .name>div{flex:1;min-width:0}
 h1{font-size:22px;font-weight:650}
 h2{font-size:16.5px;font-weight:400;color:var(--dim);min-height:22px}
+.sung{display:flex;align-items:center;gap:9px}
+.sung h2{flex:0 1 auto;min-width:0}
+#fame{flex:none;display:flex;align-items:center;gap:4px;font-size:13px;color:var(--dim);opacity:0;transition:opacity .4s;white-space:nowrap}
+#fame.on{opacity:1}
+#fame svg{width:13px;height:13px;fill:currentColor;stroke:none}
+#fame svg:first-child{color:#ff3b4a}
+#fame svg.plays{width:11px;height:11px;margin-left:5px;color:inherit}
 .name .new{animation:comes .5s var(--ease)}
 @keyframes comes{from{opacity:0;transform:translateX(var(--from,26px))}}
 .heart{font-size:27px;padding:8px;margin:-8px;color:var(--dim)}
-.on.heart{color:#ff375f}
+.on.heart{color:#ff3b4a}
 .on.heart svg{fill:currentColor;animation:pop .45s}
 @keyframes pop{40%{transform:scale(1.4)}}
 .slide{position:relative;height:28px;touch-action:none;cursor:pointer;flex:none}
@@ -116,6 +123,11 @@ body:not(.still) .sign svg:last-child{opacity:1;transform:none}
 .words p.past{opacity:.42}
 .words p.on{opacity:1}
 .words .bare{font-size:20px;font-weight:550;opacity:.86;cursor:auto;padding:4px 0}
+.words .rest{display:flex;gap:10px;align-items:center;height:33px;cursor:auto}
+.words .rest i{width:11px;height:11px;border-radius:50%;background:var(--fg);opacity:.22;transform:scale(.84);transition:opacity .2s,transform .2s}
+.words .rest.on i.full{opacity:.95;transform:none}
+.words .rest.on i.half{animation:breath 1.3s ease-in-out infinite alternate}
+@keyframes breath{from{opacity:.3;transform:scale(.84)}to{opacity:.7;transform:scale(1.12)}}
 .words .hint{font-size:13px;font-weight:400;color:var(--dim)}
 .words span[dir]{unicode-bidi:isolate}
 /* What is sung is filled with its colour, from the side it is read from. */
@@ -290,7 +302,7 @@ button.cell:active{background:rgba(var(--w),0.078)}
 <div class="art" id="arts"><div id="art"><div class="front"><i class="pic"></i><i class="pic"></i></div><div class="rec"><div class="vinyl"></div><div class="turns"><i class="pic"></i><i class="pic"></i></div><div class="shine"></div><div class="arm"><svg viewBox="0 0 100 150" preserveAspectRatio="none"><circle cx="78" cy="21" r="13" fill="#2b2624" stroke="#ffffff30" stroke-width="1.5"/><path d="M78 21v62L42 122" stroke="#d9d4cf" stroke-width="4"/><path d="M46 117 34 131" stroke="#f1b27c" stroke-width="10"/><circle cx="78" cy="21" r="5" fill="#d9d4cf" stroke="none"/></svg></div></div></div></div>
 <div class="words" id="words" aria-label="Lyrics"></div>
 </div>
-<div class="name"><div class="mini" id="mini"></div><div id="names"><h1 id="title" class="clip" dir="auto">Rusty Music</h1><h2 id="artist" class="clip" dir="auto"></h2></div><button class="heart" id="heart" aria-label="Favourite"></button></div>
+<div class="name"><div class="mini" id="mini"></div><div id="names"><h1 id="title" class="clip" dir="auto">Rusty Music</h1><div class="sung"><h2 id="artist" class="clip" dir="auto"></h2><span id="fame" aria-label="Likes and plays"></span></div></div><button class="heart" id="heart" aria-label="Favourite"></button></div>
 <div class="slide" id="seek" role="slider" aria-label="Position"><i><b></b></i></div>
 <div class="times"><span id="at">0:00</span><span class="clip" id="next-up" dir="auto"></span><span id="end">0:00</span></div>
 <div class="keys">
@@ -333,6 +345,7 @@ const read=async path=>{const r=await ask(path);if(!r.ok)throw r.status;return r
 const make=(name,text,cls)=>{const e=document.createElement(name);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e}
 const kept={get(k){try{return localStorage[k]}catch{}},set(k,v){try{localStorage[k]=v}catch{}}}
 const ICON={
+  play:'M8 5l11 7-11 7Z',
   heart:'M12 20.500C5 15.500 3 12 3 8.800C3 6 5 4 7.500 4C9.500 4 11 5 12 6.800C13 5 14.500 4 16.500 4C19 4 21 6 21 8.800C21 12 19 15.500 12 20.500Z',
   shuffle:'M3 6h3c5 0 7 12 12 12h3m-3-3 3 3-3 3M3 18h3q2 0 4-3m4-6q2-3 4-3h3m-3-3 3 3-3 3',repeat:'M17 2l4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4M21 13v2a3 3 0 0 1-3 3H3',
   headphones:'M4 16v-4q0-8 8-8q8 0 8 8v4M4 14h3v6H6q-2 0-2-2ZM20 14h-3v6h1q2 0 2-2Z',speaker:'M8 3h8q2 0 2 2v14q0 2-2 2H8q-2 0-2-2V5q0-2 2-2ZM12 7h.01M15 14.500a3 3 0 1 1-6 0 3 3 0 1 1 6 0',screen:'M5 4h14q2 0 2 2v8q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM8 20h8M12 16v4',
@@ -421,6 +434,10 @@ function show(){
     was=name+now.artist;dir=1
   }
   for(const p of['','now-']){$(p+'title').textContent=name;$(p+'artist').textContent=now.artist||''}
+  const f=$('fame'),likes=now.likes,plays=now.plays,said=[likes,plays].join()
+  if(f.dataset.now!==said){
+    f.dataset.now=said;f.replaceChildren(...(likes?[icon('heart'),likes]:[]),...(plays?[icon('play','plays'),plays]:[]));f.classList.toggle('on',!!(likes||plays))
+  }
   $('end').textContent=clock(now.length);$('next-up').textContent=now.next?'Next: '+now.next.title:''
   $('heart').classList.toggle('on',!!now.loved);$('heart').style.visibility=now.song?'':'hidden'
   $('shuffle').classList.toggle('on',!!now.shuffled);$('repeat').classList.toggle('on',now.repeat>0);$('repeat').classList.toggle('one',now.repeat==2)
@@ -486,7 +503,14 @@ function tint(line,word){
   const all=sheet.tints,n=all.length,at=(line*2.6+word*.55)%n,i=Math.floor(at),k=at-i
   return all[i%n].map((c,j)=>Math.round(c+(all[(i+1)%n][j]-c)*k))
 }
+// Nobody sings for a while: three dots, which fill until somebody does.
+function pause(i,from){
+  const next=sheet.lines.slice(i).find(l=>l[1].length),p=make('p'),dots=[]
+  if(next&&next[0]-from>=2.6){p.classList.add('rest');p.dir=left(next[1].map(w=>w[0]).join(' '))?'rtl':'ltr';for(let n=0;n<3;n++)dots.push(p.appendChild(make('i')))}
+  return{p,from,to:next?next[0]:from,dots,words:[],rest:true}
+}
 function spell(i,[from,all]){
+  if(!all.length)return pause(i,from)
   const p=make('p'),own=left(all.map(w=>w[0]).join(' '));p.dir=own?'rtl':'ltr'
   // Words of the other direction stay in their own order.
   let part=p,way=own
@@ -594,9 +618,10 @@ function frame(t){
   let on=-1;for(let i=0;i<lines.length&&lines[i].from<=time+.3;i++)on=i
   if(on!==line){
     line=on
-    lines.forEach((l,i)=>{const c=i===on?'on':i<on?'past':'';if(l.p.className!==c){l.p.className=c;l.rest=false}})
+    lines.forEach((l,i)=>{const c=(l.dots&&l.dots.length?'rest ':'')+(i===on?'on':i<on?'past':'');if(l.p.className!==c){l.p.className=c;l.rest=false}})
     if(on>=0&&t-leafed>4000){const p=lines[on].p,w=$('words');w.scrollTo({top:p.offsetTop-w.clientHeight*.42+p.offsetHeight/2,behavior:sway?'smooth':'auto'})}
   }
+  if(on>=0&&lines[on].dots){const l=lines[on],part=Math.min(2.99,Math.max(0,(time-l.from)/Math.max(.1,l.to-l.from-.5))*3);l.dots.forEach((d,n)=>{const c=part>=n+1?'full':part>=n?'half':'';if(d.className!==c)d.className=c})}
   const much=[0,.75,1.3][sway],size=25
   lines.forEach((l,i)=>{
     const mine=i===on;if(l.rest&&!mine)return

@@ -277,6 +277,10 @@ fn trace(path: &str, s: &ID2D1GeometrySink) {
 }
 /// A picture file as pixels, cut to a square of `side`. For any thread that knows COM.
 pub fn decode(bytes: &[u8], side: u32) -> Result<Vec<u8>> {
+    decode_to(bytes, side, side)
+}
+/// The same, cut to any other form.
+pub fn decode_to(bytes: &[u8], wide: u32, high: u32) -> Result<Vec<u8>> {
     unsafe {
         let all: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let stream = all.CreateStream()?;
@@ -284,15 +288,15 @@ pub fn decode(bytes: &[u8], side: u32) -> Result<Vec<u8>> {
         let first = all.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?.GetFrame(0)?;
         let (mut w, mut h) = (0, 0);
         first.GetSize(&mut w, &mut h)?;
-        let small = w.min(h).max(1);
-        let (sw, sh) = ((w as u64 * side as u64 / small as u64).max(side as u64) as u32, (h as u64 * side as u64 / small as u64).max(side as u64) as u32);
+        let k = (wide as f64 / w.max(1) as f64).max(high as f64 / h.max(1) as f64);
+        let (sw, sh) = (((w as f64 * k) as u32).max(wide), ((h as f64 * k) as u32).max(high));
         let scaler = all.CreateBitmapScaler()?;
         scaler.Initialize(&first, sw, sh, WICBitmapInterpolationModeFant)?;
         let to = all.CreateFormatConverter()?;
         to.Initialize(&scaler, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
-        let mut out = vec![0; (side * side * 4) as usize];
-        let part = WICRect { X: ((sw - side) / 2) as i32, Y: ((sh - side) / 2) as i32, Width: side as i32, Height: side as i32 };
-        to.CopyPixels(&part, side * 4, &mut out)?;
+        let mut out = vec![0; (wide * high * 4) as usize];
+        let part = WICRect { X: ((sw - wide) / 2) as i32, Y: ((sh - high) / 2) as i32, Width: wide as i32, Height: high as i32 };
+        to.CopyPixels(&part, wide * 4, &mut out)?;
         Ok(out)
     }
 }

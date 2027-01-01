@@ -732,6 +732,40 @@ pub struct Study {
     /// How loud each of 1008 parts is, for the grooves of a record.
     pub grooves: Vec<f32>,
 }
+impl Study {
+    /// As small as it can be kept.
+    pub fn pack(&self) -> Vec<u8> {
+        let part = |v: &f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        self.loud.to_le_bytes().into_iter().chain(self.look.iter().chain(&self.grooves).map(part)).collect()
+    }
+    pub fn unpack(all: &[u8]) -> Option<Study> {
+        let (loud, rest) = all.split_first_chunk::<4>().filter(|a| a.1.len() == PARTS + GROOVES)?;
+        let all: Vec<f32> = rest.iter().map(|v| *v as f32 / 255.0).collect();
+        Some(Study { look: all[..PARTS].into(), loud: f32::from_le_bytes(*loud), grooves: all[PARTS..].into() })
+    }
+    /// Which parts are loud and which are quiet, in so many points, from 0 to 1. What most of a song has is the middle.
+    pub fn hills(grooves: &[f32], many: usize) -> Vec<f32> {
+        let mean = |i: usize| {
+            let from = i * grooves.len() / many;
+            let some = &grooves[from..((i + 1) * grooves.len() / many).clamp(from + 1, grooves.len())];
+            some.iter().sum::<f32>() / some.len() as f32
+        };
+        if grooves.len() < many {
+            return vec![];
+        }
+        let mut all: Vec<f32> = (0..many).map(mean).collect();
+        for _ in 0..2 {
+            let old = all.clone();
+            let at = |i: usize| old[i.min(many - 1)];
+            all.iter_mut().enumerate().for_each(|(i, v)| *v = (at(i.saturating_sub(1)) + 2.0 * at(i) + at(i + 1)) / 4.0);
+        }
+        let mut sorted = all.clone();
+        sorted.sort_by(f32::total_cmp);
+        let (low, high) = (sorted[many / 12], sorted[many - 1 - many / 40]);
+        // One that is as loud from its beginning to its end has no hills.
+        all.iter().map(|v| ((v - low) / (high - low).max(0.12)).clamp(0.0, 1.0)).collect()
+    }
+}
 /// How long a file is, without reading all of it.
 pub fn length(path: &Path) -> Option<f64> {
     Song::open(file(path.into())().ok()?).ok().map(|s| s.length).filter(|l| *l > 0.0)
@@ -929,6 +963,16 @@ fn play(mix: &(Mutex<Mix>, Condvar), tell: &dyn Fn(Heard), quit: &AtomicBool) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn what_was_heard_of_a_song_can_be_kept() {
+        let s = Study { look: vec![0.2; PARTS], loud: 0.8, grooves: (0..GROOVES).map(|i| if i < GROOVES / 2 { 0.2 } else { 0.8 }).collect() };
+        let same = Study::unpack(&s.pack()).unwrap();
+        assert!(same.loud == s.loud && same.look.len() == PARTS && (same.grooves[GROOVES - 1] - 0.8).abs() < 0.01);
+        assert!(Study::unpack(b"half").is_none());
+        let hills = Study::hills(&s.grooves, 100);
+        assert!(hills.len() == 100 && hills[10] < hills[90] && hills.iter().all(|h| (0.0..=1.0).contains(h)), "{hills:?}");
+        assert!(Study::hills(&[0.5; 3], 100).is_empty());
+    }
     fn wave(rate: u32, hertz: f32, n: usize) -> Vec<Pair> {
         (0..n).map(|i| [(i as f32 * hertz * 2.0 * PI / rate as f32).sin() * 0.5; 2]).collect()
     }

@@ -26,10 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable --no-self-update && rustup default stable
-      # Only a release has the key for AcoustID.
       - run: cargo build --release --locked
-        env:
-          ACOUSTID_KEY: ${{ github.ref_type == 'tag' && secrets.ACOUSTID_KEY || '' }}
       - uses: actions/upload-artifact@v4
         with:
           name: rusty-music

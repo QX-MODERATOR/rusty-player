@@ -1,6 +1,18 @@
-# Rusty Music 0.1.30 (beta)
+# Rusty Music 0.1.31 (beta)
 
-**Likes and plays, and a tidier window in the colours of the cover.**
+**Pages for artists, covers everywhere, and a view for the whole screen.**
+
+- **A page for every artist:** click the name of an artist. Their picture, the songs that are played most, albums, singles, others like them, and the songs of theirs you have. *Radio* plays only that artist
+- **Real covers everywhere:** songs from YouTube show their picture at once, also in the queue and in lists
+- **The whole screen for your song:** press F, or the button beside *Lyrics*. The cover, large lyrics, and the colours of the cover, which move with the music. Without lyrics the cover stands in the middle. The buttons come when you move the mouse
+- **See what you jump to:** point at the line of the song, and it tells the time and what is sung there. Soft waves in it show the loud and the quiet parts, also for songs from YouTube
+- **Three dots count the time** until the singing begins, and in long breaks, in the window and on the phone
+- **A calmer bar at the top:** files, folders, colours and light or dark are in the settings now. *Settings → Buttons* brings their buttons back
+- **Always an idea what could come next:** if your queue is short, songs from YouTube that go well with this one are suggested, in the window and around the record on the desktop
+- **On the phone:** likes, plays and the red heart
+- ***Listen and identify* is gone.** Since January 2027 the service behind it, AcoustID, answers only people who have an account there. Rusty Music needs no account, so it no longer asks it. Covers are still found by the names of songs
+
+Since 0.1.29: **likes and plays, and a tidier window in the colours of the cover.**
 
 - **How many like it:** beside the artist stand the likes and plays the song has at YouTube, with a red heart. Point at them for the exact numbers and how often you played it yourself. The record on the desktop shows them while the pointer is there. A file of yours has them only if YouTube surely has the same song. *Settings → Online → Likes and plays* turns them off
 - **The colour of the cover:** buttons, the line of the song and the song in the queue take the colour of its cover. Covers without a colour leave your own. *Settings → Color from the cover* turns it off

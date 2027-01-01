@@ -15,7 +15,6 @@ mod history;
 mod hush;
 mod inherit;
 mod keep;
-mod listen;
 mod lists;
 mod lyrics;
 mod music;
@@ -89,25 +88,42 @@ fn look_for(tell: tao::event_loop::EventLoopProxy<Action>, turn: u32, words: Str
                 Default::default()
             }
         });
-        let pictures = all.pictures();
+        let pictures: Vec<Want> = all.pictures().into_iter().map(|u| (u.unwrap_or_default(), 88, 88)).collect();
         let _ = tell.send_event(Action::Tunes(turn, Box::new(all)));
-        // A few at a time, from the top.
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        std::thread::scope(|s| {
-            for _ in 0..5 {
-                s.spawn(|| {
-                    let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
-                    loop {
-                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some(url) = pictures.get(i).filter(|_| SOUGHT.load(std::sync::atomic::Ordering::Relaxed) == turn) else { return };
-                        let made = url.as_deref().and_then(music::picture).and_then(|b| draw::decode(&b, 88).ok());
-                        if let Some(p) = made {
-                            let _ = tell.send_event(Action::TuneArt(turn, i, p));
-                        }
+        get_pictures(&pictures, &SOUGHT, turn, |i, p| drop(tell.send_event(Action::TuneArt(turn, i, p))));
+    });
+}
+/// Where a picture is, how wide and how high it has to be.
+type Want = (String, u32, u32);
+/// A few at a time, from the top, as long as nobody asks for others.
+fn get_pictures(all: &[Want], last: &std::sync::atomic::AtomicU32, turn: u32, tell: impl Fn(usize, Vec<u8>) + Sync) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..5 {
+            s.spawn(|| {
+                let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+                loop {
+                    let i = next.fetch_add(1, Relaxed);
+                    let Some((url, w, h)) = all.get(i).filter(|_| last.load(Relaxed) == turn) else { return };
+                    if let Some(p) = music::picture(url).and_then(|b| draw::decode_to(&b, *w, *h).ok()) {
+                        tell(i, p);
                     }
-                });
-            }
-        });
+                }
+            });
+        }
+    });
+}
+/// The number of the last artist somebody looked at.
+static MET: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// All about an artist, then the pictures.
+fn meet(tell: tao::event_loop::EventLoopProxy<Action>, turn: u32, name: String) {
+    MET.store(turn, std::sync::atomic::Ordering::Relaxed);
+    std::thread::spawn(move || {
+        let found = music::person(&name).inspect_err(|e| eprintln!("Nothing about an artist {e}")).ok().flatten();
+        let pictures = found.as_ref().map_or(vec![], native::singer::pictures);
+        let _ = tell.send_event(Action::Singer(turn, found.map(Box::new)));
+        get_pictures(&pictures, &MET, turn, |i, p| drop(tell.send_event(Action::SingerArt(turn, i, p))));
     });
 }
 /// The number of the last search. Pictures for others are not fetched any more.
@@ -192,8 +208,6 @@ enum Action {
     Film,
     Transport(String),
     Add(Vec<PathBuf>),
-    /// What AcoustID says about a song, or why it could not be asked.
-    Heard(PathBuf, Result<Option<(String, String)>, String>),
     /// This song has another cover now.
     Cover(PathBuf),
     /// Folders looked through and songs found until now.
@@ -258,6 +272,11 @@ enum Action {
     Meant(String, Option<Box<music::Known>>),
     /// The picture of one of them.
     TuneArt(u32, usize, Vec<u8>),
+    /// Songs that go well with this one.
+    Hints(PathBuf, Vec<PathBuf>),
+    /// What is known about an artist, if there is anything, and one of the pictures.
+    Singer(u32, Option<Box<music::Person>>),
+    SingerArt(u32, usize, Vec<u8>),
     /// Try to pin, with so many tries left.
     Pin(u32),
     /// The screen is ready for another picture.

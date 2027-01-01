@@ -1,13 +1,16 @@
 //! Covers from the internet, for songs that have none of their own. Deezer is asked for the album and, if it
 //! does not know the song, YouTube for the video. They get the name of the song and nothing else, once: what
 //! they find is kept, and so is that they found nothing. Then the sound may say what the song is.
-use crate::{cover::Art, listen, remote, song::escape, web};
+use crate::{cover::Art, music, remote, song::escape, web};
 use serde_json::Value;
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     fs, io,
     path::{Path, PathBuf},
-    sync::mpsc::{channel, RecvTimeoutError, Sender},
+    sync::{
+        mpsc::{channel, RecvTimeoutError, Sender},
+        Arc, Condvar, Mutex,
+    },
     time::Duration,
 };
 use windows::{
@@ -18,7 +21,10 @@ use windows::{
         Filters::{HttpBaseProtocolFilter, HttpCacheReadBehavior, HttpCacheWriteBehavior, HttpCookieUsageBehavior},
         HttpClient, HttpMethod, HttpRequestMessage, HttpStatusCode, HttpStringContent,
     },
-    Win32::Globalization::{NormalizationKD, NormalizeString},
+    Win32::{
+        Globalization::{NormalizationKD, NormalizeString},
+        System::Com::{CoInitializeEx, COINIT_MULTITHREADED},
+    },
 };
 
 /// After this long a song nobody knew may be asked for again.
@@ -83,14 +89,97 @@ pub fn worker(dir: PathBuf, found: impl Fn(PathBuf) + Send + 'static) -> Sender<
     tx
 }
 
+/// Where YouTube has the picture of a song, for those it has shown already.
+static SHOWN: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+pub fn shown(id: &str, url: &str) {
+    if url.contains(".googleusercontent.com/") {
+        SHOWN.lock().unwrap().get_or_insert_default().insert(id.to_owned(), url.to_owned());
+    }
+}
+/// That picture, as large as it is ever needed.
+fn shows(id: &str) -> Option<Art> {
+    let url = SHOWN.lock().unwrap().as_ref()?.get(id)?.clone();
+    Art::new(music::picture(&music::sized(&url, 544, 544))?)
+}
+/// Pictures for songs of YouTube that somebody looks at just now. They come at once, several at a time and the last
+/// one that was asked for first. One that is only the picture of a video goes when the finder has a better one.
+pub struct Glances(Arc<(Mutex<Seen>, Condvar)>);
+#[derive(Default)]
+struct Seen {
+    todo: Vec<PathBuf>,
+    asked: HashSet<PathBuf>,
+}
+impl Glances {
+    pub fn new(dir: PathBuf, found: impl Fn(PathBuf) + Send + Clone + 'static) -> Glances {
+        let all: Arc<(Mutex<Seen>, Condvar)> = Default::default();
+        for _ in 0..4 {
+            let (all, dir, found) = (all.clone(), dir.clone(), found.clone());
+            std::thread::spawn(move || {
+                let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                loop {
+                    let mut seen = all.0.lock().unwrap();
+                    let song = loop {
+                        match seen.todo.pop() {
+                            Some(s) => break s,
+                            None => seen = all.1.wait(seen).unwrap(),
+                        }
+                    };
+                    drop(seen);
+                    match glance(&dir, &song) {
+                        Ok(true) => found(song),
+                        Ok(false) => (),
+                        Err(e) => {
+                            eprintln!("No picture of a song {e}");
+                            std::thread::sleep(Duration::from_secs(1));
+                            // Who looks again may ask again.
+                            all.0.lock().unwrap().asked.remove(&song);
+                        }
+                    }
+                }
+            });
+        }
+        Glances(all)
+    }
+    pub fn ask(&self, dir: &Path, song: &Path) {
+        if web::of(song).is_none_or(|w| w.0 != web::YOUTUBE) || seen(dir, song) || fs::read(file(dir, song, "none")).is_ok_and(|b| b == WRONG) {
+            return;
+        }
+        let mut all = self.0 .0.lock().unwrap();
+        if all.asked.insert(song.into()) {
+            all.todo.push(song.into());
+            self.0 .1.notify_one();
+        }
+    }
+}
+fn glance(dir: &Path, song: &Path) -> Tried<bool> {
+    let Some((_, id)) = web::of(song).filter(|_| !seen(dir, song)) else { return Ok(false) };
+    let (art, ending) = match shows(id) {
+        Some(a) => (a, "jpg"),
+        None => (still(id).ok_or("it did not come")?, "still"),
+    };
+    fs::create_dir_all(dir)?;
+    keep(dir, song, ending, &art)?;
+    Ok(true)
+}
+fn keep(dir: &Path, song: &Path, ending: &str, art: &Art) -> io::Result<()> {
+    // Two may bring the same one.
+    let half = file(dir, song, &format!("{ending}.part"));
+    fs::write(&half, &*art.bytes)?;
+    fs::rename(half, file(dir, song, ending))
+}
+
 fn file(dir: &Path, song: &Path, ending: &str) -> PathBuf {
     dir.join(format!("{}.{ending}", remote::file_id(song)))
 }
 pub fn has(dir: &Path, song: &Path) -> bool {
     file(dir, song, "jpg").is_file()
 }
+/// The same, or at least the picture of its video.
+pub fn seen(dir: &Path, song: &Path) -> bool {
+    has(dir, song) || file(dir, song, "still").is_file()
+}
 pub fn kept(dir: &Path, song: &Path) -> Option<Art> {
-    Art::new(fs::read(file(dir, song, "jpg")).ok()?)
+    ["jpg", "still"].iter().find_map(|e| Art::new(fs::read(file(dir, song, e)).ok()?))
 }
 /// Whether there is a reason to ask for it.
 pub fn wanted(dir: &Path, song: &Path) -> bool {
@@ -101,12 +190,20 @@ pub fn wanted(dir: &Path, song: &Path) -> bool {
 /// It was the cover of something else; it does not come back.
 pub fn reject(dir: &Path, song: &Path) -> io::Result<()> {
     fs::write(file(dir, song, "none"), WRONG)?;
-    fs::remove_file(file(dir, song, "jpg"))
+    for ending in ["jpg", "still"] {
+        match fs::remove_file(file(dir, song, ending)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => (),
+        }
+    }
+    Ok(())
 }
 /// The file of a song has another name now. It keeps its cover until there is a better one, and what was
 /// not found under the old name may be found under the new one.
 pub fn follow(dir: &Path, old: &Path, new: &Path) {
-    let _ = fs::rename(file(dir, old, "jpg"), file(dir, new, "jpg"));
+    for ending in ["jpg", "still"] {
+        let _ = fs::rename(file(dir, old, ending), file(dir, new, ending));
+    }
     for s in [old, new] {
         let _ = fs::remove_file(file(dir, s, "none"));
     }
@@ -116,27 +213,23 @@ fn fetch(dir: &Path, song: &Path) -> Tried<bool> {
     fs::create_dir_all(dir)?;
     let name = song.file_stem().unwrap_or_default().to_string_lossy();
     let place = web::of(song);
-    let mut art = match place {
+    let art = match place {
         // The album is nicer, but the picture of the video is surely the right one.
-        Some((web::YOUTUBE, id)) => match album(&name)? {
-            Some(url) => Art::new(get(&url)?),
-            None => still(id),
+        Some((web::YOUTUBE, id)) => match shows(id) {
+            Some(art) => Some(art),
+            None => match album(&name)? {
+                Some(url) => Art::new(get(&url)?),
+                None => still(id),
+            },
         },
         _ => search(&name)?,
     };
-    if let (None, None, Some(key)) = (&art, place, dir.parent().and_then(listen::key)) {
-        // The name does not help; perhaps the sound does.
-        if let Some((title, artist)) = listen::who(&key, song)?.filter(|n| !n.1.is_empty()) {
-            art = search(&format!("{artist} - {title}"))?;
-        }
-    }
     let Some(art) = art else {
         fs::write(file(dir, song, "none"), UNKNOWN)?;
         return Ok(false);
     };
-    let half = file(dir, song, "part");
-    fs::write(&half, &*art.bytes)?;
-    fs::rename(half, file(dir, song, "jpg"))?;
+    keep(dir, song, "jpg", &art)?;
+    let _ = fs::remove_file(file(dir, song, "still"));
     Ok(true)
 }
 pub type Tried<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -216,14 +309,11 @@ pub fn connected() -> bool {
     level.is_ok_and(|l| l != Level::None && l != Level::LocalAccess)
 }
 /// Send a form. What comes back may be a refusal, which says why.
-pub fn post(url: &str, form: &str) -> Result<Vec<u8>> {
-    send(url, form, h!("application/x-www-form-urlencoded"))
-}
 pub fn post_json(url: &str, body: &Value) -> Tried<Value> {
-    Ok(serde_json::from_slice(&send(url, &body.to_string(), h!("application/json"))?)?)
+    Ok(serde_json::from_slice(&send(url, &body.to_string())?)?)
 }
-fn send(url: &str, body: &str, kind: &HSTRING) -> Result<Vec<u8>> {
-    let body = HttpStringContent::CreateFromStringWithEncodingAndMediaType(&HSTRING::from(body), UnicodeEncoding::Utf8, kind)?;
+fn send(url: &str, body: &str) -> Result<Vec<u8>> {
+    let body = HttpStringContent::CreateFromStringWithEncodingAndMediaType(&HSTRING::from(body), UnicodeEncoding::Utf8, h!("application/json"))?;
     let answer = client()?.PostAsync(&Uri::CreateUri(&HSTRING::from(url))?, &body)?.join()?;
     read(&answer.Content()?.ReadAsBufferAsync()?.join()?)
 }

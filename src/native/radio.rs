@@ -57,6 +57,15 @@ impl Player {
         self.show_shelf(Shelf::Radio);
         self.answer(&format!("{name} radio"));
     }
+    /// Only the songs of this artist that are here.
+    pub(super) fn begin_mix(&mut self, name: &str) {
+        let own = self.sung_by(name);
+        if !own.is_empty() {
+            self.radio = Radio { turn: self.radio.turn + 1, name: name.into(), ..Default::default() };
+            self.prefs.set("radioOf", name);
+            self.begin_radio(name, own);
+        }
+    }
     /// Those of this artist, in any order.
     fn sung_by(&self, name: &str) -> Vec<PathBuf> {
         let mut there = std::collections::HashSet::new();
@@ -110,7 +119,7 @@ impl Player {
             None => known.iter().any(|(t, a)| sings(a, &k.artist) && alike(t, &k.title) > 0.85),
         };
         let new = |k: &Known| !there.iter().any(|p| web::of(p).is_some_and(|w| w.1 == k.id)) && !same(k);
-        let more: Vec<PathBuf> = all.into_iter().filter(new).map(|k| web::path("youtube", &k.id, &if k.artist.is_empty() { k.title } else { format!("{} - {}", k.artist, k.title) })).collect();
+        let more: Vec<PathBuf> = all.into_iter().filter(new).map(|k| tune::path_of(&k)).collect();
         if begins {
             return self.begin_radio(&name, more);
         }

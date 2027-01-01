@@ -1,7 +1,7 @@
 //! What lies over the window: the settings, the menu of a song, lists to choose from, and questions. Each is a
 //! card with a layer of its own. The last one has the keys and the pointer, and goes when something else is pressed.
 use super::{library::Get, *};
-use crate::{draw::leftwards, listen, song};
+use crate::{draw::leftwards, song};
 use std::collections::HashSet;
 
 /// The buttons of the toolbar, in their usual order. The settings are always there.
@@ -32,7 +32,7 @@ const KEYS: [(&str, &str); 18] = [
     ("Lyrics", "L"),
     ("Favourite", "H"),
     ("Lyrics sooner / later", "[ / ]"),
-    ("Karaoke / full screen video", "F"),
+    ("Full screen", "F"),
     ("Quiet voice", "V"),
     ("Equalizer", "E"),
     ("Shuffle / repeat", "S / R"),
@@ -92,7 +92,9 @@ pub(super) enum Do {
     Guess(usize),
     Past(usize),
     NoPast,
-    /// The radio of an artist, an album or a playlist, and a song to be here without playing it.
+    /// Something on the page of an artist.
+    Singer(singer::On),
+    /// An artist, an album or a playlist, and a song to be here without playing it.
     Star(usize),
     Whole(usize),
     Take(usize),
@@ -105,6 +107,9 @@ pub(super) enum Do {
     Put(usize),
     Name(Option<usize>),
     Drop(usize),
+    /// Files and a folder for the queue.
+    Files,
+    Folder,
     Report,
     CopyReport,
     SaveReport,
@@ -156,7 +161,6 @@ pub(super) enum Act {
     CopyPath,
     CopyName,
     More,
-    Listen,
     Web,
     Cover,
     Wrong,
@@ -264,7 +268,6 @@ pub(super) enum What {
     },
     Rename {
         path: PathBuf,
-        known: bool,
         fields: [Field; 2],
         on: usize,
     },
@@ -317,6 +320,8 @@ pub(super) enum What {
     Chrome,
     /// The search at the top.
     Tune,
+    /// The page of an artist.
+    Singer,
     Pick {
         which: Which,
         by: Rect,
@@ -354,6 +359,9 @@ impl Card {
     }
     pub(super) fn top(&mut self) {
         self.scroll = 0.0;
+    }
+    fn is_singer(&self) -> bool {
+        matches!(self.what, What::Singer)
     }
     /// It has a head that stays when the rest is turned.
     fn has_top(&self) -> bool {
@@ -421,7 +429,18 @@ impl Player {
     pub(super) fn hidden(&self, i: usize) -> bool {
         match self.prefs.all["hidden"].as_array() {
             Some(all) => all.iter().any(|v| v.as_str() == Some(TOOLS[i].0)),
-            None => matches!(TOOLS[i].0, "openTop" | "help"),
+            None => !matches!(TOOLS[i].0, "motion" | "queue"),
+        }
+    }
+    /// Files, colours and the theme are in the settings, so the bar has less on it. Once, for those who have chosen
+    /// their buttons before; who wants them back switches them on.
+    pub(super) fn clear_bar(&mut self) {
+        if !self.prefs.on("clearBar", false) {
+            if let Some(mut all) = self.prefs.all["hidden"].as_array().cloned() {
+                all.extend(["openTop", "folder", "color", "theme"].map(Value::from).into_iter().filter(|n| !all.contains(n)).collect::<Vec<_>>());
+                self.prefs.set("hidden", all);
+            }
+            self.prefs.set("clearBar", true);
         }
     }
     /// How large the buttons are: small, usual, large.
@@ -609,7 +628,7 @@ impl Player {
         self.part.set(CARDS);
         (c.area, c.high) = self.room(&c.what);
         c.scroll = c.scroll.clamp(0.0, (c.high - c.area.h).max(0.0));
-        if c.has_top() || c.is_news() {
+        if c.has_top() || c.is_news() || c.is_singer() {
             // It grows with what is on it.
             let go = |k: u8, to: f32| self.glide(Go::Card(n, k), to, to, 75.0);
             let a = c.area;
@@ -619,9 +638,10 @@ impl Player {
         let covers = if c.is_chrome() { self.chrome_covers(scroll, c.area.h) } else { HashMap::new() };
         let past = if matches!(c.what, What::Year) { self.year_covers() } else { vec![] };
         let own = if matches!(c.what, What::Tune) { self.tune_covers() } else { HashMap::new() };
+        let sung = if c.is_singer() { self.singer_covers() } else { vec![] };
         let (scale, p, a, mut spots) = (self.scale(), self.palette, c.area, vec![]);
         let round = match c.what {
-            What::Settings | What::Buttons | What::Keys | What::Tones | What::Teach | What::Finder | What::Chrome | What::Tune => 24.0,
+            What::Settings | What::Buttons | What::Keys | What::Tones | What::Teach | What::Finder | What::Chrome | What::Tune | What::Singer => 24.0,
             What::Song { .. } | What::Queue { .. } | What::Outs { .. } | What::Shelves { .. } | What::Into { .. } | What::Words { .. } => 14.0,
             _ => 16.0,
         };
@@ -644,7 +664,7 @@ impl Player {
                 What::Song { path, sure, .. } => me.draw_menu(g, a, y, Some(path), thumb.as_deref(), &me.song_menu(path, *sure), &mut spots),
                 What::Queue { .. } => me.draw_menu(g, a, y, None, None, &me.queue_menu(), &mut spots),
                 What::Details { path, rows } => me.draw_details(g, a, y, path, rows, thumb.as_deref(), &mut spots),
-                What::Rename { path, known, fields, on } => me.draw_rename(g, a, web::of(path).is_some(), *known, fields, *on, &mut spots),
+                What::Rename { path, fields, on } => me.draw_rename(g, a, web::of(path).is_some(), fields, *on, &mut spots),
                 What::Outs { .. } => me.draw_menu(g, a, y, None, None, &me.outs_menu(), &mut spots),
                 What::Tones => me.draw_tones(g, a, y, &mut spots),
                 What::Teach => me.draw_teach(g, a, y, &mut spots),
@@ -663,6 +683,7 @@ impl Player {
                 What::Finder => me.draw_finder(g, a, y, &mut spots),
                 What::Chrome => me.draw_chrome(g, a, y, &covers, &mut spots),
                 What::Tune => me.draw_tunes(g, a, y, &own, &mut spots),
+                What::Singer => me.draw_singer(g, a, y, &sung, &mut spots),
                 What::Pick { which, .. } => me.draw_pick(g, a, y, *which, &mut spots),
             }
         });
@@ -700,7 +721,7 @@ impl Player {
             What::Song { path, at, sure } => near(*at, 236.0, 12.0 + 52.0 + 42.0 + menu_high(&self.song_menu(path, *sure))),
             What::Queue { at } => near(*at, 236.0, 12.0 + menu_high(&self.queue_menu())),
             What::Details { rows, .. } => middle(380.0, 16.0 + 38.0 + 100.0 + self.facts_high(rows, 380f32.min(w - 32.0)) + 32.0 + 44.0),
-            What::Rename { known, .. } => middle(380.0, 16.0 + 40.0 + if *known { 30.0 } else { 0.0 } + 2.0 * 74.0 + 36.0 + 18.0),
+            What::Rename { .. } => middle(380.0, 16.0 + 40.0 + 2.0 * 74.0 + 36.0 + 18.0),
             What::Outs { at } => near(*at, 272.0, 12.0 + menu_high(&self.outs_menu())),
             What::Tones => panel(self.tones_high(wide)),
             What::Teach => panel(self.teach_high(wide)),
@@ -721,6 +742,10 @@ impl Player {
             }
             What::Finder => middle(400.0, self.finder_high()),
             What::Chrome => middle(420.0, self.chrome_high()),
+            What::Singer => {
+                let (wide, high) = self.singer_room();
+                middle(wide, high)
+            }
             What::Tune => self.tunes_room(),
             What::News => {
                 let (text, notes) = self.news_high(340f32.min(w - 32.0));
@@ -825,7 +850,7 @@ impl Player {
                     all.extend(self.writes.then(|| switch("tile-scribe", 0xaf52de, "Write missing lyrics (AI)", "scribe", on("scribe", true))));
                     all
                 },
-                note: "Covers send the names of songs without one to Deezer and YouTube, and for those they do not know a code made of their sound to AcoustID. Lyrics send the artist and title of the songs you play to LRCLIB and YouTube Music, and Arabic ones to Deezer for their other spelling. Likes and plays ask YouTube about the song that plays; the name of a file is only sent if covers may be found too. The search sends what you write, also while you write it, to YouTube Music, and to YouTube if little is found there. What you looked for lately stays on this PC.",
+                note: "Covers send the names of songs without one to Deezer and YouTube. Lyrics send the artist and title of the songs you play to LRCLIB and YouTube Music, and Arabic ones to Deezer for their other spelling. Likes and plays ask YouTube about the song that plays; the name of a file is only sent if covers may be found too. The search sends what you write, also while you write it, to YouTube Music, and to YouTube if little is found there. What you looked for lately stays on this PC.",
             },
             Group {
                 title: "Songs from the web",
@@ -835,7 +860,7 @@ impl Player {
             Group {
                 title: "For you",
                 cells: vec![switch("tile-star", 0xff2d92, "Suggest songs", "suggest", on("suggest", true)), switch("chart", 0x5e5ce6, "Remember listening time", "diary", on("diary", true)), go("tile-star", 0xff9500, "Your year in music", Do::Years)],
-                note: "Counts on this PC what you play, for this and for the lists “Most played” and “Not heard for a month”. Point at the record on the desktop, and three songs of the queue that could come next appear around it. Listening time is kept for each day on this PC only, for a look back at your year. Switching either off forgets it.",
+                note: "Counts on this PC what you play, for this and for the lists “Most played” and “Not heard for a month”. Point at the record on the desktop, and three songs that could come next appear around it. If the queue has too few, the name of the song that plays is sent to YouTube Music for more. Listening time is kept for each day on this PC only, for a look back at your year. Switching either off forgets it.",
             },
             Group {
                 title: "Together",
@@ -871,7 +896,7 @@ impl Player {
             Group {
                 title: "Music",
                 cells: {
-                    let mut all = vec![go("searchIcon", 0x007aff, "Songs on this PC", Do::Get(Get::Search))];
+                    let mut all = vec![go("openTop", 0xfa2d48, "Add files…", Do::Files), go("folder", 0xff9500, "Add a folder…", Do::Folder), go("searchIcon", 0x007aff, "Songs on this PC", Do::Get(Get::Search))];
                     all.extend(self.chrome.then(|| go("web", 0x30d158, "Music from Chrome", Do::Get(Get::Chrome))));
                     all
                 },
@@ -1175,13 +1200,10 @@ impl Player {
             all.push(item("person", format!("More from {}", t.artist), Act::More));
         }
         if file {
-            if listen::key(&self.dir).is_some() {
-                all.push(item("ear", "Listen and identify", Act::Listen));
-            }
             all.push(item("web", "Find on YouTube", Act::Web));
         }
         all.push(item("image", "Save the cover…", Act::Cover));
-        if online::has(&self.covers.0, path) {
+        if online::seen(&self.covers.0, path) {
             all.push(item("remove", "Wrong cover", Act::Wrong));
         }
         if file {
@@ -1320,15 +1342,10 @@ impl Player {
         g.text(label, b, style(14.0, if main { 600 } else { 400 }, if main { p.on_accent } else { p.text }).middle());
         spots.push((b, Spot::Do(act)));
     }
-    #[allow(clippy::too_many_arguments)]
-    fn draw_rename(&self, g: &mut Painter, a: Rect, web: bool, known: bool, fields: &[Field; 2], on: usize, spots: &mut Vec<(Rect, Spot)>) {
+    fn draw_rename(&self, g: &mut Painter, a: Rect, web: bool, fields: &[Field; 2], on: usize, spots: &mut Vec<(Rect, Spot)>) {
         let p = self.palette;
         self.headline(g, a, if web { "Rename" } else { "Rename the file" }, spots);
         let mut y = 56.0;
-        if known {
-            g.text("This is what AcoustID knows the recording as.", rect(16.0, y - 4.0, a.w - 32.0, 22.0), style(13.0, 400, p.dim));
-            y += 30.0;
-        }
         for (i, name) in ["Title", "Artist"].into_iter().enumerate() {
             g.text(name, rect(16.0, y, a.w - 32.0, 20.0), style(13.0, 400, p.dim));
             let b = rect(16.0, y + 24.0, a.w - 32.0, 36.0);
@@ -1591,6 +1608,8 @@ impl Player {
             Do::Sound(i) => self.pick_tone(i),
             // It followed the pointer already.
             Do::Band(_) => (),
+            Do::Files => self.ask_files(),
+            Do::Folder => self.ask_folder(),
             Do::Report => self.report_now(),
             Do::CopyReport => self.copy_report(),
             Do::SaveReport => self.save_report(),
@@ -1617,6 +1636,7 @@ impl Player {
             Do::Past(i) => self.play_past(i),
             Do::NoPast => self.forget_words(),
             Do::Star(i) => self.play_star(i),
+            Do::Singer(on) => self.with_singer(on),
             Do::Whole(i) => self.get_whole(i),
             Do::Take(i) => self.fetch_found(i),
             Do::DeskHome => self.desk_home(),
@@ -1664,12 +1684,7 @@ impl Player {
                 }
             }
             Act::Radio => self.radio_from(i),
-            Act::More => {
-                self.queue_open = true;
-                self.show_shelf(Shelf::Queue);
-                (self.find, self.scroll) = (self.files[i].artist.clone(), 0.0);
-                self.draw_record();
-            }
+            Act::More => self.meet(&self.files[i].artist.clone()),
             Act::Details => {
                 let all = song::details(&path);
                 let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
@@ -1679,7 +1694,7 @@ impl Player {
             Act::Rename => {
                 let t = &self.files[i];
                 let fields = [Field::new(&t.title, true), Field::new(&t.artist, false)];
-                self.open(What::Rename { path, known: false, fields, on: 0 });
+                self.open(What::Rename { path, fields, on: 0 });
             }
             Act::Recycle => {
                 // A video that is shown holds its file.
@@ -1731,39 +1746,10 @@ impl Player {
                 });
                 ""
             }
-            Act::Listen => {
-                let (Some(key), path, proxy) = (listen::key(&self.dir), path.to_owned(), self.proxy.clone()) else { return };
-                thread::spawn(move || {
-                    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-                    let what = listen::who(&key, &path).map_err(|e| {
-                        let e = e.to_string();
-                        if e.starts_with("AcoustID") {
-                            e
-                        } else {
-                            "AcoustID could not be reached".into()
-                        }
-                    });
-                    let _ = proxy.send_event(Action::Heard(path, what));
-                });
-                "Listening…"
-            }
             _ => "",
         };
         if !words.is_empty() {
             self.say(words);
-        }
-    }
-    /// What AcoustID says about a song.
-    pub(super) fn known(&mut self, path: PathBuf, what: Result<Option<(String, String)>, String>) {
-        let Some(i) = self.place_of(&path) else { return };
-        match what {
-            Err(e) => self.say(&e),
-            Ok(None) => self.say("Nobody knows this recording"),
-            Ok(Some((title, artist))) if self.files[i].title == title && self.files[i].artist == artist => self.say(&format!("It is {artist} - {title}")),
-            Ok(Some((title, artist))) => {
-                self.close_all();
-                self.open(What::Rename { path, known: true, fields: [Field::new(&title, true), Field::new(&artist, false)], on: 0 });
-            }
         }
     }
     fn rename(&mut self) {
@@ -1862,7 +1848,8 @@ impl Player {
         }
         let song = match self.spot().map(|s| s.1) {
             Some(Spot::Row(i) | Spot::Remove(i) | Spot::Heart(i) | Spot::Keep(i)) => Some(i),
-            Some(Spot::Idea(i)) => self.ideas.get(i).and_then(|s| self.files.iter().position(|t| t.path == s.0)),
+            // One that is not here yet has nothing that could be done with it, but it can be played.
+            Some(Spot::Idea(i)) => self.ideas.get(i).and_then(|s| self.place_of(&s.0)),
             Some(Spot::Play) if inside(l.head) => self.now,
             _ if !self.covered() && inside(info) => self.now,
             _ => None,
@@ -1991,7 +1978,7 @@ impl Player {
         if let Spot::Idea(i) = s {
             // It has no room for that itself.
             let (path, why) = self.ideas.get(i)?;
-            return Some(format!("{} · {why}", self.files.iter().find(|t| t.path == *path)?.name()).into());
+            return Some(format!("{} · {why}", self.name_of(path)).into());
         }
         self.named(s).map(Into::into)
     }
@@ -2013,7 +2000,7 @@ impl Player {
             Spot::Add => "Add files (Ctrl+O)",
             Spot::Folder => "Select folder (Ctrl+Shift+O)",
             Spot::Hue => "Change accent",
-            Spot::Artist => "Play a radio of this artist",
+            Spot::Artist => "Songs, albums and radio of this artist",
             Spot::Fold => "Show or hide",
             Spot::Theme => ["Theme · light", "Theme · dark", "Theme · auto"][self.mode()],
             Spot::Still => "Motion",
@@ -2031,8 +2018,7 @@ impl Player {
             Spot::Lyrics => "Lyrics (L)",
             Spot::Sooner => "Lyrics sooner ([)",
             Spot::Later => "Lyrics later (])",
-            Spot::Full if self.filmed() => "Full screen (F)",
-            Spot::Full => "Karaoke (F)",
+            Spot::Full => "Full screen (F)",
             Spot::Voice => "Makes the singing quiet (V)",
             Spot::Shuffle => "Shuffle (S)",
             Spot::Prev => "Previous (P)",
@@ -2075,9 +2061,35 @@ impl Player {
         }
     }
 }
+impl Player {
+    /// The time and the line of the lyrics that are at the pointer, above the line of the song.
+    pub(super) fn seek_tip(&mut self) {
+        let ((time, line), (p, _), scale, l) = (self.heard_at(self.pointer.0), self.tone(), self.scale(), self.places());
+        let measure = |s: &str, size: f32, weight: u16| self.gfx.shared.measure(s, size, weight, None).0;
+        let wide = line.as_deref().map_or(0.0, |s| measure(s, 14.0, 600)).clamp(measure(&time, 12.0, 600), 340.0) + 24.0;
+        let high = if line.is_some() { 48.0 } else { 26.0 };
+        let _ = self.tip.paint(wide, high, scale, |g| {
+            let a = rect(0.0, 0.0, wide, high);
+            g.fill(a, 11.0, if self.dark || self.full { rgb(0x2c2c30) } else { rgb(0xfbfbfd) });
+            g.stroke(a, 11.0, 1.0, p.rim);
+            g.text(&time, rect(0.0, if line.is_some() { 5.0 } else { 0.0 }, wide, if line.is_some() { 16.0 } else { 26.0 }), style(12.0, 600, if line.is_some() { p.dim } else { p.text }).middle());
+            if let Some(line) = &line {
+                g.text(line, rect(12.0, 21.0, wide - 24.0, 21.0), style(14.0, 600, p.text).middle());
+            }
+        });
+        let x = (self.pointer.0.clamp(l.seek.x, l.seek.right()) - wide / 2.0).clamp(8.0, (self.size().0 - wide - 8.0).max(8.0));
+        let _ = self.tip.place(at(x, l.seek.y - high - 2.0, scale));
+        self.tip_at = None;
+        if !std::mem::replace(&mut self.tip_on, true) {
+            if let Ok(v) = self.tip.visual.cast::<Visual>() {
+                self.fade(&v, Some(0.0), 1.0, 120);
+            }
+        }
+    }
+}
 /// These are not turned with the rest of a card.
 fn stays(s: Spot) -> bool {
-    matches!(s, Spot::Do(Do::Done | Do::NoTune | Do::Ask(Which::Person))) || matches!(s, Spot::Do(Do::Get(g)) if g.stays())
+    matches!(s, Spot::Do(Do::Done | Do::NoTune | Do::Singer(singer::On::Back) | Do::Ask(Which::Person))) || matches!(s, Spot::Do(Do::Get(g)) if g.stays())
 }
 pub(super) fn menu_high(all: &[Option<Item>]) -> f32 {
     all.iter().map(|i| if i.is_some() { 29.0 } else { 11.0 }).sum()

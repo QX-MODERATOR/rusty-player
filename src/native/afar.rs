@@ -82,8 +82,10 @@ impl Player {
         let on = self.track();
         let hue = self.palette.accent;
         let part = |v: f32| (v.clamp(0.0, 1.0) * 255.0) as u8;
+        let fame = self.counts();
         let what = json!({
             "song": on.map(|t| remote::id(&t.path)), "title": on.map(|t| &t.title), "artist": on.map(|t| &t.artist),
+            "likes": fame.likes.map(facts::short), "plays": fame.plays.map(facts::short),
             "length": length, "playing": self.playing && self.ready, "speed": self.speed, "volume": if self.muted { 0.0 } else { self.volume },
             "shuffled": self.shuffled, "repeat": self.repeat, "loved": self.now.is_some_and(|i| self.loves(i)), "from": self.shelf_name(self.from),
             "set": self.phone_settings(), "next": self.comes_next(),
@@ -217,7 +219,12 @@ impl Player {
             }
             Order::Where(id, to) => {
                 if let Some(i) = find(self, &id) {
-                    let _ = to.send(self.files[i].path.clone());
+                    let path = self.files[i].path.clone();
+                    // A song of YouTube has its picture soon, and then the phone asks again.
+                    if web::of(&path).is_some() && !online::seen(&self.covers.0, &path) {
+                        self.picture(&path, 72);
+                    }
+                    let _ = to.send(path);
                 }
             }
             Order::Do(v) => {

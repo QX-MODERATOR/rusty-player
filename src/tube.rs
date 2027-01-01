@@ -434,14 +434,30 @@ pub fn song(dir: PathBuf, id: String) -> sound::Open {
     Box::new(move || {
         let (p, size, first) = ready(&id).map_or_else(|| good(&dir, &id), Ok)?;
         let length = (p.length > 0.0).then_some(p.length);
+        let named = id.clone();
         // An address may also become old while the song is paused.
         let anew = move || {
             known(|k| k.remove(&id));
             planned().ready.retain(|r| r.0 != id);
             good(&dir, &id).ok().filter(|n| n.1 == size).map(|n| n.0.url)
         };
-        Ok(sound::Source { media: Box::new(Far::new(p.url, size, first, anew)), length })
+        let far = Far::new(p.url, size, first, anew);
+        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((named, Arc::downgrade(&far.pieces), size));
+        Ok(sound::Source { media: Box::new(far), length })
     })
+}
+type Shared = (Mutex<Pieces>, Condvar);
+/// The song that was begun last, with its pieces.
+static LAST: Mutex<Option<(String, std::sync::Weak<Shared>, u64)>> = Mutex::new(None);
+/// The same song once more, out of the pieces of the one that plays, if that is this one. What is missing is fetched
+/// now and not later, so nothing is fetched twice.
+pub fn beside(id: &str) -> Option<sound::Open> {
+    let last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let (_, pieces, size) = last.as_ref().filter(|l| l.0 == id && l.2 <= KEPT as u64 * PIECE)?;
+    let (pieces, size) = (pieces.upgrade()?, *size);
+    pieces.0.lock().unwrap_or_else(|e| e.into_inner()).whole = true;
+    pieces.1.notify_all();
+    Some(Box::new(move || Ok(sound::Source { media: Box::new(Far { pieces, at: 0, size, leads: false }), length: None })))
 }
 
 /// All of a song, to be kept. `still` is told how much is there, and says whether somebody wants it.
@@ -481,12 +497,16 @@ struct Pieces {
     want: u64,
     failed: Option<String>,
     gone: bool,
+    /// All of them are wanted, when those that are needed next are here.
+    whole: bool,
 }
 /// A file that lies at a server, read as if it were here.
 struct Far {
     pieces: Arc<(Mutex<Pieces>, Condvar)>,
     at: u64,
     size: u64,
+    /// What it reads is heard, so that comes first.
+    leads: bool,
 }
 impl Far {
     fn new(url: String, size: u64, first: Vec<u8>, anew: impl Fn() -> Option<String> + Send + 'static) -> Far {
@@ -497,7 +517,7 @@ impl Far {
             let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
             fill(url, size, &theirs, anew);
         });
-        Far { pieces, at: 0, size }
+        Far { pieces, at: 0, size, leads: true }
     }
 }
 fn fill(mut url: String, size: u64, pieces: &(Mutex<Pieces>, Condvar), anew: impl Fn() -> Option<String>) {
@@ -510,6 +530,9 @@ fn fill(mut url: String, size: u64, pieces: &(Mutex<Pieces>, Condvar), anew: imp
             }
             let last = size.div_ceil(PIECE);
             if let Some(n) = (p.want..(p.want + AHEAD).min(last)).find(|n| !p.have.contains_key(n)) {
+                break n;
+            }
+            if let Some(n) = (0..last).find(|n| p.whole && !p.have.contains_key(n)) {
                 break n;
             }
             p = pieces.1.wait(p).unwrap_or_else(|e| e.into_inner());
@@ -547,6 +570,9 @@ fn fill(mut url: String, size: u64, pieces: &(Mutex<Pieces>, Condvar), anew: imp
 }
 impl Drop for Far {
     fn drop(&mut self) {
+        if !self.leads {
+            return;
+        }
         self.pieces.0.lock().unwrap_or_else(|e| e.into_inner()).gone = true;
         self.pieces.1.notify_all();
     }
@@ -558,14 +584,19 @@ impl Read for Far {
         }
         let n = self.at / PIECE;
         let mut p = self.pieces.0.lock().unwrap_or_else(|e| e.into_inner());
-        p.want = n;
-        self.pieces.1.notify_all();
+        if self.leads {
+            p.want = n;
+            self.pieces.1.notify_all();
+        }
         let piece = loop {
             if let Some(b) = p.have.get(&n) {
                 break b.clone();
             }
             if let Some(e) = &p.failed {
                 return Err(io::Error::other(e.clone()));
+            }
+            if p.gone {
+                return Err(io::Error::other("another song plays"));
             }
             p = self.pieces.1.wait(p).unwrap_or_else(|e| e.into_inner());
         };

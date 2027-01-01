@@ -39,6 +39,8 @@ pub(super) enum Go {
     Shelf,
     Sign,
     Seek,
+    /// The loud parts of the song on its line.
+    Hills,
     Loud,
     /// A slider of the equalizer.
     Band(usize),

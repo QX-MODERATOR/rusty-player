@@ -10,7 +10,7 @@ fn flat(x: f32, y: f32) -> Vector3 {
 struct Bar {
     layer: Layer,
     clip: InsetClip,
-    painted: Cell<Option<(f32, f32, Color)>>,
+    painted: Cell<Option<(f32, f32, Color, u64)>>,
 }
 impl Bar {
     fn new(gfx: &Rc<Gfx>, below: &ContainerVisual) -> Win<Bar> {
@@ -19,8 +19,10 @@ impl Bar {
         below.Children()?.InsertAtTop(&layer.visual)?;
         Ok(Bar { layer, clip, painted: Cell::new(None) })
     }
-    fn paint(&self, wide: f32, high: f32, scale: f32, col: Color, draw: impl FnOnce(&mut Painter)) {
-        if self.painted.replace(Some((wide, scale, col))) != Some((wide, scale, col)) || !self.layer.lasts() {
+    /// `kind` is another one when it looks another way.
+    fn paint(&self, (wide, high, scale): (f32, f32, f32), col: Color, kind: u64, draw: impl FnOnce(&mut Painter)) {
+        let new = Some((wide, scale, col, kind));
+        if self.painted.replace(new) != new || !self.layer.lasts() {
             let _ = self.layer.paint(wide, high, scale, draw);
         }
     }
@@ -209,7 +211,7 @@ impl Player {
         }
         for (i, (bar, peak)) in v.sides.iter().zip(&self.peaks).enumerate() {
             let wide = w.w - 20.0;
-            bar.paint(wide, 8.0, k, p.accent, |g| self.meter(g, rect(0.0, 0.0, wide, 8.0), 1.0, p.accent));
+            bar.paint((wide, 8.0, k), p.accent, 0, |g| self.meter(g, rect(0.0, 0.0, wide, 8.0), 1.0, p.accent));
             bar.layer.visual.SetOffset(flat(((w.x + 20.0) * k).round(), ((w.bottom() + 9.0 + i as f32 * 15.0) * k).round()))?;
             let part = if self.playing { (1.0 + 20.0 * peak.max(1e-5).log10() / 48.0).clamp(0.0, 1.0) } else { 0.0 };
             bar.show(part, wide * k);
@@ -244,10 +246,14 @@ impl Player {
         let held = self.glide(Go::Press(Spot::Seek), (self.down == Some(Spot::Seek)) as u8 as f32, 0.0, 60.0);
         let size = 6.0 + 1.8 * self.warm(Spot::Seek).max(held);
         let (x, y) = (6.0 + (bar.w - 12.0) * part, bar.cy() - from.y);
-        v.line.paint(bar.w, 4.0, k, p.accent, |g| g.fill(rect(0.0, 0.0, bar.w, 4.0), 2.0, p.accent));
+        let hills = (self.hills_high() * 40.0) as u64;
+        v.line.paint((bar.w, 24.0, k), p.accent, if hills > 0 { self.turn * 64 + hills } else { 0 }, |g| {
+            self.draw_hills(g, rect(0.0, 0.0, bar.w, 24.0), p.accent.alpha(0.5));
+            g.fill(rect(0.0, 10.0, bar.w, 4.0), 2.0, p.accent);
+        });
         v.line.show(x / bar.w.max(1.0), bar.w * k);
-        let _ = v.line.layer.visual.SetOffset(flat(((bar.x - from.x) * k).round(), ((y - 2.0) * k).round()));
-        v.knob.paint(18.0, 18.0, k, p.accent, |g| g.circle(9.0, 9.0, 7.8, p.accent));
+        let _ = v.line.layer.visual.SetOffset(flat(((bar.x - from.x) * k).round(), ((y - 12.0) * k).round()));
+        v.knob.paint((18.0, 18.0, k), p.accent, 0, |g| g.circle(9.0, 9.0, 7.8, p.accent));
         let knob = &v.knob.layer.visual;
         let _ = knob.SetCenterPoint(flat(9.0 * k, 9.0 * k));
         let _ = knob.SetScale(Vector3 { X: size / 7.8, Y: size / 7.8, Z: 1.0 });

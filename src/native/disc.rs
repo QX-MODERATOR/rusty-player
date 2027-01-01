@@ -2217,11 +2217,7 @@ impl Player {
                     Tell::Seek(to) => self.seek(to),
                     Tell::Prev => self.next(-1, false, None),
                     Tell::Next => self.next(1, false, None),
-                    Tell::Song(p) => {
-                        if let Some(i) = self.files.iter().position(|t| t.path == p) {
-                            self.select(i, true, None);
-                        }
-                    }
+                    Tell::Song(p) => self.play_path(p),
                     Tell::Grab => drop(self.desk.as_mut().map(|d| d.grab())),
                     Tell::Carry => drop(self.desk.as_mut().map(|d| d.carry())),
                     Tell::PutDown => {
@@ -2243,7 +2239,7 @@ impl Player {
             return;
         }
         self.thought = Some(now);
-        let mut ideas = vec![];
+        let mut ideas: Vec<(Song, String)> = vec![];
         if let Some(on) = self.now.filter(|_| self.prefs.on("suggest", true)) {
             let queue: Vec<_> = self.files.iter().map(|t| (remote::id(&t.path), t.artist.clone())).collect();
             // Those that are about to come anyway, or were just heard, are no news.
@@ -2263,15 +2259,22 @@ impl Player {
                     suggest::Why::New => "Never played".into(),
                     suggest::Why::Queue => "One of yours".into(),
                 };
-                ideas.push((i, why));
+                ideas.push((Song::of(&self.files[i]), why));
+            }
+            // So few songs are soon heard, and YouTube knows more that are like this one.
+            if ideas.len() < FAN.len() && self.may_find.load(Relaxed) {
+                self.ask_hints();
+                let new = self.hints.1.iter().filter(|h| !self.files.iter().any(|t| crate::web::same(&t.path, h)));
+                let more: Vec<_> = new.take(FAN.len() - ideas.len()).map(|p| (Song::of(&Track::new(p.clone())), "Goes well with this".to_owned())).collect();
+                ideas.extend(more);
             }
         }
         let records = self.records();
         if let Some(d) = &mut self.desk {
-            d.view.offer(ideas.iter().map(|(i, why): &(usize, String)| (Song::of(&self.files[*i]), why.clone())).collect());
+            d.view.offer(ideas.clone());
             d.view.crate_ = records;
         }
-        let ideas: Vec<_> = ideas.into_iter().map(|(i, why)| (self.files[i].path.clone(), why)).collect();
+        let ideas: Vec<_> = ideas.into_iter().map(|(s, why)| (s.path, why)).collect();
         if ideas != self.ideas {
             let first = self.ideas.is_empty();
             self.ideas = ideas;
@@ -2281,6 +2284,28 @@ impl Player {
             if let Some(at) = self.now.filter(|_| first).and_then(|i| self.shown().iter().position(|n| *n == i)) {
                 self.reveal(at);
             }
+        }
+    }
+    /// Once for every song that is on.
+    fn ask_hints(&mut self) {
+        let Some(t) = self.track().filter(|t| self.hints.0.as_ref() != Some(&t.path)) else { return };
+        let (path, name, tell) = (t.path.clone(), t.name(), self.proxy.clone());
+        self.hints = (Some(path.clone()), vec![]);
+        let id = crate::web::of(&path).filter(|w| w.0 == crate::web::YOUTUBE).map(|w| w.1.to_owned());
+        thread::spawn(move || {
+            // Who only looks for a song goes on sooner.
+            thread::sleep(Duration::from_secs(2));
+            let mut all = vec![];
+            if let Err(e) = crate::music::station(&crate::music::Seed::Song(id, name), 1, &mut |some| all.extend(some)) {
+                eprintln!("Nobody knows what goes well with it {e}");
+            }
+            let _ = tell.send_event(Action::Hints(path, all.iter().map(super::tune::path_of).collect()));
+        });
+    }
+    pub(super) fn hints_came(&mut self, path: PathBuf, all: Vec<PathBuf>) {
+        if self.hints.0.as_ref() == Some(&path) {
+            self.hints.1 = all;
+            self.thought = None;
         }
     }
     fn records(&self) -> Vec<Song> {

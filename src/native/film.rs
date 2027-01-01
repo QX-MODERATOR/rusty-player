@@ -177,12 +177,13 @@ impl Player {
     }
     /// All of the screen, or the window again.
     pub(super) fn fill(&mut self, full: bool) {
-        if self.full == full || full && !self.filmed() && !self.lyrics_on() {
+        if self.full == full || full && self.now.is_none() {
             return;
         }
         self.full = full;
         self.chorus.on = full && !self.filmed();
         (self.ground, self.chorus.ground) = (None, None);
+        self.clear_sky();
         if !full {
             self.quiet_voice(false);
         } else if let Some(v) = self.layers[BACK].visual.cast::<Visual>().ok().filter(|_| self.chorus.on) {

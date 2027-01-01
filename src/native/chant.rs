@@ -401,6 +401,10 @@ impl Player {
     pub(super) fn chants(&self) -> bool {
         self.sways() > 0 && !self.prefs.on("calm", false) && self.chant.is_some() && matches!(self.sheet, Sheet::Timed(_))
     }
+    /// The light has the whole screen, and there are no words.
+    pub(super) fn glows(&self) -> bool {
+        self.karaoke() && !self.lyrics_on() && !self.prefs.on("calm", false) && self.chant.is_some() && self.now.is_some()
+    }
     pub(super) fn chant_moves(&self) -> bool {
         self.sight && self.chant.as_ref().is_some_and(|c| c.busy)
     }
@@ -444,8 +448,12 @@ impl Player {
         }
     }
     fn try_chant(&mut self, c: &mut Chant, now: Option<usize>, time: f64, a: Rect) -> Win<()> {
-        let Sheet::Timed(all) = &self.sheet else { return Ok(()) };
-        let (all, scale, (p, dark)) = (all.clone(), self.scale(), self.tone());
+        let all = match &self.sheet {
+            Sheet::Timed(all) => all.clone(),
+            // Then there is only the light.
+            _ => Default::default(),
+        };
+        let (scale, (p, dark)) = (self.scale(), self.tone());
         let on = &self.layers[WORDS].visual.clone();
         let gone = std::mem::replace(&mut c.at, Instant::now()).elapsed().as_secs_f32().min(0.1);
         let (s, big) = (self.words_look(), self.karaoke());
@@ -507,7 +515,10 @@ impl Player {
             }
             stays
         });
-        busy |= self.pulse(c, if now.is_some() { heard[0] } else { 0.0 }, gone);
+        if all.is_empty() {
+            c.mouth = (a.w * 0.5, a.h * 0.45);
+        }
+        busy |= self.pulse(c, if now.is_some() || all.is_empty() { heard[0] } else { 0.0 }, gone);
         self.shine(c, dark, gone, a, scale)?;
         c.busy = busy || (c.lit - self.wants_light() as u8 as f32).abs() > 0.01;
         Ok(())

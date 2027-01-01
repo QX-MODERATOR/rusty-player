@@ -16,6 +16,7 @@ pub mod quest;
 mod radio;
 mod rest;
 mod shelf;
+pub mod singer;
 mod teach;
 mod tones;
 mod tune;
@@ -216,7 +217,27 @@ fn verses(text: &str) -> Result<Vec<Verse>, Vec<String>> {
     let mut paces: Vec<f64> = lines.iter().zip(&ends).filter(|(l, _)| !l.1.is_empty()).map(|(l, next)| (next - l.0) * 0.92 / lyrics::size(l.1)).collect();
     paces.sort_by(f64::total_cmp);
     let pace = paces.get(paces.len() / 2).map_or(0.0, |p| p * 1.15).clamp(0.13, 0.6);
-    Ok(lines.iter().zip(ends).map(|((at, row), next)| Verse { at: *at, words: timed(row, *at, next, pace, sooner) }).collect())
+    Ok(breaks(lines.iter().zip(ends).map(|((at, row), next)| Verse { at: *at, words: timed(row, *at, next, pace, sooner) }).collect()))
+}
+/// An empty line wherever nobody sings for a while, also before the first one.
+fn breaks(all: Vec<Verse>) -> Vec<Verse> {
+    let mut out: Vec<Verse> = vec![];
+    for v in all {
+        let over = match out.last() {
+            None => (v.at >= 3.0).then_some(0.0),
+            Some(l) => l.words.last().map(|w| w.2 + 0.5).filter(|end| v.at - end >= 6.0),
+        };
+        if let Some(at) = over.filter(|_| !v.words.is_empty()) {
+            out.push(Verse { at, words: vec![] });
+        }
+        out.push(v);
+    }
+    out
+}
+/// From when to when nobody sings, if this line is a break that is long enough to wait for its end.
+fn pause_of(all: &[Verse], i: usize) -> Option<(f64, f64)> {
+    let (v, next) = (all.get(i)?, all[i..].iter().find(|v| !v.words.is_empty())?);
+    Some((v.at, next.at)).filter(|p| v.words.is_empty() && p.1 - p.0 >= 2.6)
 }
 /// When each word begins and ends. Some lyrics say so; for the others the time of the line is shared out.
 fn timed(row: &str, at: f64, next: f64, pace: f64, sooner: f64) -> Vec<(String, f64, f64)> {
@@ -514,12 +535,15 @@ struct Player {
     /// The year that is looked back at.
     look: Option<year::Look>,
     radio: radio::Radio,
+    singer: singer::Singer,
     up_next: Vec<PathBuf>,
     may_find: Arc<AtomicBool>,
     finder: Sender<online::Ask>,
     /// The whole song, for the picture while it does not play.
     overview: Option<Vec<f32>>,
     grooves: Option<Rc<Vec<f32>>>,
+    /// Its loud and its quiet parts, for the line where one can jump.
+    hills: Vec<f32>,
     /// The record on the desktop, when to look at the other windows again, and whether this one can be seen.
     desk: Option<crate::desk::Desk<Disc>>,
     /// The search on the desktop.
@@ -535,6 +559,8 @@ struct Player {
     /// What it came to, with the reasons, and whether they are new.
     ideas: Vec<(PathBuf, String)>,
     ideas_came: bool,
+    /// Songs of YouTube that go well with this one, for when there are too few here.
+    hints: (Option<PathBuf>, Vec<PathBuf>),
     news: News,
     library: Library,
     /// Whether there is a Chrome with a history.
@@ -621,6 +647,16 @@ impl Player {
     fn track(&self) -> Option<&Track> {
         self.files.get(self.now?)
     }
+    fn name_of(&self, path: &Path) -> String {
+        self.files.iter().find(|t| t.path == path).map_or_else(|| Track::new(path.into()).name(), Track::name)
+    }
+    /// One of the songs that are here, or one that joins them.
+    fn play_path(&mut self, path: PathBuf) {
+        match self.files.iter().position(|t| web::same(&t.path, &path)) {
+            Some(i) => self.select(i, true, None),
+            None => self.open_files(vec![path]),
+        }
+    }
     fn shown(&self) -> Vec<usize> {
         let find = self.find.to_lowercase();
         self.lies().iter().copied().filter(|i| find.is_empty() || self.files[*i].title.to_lowercase().contains(&find) || self.files[*i].artist.to_lowercase().contains(&find)).collect()
@@ -681,6 +717,7 @@ impl Player {
         self.levels = [0.0; BANDS];
         (self.tick, self.peaks) = (-1, [0.0; 2]);
         (self.overview, self.grooves, self.listened) = (None, None, Listened::default());
+        self.hills.clear();
         self.up_next.retain(|p| *p != path);
         self.sound.load(self.turn, opened(&self.dir, &path), self.loud_of(&path), blend);
         self.play(play);
@@ -1152,7 +1189,11 @@ impl Player {
                     // The name before goes the way this one comes.
                     std::mem::swap(&mut self.left, &mut self.layers[NAME]);
                 }
-                self.put(NAME, a, |me, g, spots| me.draw_name(g, &l, spots));
+                if self.karaoke() {
+                    self.draw_front();
+                } else {
+                    self.put(NAME, a, |me, g, spots| me.draw_name(g, &l, spots));
+                }
             }
             if there && on(STRIP) {
                 self.put(STRIP, strip_in(&l, self.full), |me, g, spots| me.draw_strip(g, &l, spots));
@@ -1207,6 +1248,11 @@ impl Player {
             for v in [&self.layers[NAME].visual, &self.layers[SCOPE].visual, &self.layers[WAVE].visual, &self.record.visual, &self.left.visual] {
                 let _ = v.SetIsVisible(false);
             }
+            if self.karaoke() {
+                for v in [&self.layers[NAME].visual, &self.left.visual] {
+                    let _ = v.SetIsVisible(there);
+                }
+            }
             // Those of the words stay as long as the words do, which are not painted again each time.
             for i in [HEAD, SONG, SCOPE, NAME, WAVE] {
                 self.spots[i].clear();
@@ -1254,7 +1300,7 @@ impl Player {
         let size = |a: Rect| (a.w * k, a.h * k);
         let (words, all) = (self.words_in(l), self.size());
         let panel = if self.karaoke() { rect(0.0, 0.0, all.0, all.1) } else { l.song };
-        self.show_light(now.2 && self.chants(), words, panel);
+        self.show_light(now.2 && self.chants() || self.glows(), words, panel);
         if was.2 != now.2 {
             for (i, on) in [(SCOPE, !now.2), (WAVE, !now.2), (WORDS, now.2)] {
                 let Ok(v) = self.layers[i].visual.cast::<Visual>() else { continue };
@@ -1442,17 +1488,14 @@ impl Player {
                 spots.push((b, Spot::Lyrics));
             }
         }
-        // And the one to sing along.
-        let mic = come > 0.0 && line.w > 260.0;
-        if mic {
-            let b = rect(line.right() - 98.0, line.y, 28.0, 24.0);
-            let size = self.size_of(Spot::Full) * (0.7 + 0.3 * come);
-            let faint = |c: Color| c.alpha(c.a * come);
-            g.fill(b.center(b.w * size, b.h * size), 12.0, faint(p.card.mix(p.track, self.warm(Spot::Full))));
-            g.icon("mic", b.center(14.0 * size, 14.0 * size), faint(p.text), false);
-            if has {
-                spots.push((b, Spot::Full));
-            }
+        // And the one for the whole screen, which moves aside for it.
+        let whole = !film && line.w > 260.0;
+        if whole {
+            let b = rect(line.right() - 28.0 - 70.0 * come, line.y, 28.0, 24.0);
+            let size = self.size_of(Spot::Full);
+            g.fill(b.center(b.w * size, b.h * size), 12.0, p.card.mix(p.track, self.warm(Spot::Full)));
+            g.icon("full", b.center(13.0 * size, 13.0 * size), p.text, false);
+            spots.push((b, Spot::Full));
         }
         // When they come, for those that were timed for another recording.
         let may = has && self.singing && matches!(self.sheet, Sheet::Timed(_)) && line.w > 366.0;
@@ -1473,8 +1516,8 @@ impl Player {
                 }
             }
         }
-        let come = come * if mic { 110.0 / 74.0 } else { 1.0 } + 104.0 / 74.0 * if may { shows } else { 0.0 };
-        g.text(&t.format(), rect(line.right() - (74.0 * come).max(if film { 42.0 } else { 0.0 }) - 90.0, line.y, 90.0, line.h), style(12.0, MONO, p.dim).right());
+        let taken = 74.0 * come + if whole { 38.0 } else { 0.0 } + if may { 104.0 * shows } else { 0.0 };
+        g.text(&t.format(), rect(line.right() - taken.max(if film { 42.0 } else { 0.0 }) - 90.0, line.y, 90.0, line.h), style(12.0, MONO, p.dim).right());
     }
     /// What the song is called.
     fn draw_name(&self, g: &mut Painter, l: &Places, spots: &mut Vec<(Rect, Spot)>) {
@@ -1610,6 +1653,41 @@ impl Player {
         let side = if length >= 3600.0 { 52.0 } else { 40.0 };
         (if length > 0.0 { (time / length) as f32 } else { 0.0 }, l.seek.inset(side + 3.0, 0.0))
     }
+    /// The loud parts are high and the quiet ones low. They grow out of the line when they are known.
+    fn draw_hills(&self, g: &Painter, bar: Rect, col: Color) {
+        let high = 9.0 * self.hills_high();
+        if high < 0.3 {
+            return;
+        }
+        let n = self.hills.len() as f32 - 1.0;
+        for side in [-1.0, 1.0] {
+            let all: Vec<(f32, f32)> = self.hills.iter().enumerate().map(|(i, v)| (bar.x + 1.0 + (bar.w - 2.0) * i as f32 / n, bar.cy() + side * (1.0 + high * v))).collect();
+            g.curve(&all, Some((bar.cy(), col)), 0.6, col.alpha(col.a * 0.5));
+        }
+    }
+    fn hills_high(&self) -> f32 {
+        let there = !self.hills.is_empty();
+        self.glide(Go::Hills, there as u8 as f32, 0.0, 160.0) * there as u8 as f32
+    }
+    /// Where the pointer is on the line of the song.
+    fn aims(&self) -> Option<f32> {
+        let bar = self.seek_at(&self.places()).1;
+        let on = self.over == Some(Spot::Seek) && self.down.is_none() && self.cards.is_empty() && self.sound.at().1 > 0.0;
+        on.then(|| self.pointer.0.clamp(bar.x + 6.0, bar.right() - 6.0))
+    }
+    /// What is there when the pointer is at `x`: the time, and what is sung then.
+    fn heard_at(&self, x: f32) -> (String, Option<String>) {
+        let bar = self.seek_at(&self.places()).1;
+        let time = self.sound.at().1 * ((x - bar.x - 6.0) / (bar.w - 12.0)).clamp(0.0, 1.0) as f64;
+        let line = match &self.sheet {
+            Sheet::Timed(all) => {
+                let line = all.iter().rposition(|v| v.at <= time + 0.3).map(|i| all[i].words.iter().map(|w| &w.0[..]).collect::<Vec<_>>().join(" "));
+                Some(line.filter(|l| !l.is_empty()).unwrap_or_else(|| "♪".into()))
+            }
+            _ => None,
+        };
+        (format!("{}:{:02}", time as u64 / 60, time as u64 % 60), line)
+    }
     /// Where the song is, and what can be done with it.
     fn draw_strip(&self, g: &mut Painter, l: &Places, spots: &mut Vec<(Rect, Spot)>) {
         let (p, _) = self.tone();
@@ -1629,7 +1707,14 @@ impl Player {
             self.snap(Go::Seek, part * bar.w);
         }
         // The rest of it moves by itself.
+        self.draw_hills(g, bar, p.track);
         g.fill(rect(bar.x, bar.cy() - 2.0, bar.w, 4.0), 2.0, p.track);
+        // How far it would jump.
+        if let Some(x) = self.aims() {
+            let from = bar.x + 6.0 + (bar.w - 12.0) * part;
+            g.fill(rect(from.min(x), bar.cy() - 2.0, (x - from).abs(), 4.0), 2.0, p.text.alpha(0.28));
+            g.fill(rect(x - 1.0, bar.cy() - 9.0, 2.0, 18.0), 1.0, p.text.alpha(0.75));
+        }
         spots.push((bar, Spot::Seek));
         let y = l.strip.cy();
         let mut x = l.strip.x;
@@ -1659,7 +1744,9 @@ impl Player {
             spots.push((b, spot));
         }
         if self.karaoke() {
-            for (spot, icon, name, wide, on) in [(Spot::Voice, "mic", "Quiet voice", 122.0, self.chorus.hush), (Spot::Full, "remove", "Leave", 82.0, false)] {
+            let sings = !matches!(self.sheet, Sheet::None);
+            let words = sings.then_some((Spot::Lyrics, "tile-words", "Lyrics", 90.0, self.singing));
+            for (spot, icon, name, wide, on) in words.into_iter().chain([(Spot::Voice, "mic", "Quiet voice", 122.0, self.chorus.hush), (Spot::Full, "remove", "Close", 82.0, false)]) {
                 if x + 12.0 + wide > l.strip.right() - 232.0 {
                     continue;
                 }
@@ -1875,7 +1962,7 @@ impl Player {
                 g.image(b, pic, 7.0, 1.0);
             }
             let words = rect(b.x + 45.0, b.y, b.w - 50.0, b.h);
-            let title = self.files.iter().find(|t| t.path == *path).map_or("", |t| &t.title);
+            let title = &self.files.iter().find(|t| t.path == *path).map_or_else(|| Track::new(path.clone()).title, |t| t.title.clone());
             // In two lines, and no more.
             let high = |wrap| self.gfx.shared.measure(title, 12.0, 600, wrap).1;
             let (line, high) = (high(None), high(Some(words.w)).min(2.0 * high(None)));
@@ -1887,6 +1974,20 @@ impl Player {
         }
     }
 
+    /// Nobody sings yet: three dots breathe, and fill one after the other until somebody does.
+    fn draw_dots(&self, g: &Painter, a: Rect, (time, (from, to), side): (f64, (f64, f64), f32), col: Color) {
+        let (k, left) = (a.h / 26.0, (to - time) as f32);
+        // The very last moment they shrink, and make room for the words.
+        let there = ((time - from) as f32 / 0.35).min(left / 0.35).clamp(0.0, 1.0);
+        let part = ((time - from) / (to - from - 0.5).max(0.1)).clamp(0.0, 1.0) as f32 * 3.0;
+        let breath = if self.prefs.on("calm", false) { 1.0 } else { 1.0 + 0.1 * (time as f32 * 2.4).sin() };
+        let (step, x) = (19.0 * k, a.x + 6.0 * k + side * (a.w - 50.0 * k));
+        for i in 0..3 {
+            let nth = if side == 1.0 { 2 - i } else { i } as f32;
+            let full = (part - nth).clamp(0.0, 1.0);
+            g.circle(x + i as f32 * step, a.cy(), 5.2 * k * there * breath * (0.84 + 0.16 * full), col.alpha(col.a * (0.24 + 0.7 * full)));
+        }
+    }
     /// The next picture of what moves.
     fn move_pictures(&mut self, live: bool) {
         let length = self.sound.at().1;
@@ -1918,6 +2019,16 @@ impl Player {
         }
         self.draw_bars();
         if self.now.is_none() || self.covered() || !self.sight {
+            return;
+        }
+        if self.karaoke() && !self.lyrics_on() {
+            self.spots[WAVE].clear();
+            self.spots[WORDS].clear();
+            self.hide_wave();
+            if self.glows() {
+                let a = self.words_in(&self.places());
+                self.chant_on(None, time, a);
+            }
             return;
         }
         if self.lyrics_on() {
@@ -1974,7 +2085,7 @@ impl Player {
         let heard = time;
         let (scale, (p, _), a) = (self.scale(), self.tone(), self.words_in(&self.places()));
         // For a whole screen they are larger, white, and in the middle.
-        let (big, letter) = (self.karaoke(), self.words_size());
+        let (big, letter, middle) = (self.karaoke(), self.words_size(), self.words_look().middle);
         let (k, bright) = (letter / 20.0, if big { Color::WHITE } else { p.text });
         let free = self.leafed.is_none_or(|l| l.elapsed().as_secs() >= 4);
         let time = time + 0.3;
@@ -1988,10 +2099,11 @@ impl Player {
         if (highs.0, highs.1) != (self.turn, kind) {
             *highs = (self.turn, kind, vec![]);
         }
-        let (mut now, mut done, mut line) = (None, 0.0, rect(0.0, 0.0, 0.0, 0.0));
+        let (mut now, mut done, mut line, mut pause) = (None, 0.0, rect(0.0, 0.0, 0.0, 0.0), None);
         if let Sheet::Timed(all) = &me.sheet {
             now = all.iter().rposition(|v| v.at <= time);
             done = now.map_or(0.0, |i| all[i].words.iter().map(|(_, from, to)| ((time - from) / (to - from).max(0.05)).clamp(0.0, 1.0) as f32).sum());
+            pause = now.and_then(|i| pause_of(all, i));
         }
         // Whose words move is no part of what is painted here.
         me.leaf_now.set(leaf);
@@ -1999,9 +2111,12 @@ impl Player {
         let chants = self.chants();
         if chants {
             self.chant_on(now, heard, a);
-            done = 0.0;
+            done = pause.map_or(0.0, |_| heard as f32);
         } else {
             self.chant_off();
+            if pause.is_some() {
+                done = heard as f32;
+            }
         }
         let me = &*self;
         let mut highs = self.highs.borrow_mut();
@@ -2013,7 +2128,7 @@ impl Player {
         if same.is_some_and(|s| s.1 == done) {
             return;
         }
-        let some = same.map(|s| s.2).filter(|r| r.h > 0.0 && !chants);
+        let some = same.map(|s| s.2).filter(|r| r.h > 0.0 && (!chants || pause.is_some()));
         let _ = self.layers[WORDS].paint_only(rect(0.0, 0.0, a.w, a.h), some, scale, |g| {
             match &me.sheet {
                 Sheet::Timed(all) => {
@@ -2048,8 +2163,19 @@ impl Player {
                         let place = rect(12.0, y, wide, 0.0);
                         let shown = !own.contains(&i);
                         let high = match words.len() {
-                            0 => 26.0 * k,
-                            _ if big => g.verse_mid(&words, place, letter, 700, shown),
+                            0 => {
+                                if let Some(p) = pause.filter(|_| on == Some(i)) {
+                                    let side = match all[i..].iter().find_map(|v| v.words.first()) {
+                                        _ if middle => 0.5,
+                                        Some(w) if crate::draw::leftwards(&w.0) => 1.0,
+                                        _ => 0.0,
+                                    };
+                                    me.draw_dots(g, rect(12.0, y, wide, 26.0 * k), (heard, p, side), bright.alpha(edge));
+                                }
+                                26.0 * k
+                            }
+                            _ if middle => g.verse_mid(&words, place, letter, 700, shown),
+                            _ if big => g.verse(&words, place, letter, 700, shown),
                             _ => g.verse(&words, place, letter, 600, shown),
                         };
                         if highs.2.len() == i {
@@ -2068,14 +2194,15 @@ impl Player {
                 Sheet::Plain(all) => {
                     let mut y = 8.0 - leaf;
                     let told = style(if big { 16.0 } else { 12.0 }, 400, if big { bright.alpha(0.6) } else { p.dim });
-                    g.text("These lyrics have no times. Scroll to follow", rect(12.0, y, wide, 20.0), if big { told.middle() } else { told });
+                    g.text("These lyrics have no times. Scroll to follow", rect(12.0, y, wide, 20.0), if middle { told.middle() } else { told });
                     y += 32.0 * k;
                     for row in all {
                         let edge = ((y + 14.0 * k).min(a.h - y - 14.0 * k) / (40.0 * k)).clamp(0.0, 1.0);
                         let (words, place) = ([(&row[..], bright.alpha(0.86 * edge))], rect(12.0, y, wide, 0.0));
                         y += match big {
                             _ if row.is_empty() => 16.0 * k,
-                            true => g.verse_mid(&words, place, letter * 0.8, 600, true) + 8.0 * k,
+                            true if middle => g.verse_mid(&words, place, letter * 0.8, 600, true) + 8.0 * k,
+                            true => g.verse(&words, place, letter * 0.8, 600, true) + 8.0 * k,
                             false => g.verse(&words, place, 17.0, 500, true) + 8.0,
                         };
                     }
@@ -2146,6 +2273,7 @@ impl Player {
             } else if self.sound.at().1 > 0.0 {
                 self.seek(self.sound.at().1 * part as f64);
                 self.again(1 << STRIP);
+                self.seek_tip();
             }
             return;
         }
@@ -2177,6 +2305,10 @@ impl Player {
             self.rests = song.filter(|p| web::of(p).is_some()).map(|p| (p, Instant::now() + Duration::from_millis(350)));
             self.fresh |= !self.cards.is_empty();
             self.hide_tip();
+        }
+        if self.aims().is_some() {
+            self.again(1 << STRIP);
+            self.seek_tip();
         }
     }
     /// Whether the pointer is at the song, or what is written there.
@@ -2243,8 +2375,8 @@ impl Player {
                 self.open(What::Shelves { at });
             }
             Spot::Idea(i) => {
-                if let Some(i) = self.ideas.get(i).and_then(|s| self.files.iter().position(|t| t.path == s.0)) {
-                    self.select(i, true, None);
+                if let Some(path) = self.ideas.get(i).map(|s| s.0.clone()) {
+                    self.play_path(path);
                 }
             }
             Spot::Fold => {
@@ -2253,9 +2385,8 @@ impl Player {
                 self.dirty = true;
             }
             Spot::Artist => {
-                let sings = |t: &Track| t.artist.split([',', '&']).next().unwrap_or_default().trim().to_owned();
-                if let Some(name) = self.track().map(sings).filter(|n| !n.is_empty()) {
-                    self.tune_in(crate::music::Seed::Artist(name));
+                if let Some(name) = self.track().map(|t| t.artist.clone()) {
+                    self.meet(&name);
                 }
             }
             Spot::Counts => (),
@@ -2523,16 +2654,42 @@ impl Player {
     }
     /// A file is listened to once as a whole: how loud it is, and what it looks like.
     fn study(&self, length: f64) {
-        let Some(t) = self.track().filter(|t| web::of(&t.path).is_none() && length <= 1800.0) else { return };
-        let (path, proxy) = (t.path.clone(), self.proxy.clone());
-        thread::spawn(move || match sound::study(sound::file(path.clone())) {
-            Ok(all) => drop(proxy.send_event(Action::Studied(path, all))),
-            Err(e) => eprintln!("Cannot study a song {e}"),
+        let Some(t) = self.track().filter(|_| length <= 1800.0) else { return };
+        let (path, proxy, dir) = (t.path.clone(), self.proxy.clone(), self.dir.clone());
+        // What was found out about a song of the web is kept.
+        let kept = web::of(&path).map(|w| (w.1.to_owned(), dir.join("looks").join(remote::file_id(&path))));
+        thread::spawn(move || {
+            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            let Some((id, place)) = kept else {
+                return match sound::study(sound::file(path.clone())) {
+                    Ok(all) => drop(proxy.send_event(Action::Studied(path, all))),
+                    Err(e) => eprintln!("Cannot study a song {e}"),
+                };
+            };
+            if let Some(all) = fs::read(&place).ok().and_then(|b| sound::Study::unpack(&b)) {
+                return drop(proxy.send_event(Action::Studied(path, all)));
+            }
+            let open = match keep::file(&dir, &path) {
+                Some(f) => Some(sound::file(f)),
+                None => {
+                    // Who only looks for a song goes on sooner, and then the rest of it is not fetched.
+                    thread::sleep(Duration::from_secs(5));
+                    tube::beside(&id)
+                }
+            };
+            match open.map(sound::study) {
+                Some(Ok(all)) => {
+                    let _ = fs::create_dir_all(dir.join("looks")).and_then(|()| fs::write(&place, all.pack()));
+                    let _ = proxy.send_event(Action::Studied(path, all));
+                }
+                Some(Err(e)) => eprintln!("Cannot study a song of the web {e}"),
+                None => (),
+            }
         });
     }
     fn studied(&mut self, path: PathBuf, sound::Study { look, loud, grooves }: sound::Study) {
         let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        if self.prefs.all["loud"][&name].as_f64() != Some(loud as f64) {
+        if web::of(&path).is_none() && self.prefs.all["loud"][&name].as_f64() != Some(loud as f64) {
             let mut known = self.prefs.all["loud"].as_object().cloned().unwrap_or_default();
             // Not more than the songs of a lifetime.
             if known.len() > 3000 {
@@ -2543,6 +2700,7 @@ impl Player {
         }
         if self.track().is_some_and(|t| t.path == path) {
             self.sound.loud(self.loud_of(&path));
+            self.hills = sound::Study::hills(&grooves, 180);
             (self.overview, self.grooves) = (Some(look), Some(grooves.into()));
             self.dirty = true;
         }
@@ -2821,6 +2979,8 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
     let finder = online::worker(covers.0.clone(), move |song| drop(teller.send_event(Action::Cover(song))));
     let (painter, wanted) = channel::<(PathBuf, u32)>();
     let teller = proxy.clone();
+    let glances = online::Glances::new(covers.0.clone(), move |song| drop(teller.send_event(Action::Cover(song))));
+    let teller = proxy.clone();
     let prefs = Prefs::load(dir.join("settings.json"));
     let may_find = Arc::new(AtomicBool::new(prefs.on("online", true)));
     let (may, asks) = (may_find.clone(), finder.clone());
@@ -2829,10 +2989,13 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
         for (path, side) in wanted {
             // The song that is on: look for its cover, if it has none.
             if side == 0 {
-                if may.load(Relaxed) && crate::cover::own(&path).is_none() && online::kept(&theirs.0, &path).is_none() {
+                if may.load(Relaxed) && crate::cover::own(&path).is_none() && !online::has(&theirs.0, &path) {
                     let _ = asks.send(online::Ask::Now(path));
                 }
                 continue;
+            }
+            if may.load(Relaxed) {
+                glances.ask(&theirs.0, &path);
             }
             let made = if path.as_os_str().is_empty() { decode(include_bytes!("../assets/toolbar.png"), side) } else { decode(&art(&theirs, path.clone()).bytes, side) };
             match made {
@@ -2998,11 +3161,13 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
         mates: mates::Mates::default(),
         look: None,
         radio: radio::Radio::default(),
+        singer: Default::default(),
         up_next: vec![],
         may_find,
         finder,
         overview: None,
         grooves: None,
+        hills: vec![],
         desk: None,
         quest: None,
         quest_failed: false,
@@ -3014,6 +3179,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
         thought: None,
         ideas: vec![],
         ideas_came: false,
+        hints: Default::default(),
         news: News::new(),
         library: Library::new(),
         chrome: history::chrome().is_some(),
@@ -3022,6 +3188,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
         dir,
     };
     p.line_up(files.into_iter().filter(|p| kind(p).is_some()).collect());
+    p.clear_bar();
     p.shelf_again();
     p.phone_changed();
     p.calls_changed();
@@ -3121,6 +3288,9 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                 Action::Tunes(turn, all) => p.tunes_came(turn, *all),
                 Action::Guesses(turn, all) => p.guesses_came(turn, all),
                 Action::TuneArt(turn, i, picture) => p.tune_art(turn, i, picture),
+                Action::Hints(path, all) => p.hints_came(path, all),
+                Action::Singer(turn, found) => p.singer_came(turn, found.map(|f| *f)),
+                Action::SingerArt(turn, i, picture) => p.singer_art(turn, i, picture),
                 Action::Linked(Some(song)) => p.open_files(vec![song]),
                 Action::Linked(None) => p.say("Nothing was found"),
                 Action::News(what) => p.news_came(what),
@@ -3137,7 +3307,6 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                         p.select(i, true, None);
                     }
                 }
-                Action::Heard(path, what) => p.known(path, what),
                 Action::Picture(path, side, bytes) => {
                     let on = p.track().is_some_and(|t| t.path == path);
                     let key = (path, side);
@@ -3183,8 +3352,10 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                         if let Some(Err(e)) = p.session.as_mut().map(|s| s.recover(s.id, new)) {
                             eprintln!("Cover unavailable {e}");
                         }
+                        p.dirty = true;
                     }
-                    p.dirty = true;
+                    p.again(1 << ROWS | 1 << NEXT);
+                    p.fresh |= !p.cards.is_empty();
                 }
                 Action::Words(path, Some(text)) if p.track().is_some_and(|t| t.path == path) => {
                     p.late = 0.0 - lyrics::sooner(&text);
@@ -3438,10 +3609,20 @@ mod tests {
         assert_eq!((turned_to(0.0, 1152.0, 0.0), turned_to(0.0, 0.0, 0.0), turned_to(5000.0, 1152.0, 20.0)), (1152.0, 0.0, 1152.0));
     }
     #[test]
+    fn a_long_break_is_waited_for() {
+        let word = |from: f64, to: f64| Verse { at: from, words: vec![("a".into(), from, to)] };
+        let all = breaks(vec![word(5.0, 6.0), word(8.0, 9.0), word(20.0, 21.0)]);
+        let empty: Vec<f64> = all.iter().filter(|v| v.words.is_empty()).map(|v| v.at).collect();
+        assert_eq!(empty, [0.0, 9.5]);
+        assert_eq!(pause_of(&all, 0), Some((0.0, 5.0)));
+        assert!(pause_of(&all, 1).is_none() && breaks(vec![word(1.0, 2.0)]).len() == 1);
+    }
+    #[test]
     fn words_have_times() {
         let v = verses("[ar:x]\n[00:10.00]one three\n[00:05.50][00:20]again\n").unwrap();
-        assert_eq!(v.iter().map(|v| v.at).collect::<Vec<_>>(), [5.5, 10.0, 20.0]);
-        let w = &v[1].words;
+        // The first is the wait for it.
+        assert_eq!(v.iter().map(|v| v.at).collect::<Vec<_>>(), [0.0, 5.5, 10.0, 20.0]);
+        let w = &v[2].words;
         assert!(w[0].0 == "one" && w[0].1 == 10.0 && w[0].2 == w[1].1 && w[1].2 < 20.0);
         let told = verses("[00:01.00]<00:01.00>a <00:02.00>b\n[00:03]c").unwrap();
         assert_eq!(told[0].words, [("a".into(), 1.0, 2.0), ("b".into(), 2.0, 3.0)]);
