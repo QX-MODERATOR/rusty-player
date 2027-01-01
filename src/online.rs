@@ -1,7 +1,7 @@
 //! Covers from the internet, for songs that have none of their own. Deezer is asked for the album and, if it
 //! does not know the song, YouTube for the video. They get the name of the song and nothing else, once: what
 //! they find is kept, and so is that they found nothing. Then the sound may say what the song is.
-use crate::{cover::Art, music, remote, song::escape, web};
+use crate::{cover::Art, listen, music, remote, song::escape, web};
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -213,7 +213,7 @@ fn fetch(dir: &Path, song: &Path) -> Tried<bool> {
     fs::create_dir_all(dir)?;
     let name = song.file_stem().unwrap_or_default().to_string_lossy();
     let place = web::of(song);
-    let art = match place {
+    let mut art = match place {
         // The album is nicer, but the picture of the video is surely the right one.
         Some((web::YOUTUBE, id)) => match shows(id) {
             Some(art) => Some(art),
@@ -224,6 +224,13 @@ fn fetch(dir: &Path, song: &Path) -> Tried<bool> {
         },
         _ => search(&name)?,
     };
+    let keys = dir.parent().and_then(|d| listen::key(d).zip(listen::person(d)));
+    if let (None, None, Some((key, user))) = (&art, place, keys) {
+        // The name does not help; perhaps the sound does.
+        if let Some((title, artist)) = listen::who(&key, &user, song)?.filter(|n| !n.1.is_empty()) {
+            art = search(&format!("{artist} - {title}"))?;
+        }
+    }
     let Some(art) = art else {
         fs::write(file(dir, song, "none"), UNKNOWN)?;
         return Ok(false);
@@ -309,11 +316,14 @@ pub fn connected() -> bool {
     level.is_ok_and(|l| l != Level::None && l != Level::LocalAccess)
 }
 /// Send a form. What comes back may be a refusal, which says why.
-pub fn post_json(url: &str, body: &Value) -> Tried<Value> {
-    Ok(serde_json::from_slice(&send(url, &body.to_string())?)?)
+pub fn post(url: &str, form: &str) -> Result<Vec<u8>> {
+    send(url, form, h!("application/x-www-form-urlencoded"))
 }
-fn send(url: &str, body: &str) -> Result<Vec<u8>> {
-    let body = HttpStringContent::CreateFromStringWithEncodingAndMediaType(&HSTRING::from(body), UnicodeEncoding::Utf8, h!("application/json"))?;
+pub fn post_json(url: &str, body: &Value) -> Tried<Value> {
+    Ok(serde_json::from_slice(&send(url, &body.to_string(), h!("application/json"))?)?)
+}
+fn send(url: &str, body: &str, kind: &HSTRING) -> Result<Vec<u8>> {
+    let body = HttpStringContent::CreateFromStringWithEncodingAndMediaType(&HSTRING::from(body), UnicodeEncoding::Utf8, kind)?;
     let answer = client()?.PostAsync(&Uri::CreateUri(&HSTRING::from(url))?, &body)?.join()?;
     read(&answer.Content()?.ReadAsBufferAsync()?.join()?)
 }

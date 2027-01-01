@@ -1,7 +1,7 @@
 //! What lies over the window: the settings, the menu of a song, lists to choose from, and questions. Each is a
 //! card with a layer of its own. The last one has the keys and the pointer, and goes when something else is pressed.
 use super::{library::Get, *};
-use crate::{draw::leftwards, song};
+use crate::{draw::leftwards, listen, song};
 use std::collections::HashSet;
 
 /// The buttons of the toolbar, in their usual order. The settings are always there.
@@ -107,6 +107,8 @@ pub(super) enum Do {
     Put(usize),
     Name(Option<usize>),
     Drop(usize),
+    /// AcoustID may know songs by their sound, or no longer.
+    Ear,
     /// Files and a folder for the queue.
     Files,
     Folder,
@@ -173,6 +175,8 @@ pub(super) enum Act {
     /// Into a playlist.
     Into,
     Queue,
+    /// What is it, from its sound?
+    Listen,
     /// Songs like this one.
     Radio,
 }
@@ -268,6 +272,8 @@ pub(super) enum What {
     },
     Rename {
         path: PathBuf,
+        /// From its sound, so it is to be agreed with.
+        known: bool,
         fields: [Field; 2],
         on: usize,
     },
@@ -664,7 +670,7 @@ impl Player {
                 What::Song { path, sure, .. } => me.draw_menu(g, a, y, Some(path), thumb.as_deref(), &me.song_menu(path, *sure), &mut spots),
                 What::Queue { .. } => me.draw_menu(g, a, y, None, None, &me.queue_menu(), &mut spots),
                 What::Details { path, rows } => me.draw_details(g, a, y, path, rows, thumb.as_deref(), &mut spots),
-                What::Rename { path, fields, on } => me.draw_rename(g, a, web::of(path).is_some(), fields, *on, &mut spots),
+                What::Rename { path, known, fields, on } => me.draw_rename(g, a, (web::of(path).is_some(), *known), fields, *on, &mut spots),
                 What::Outs { .. } => me.draw_menu(g, a, y, None, None, &me.outs_menu(), &mut spots),
                 What::Tones => me.draw_tones(g, a, y, &mut spots),
                 What::Teach => me.draw_teach(g, a, y, &mut spots),
@@ -847,6 +853,10 @@ impl Player {
                 title: "Online",
                 cells: {
                     let mut all = vec![switch("image", 0x34c759, "Find covers", "online", on("online", true)), switch("tile-words", 0xffb800, "Find lyrics", "words", on("words", true)), switch("heart", 0xff2d55, "Likes and plays", "counts", on("counts", true))];
+                    all.extend(listen::key(&self.dir).map(|_| {
+                        let state = if listen::person(&self.dir).is_some() { "Connected" } else { "Connect" };
+                        Cell { tile: "ear", color: 0x5856d6, label: "Know songs by their sound".into(), kind: Kind::State(state.into()), act: Some(Do::Ear) }
+                    }));
                     all.extend(self.writes.then(|| switch("tile-scribe", 0xaf52de, "Write missing lyrics (AI)", "scribe", on("scribe", true))));
                     all
                 },
@@ -1200,6 +1210,9 @@ impl Player {
             all.push(item("person", format!("More from {}", t.artist), Act::More));
         }
         if file {
+            if listen::key(&self.dir).is_some() {
+                all.push(item("ear", "Listen and identify", Act::Listen));
+            }
             all.push(item("web", "Find on YouTube", Act::Web));
         }
         all.push(item("image", "Save the cover…", Act::Cover));
@@ -1342,9 +1355,20 @@ impl Player {
         g.text(label, b, style(14.0, if main { 600 } else { 400 }, if main { p.on_accent } else { p.text }).middle());
         spots.push((b, Spot::Do(act)));
     }
-    fn draw_rename(&self, g: &mut Painter, a: Rect, web: bool, fields: &[Field; 2], on: usize, spots: &mut Vec<(Rect, Spot)>) {
+    fn draw_rename(&self, g: &mut Painter, a: Rect, (web, known): (bool, bool), fields: &[Field; 2], on: usize, spots: &mut Vec<(Rect, Spot)>) {
         let p = self.palette;
-        self.headline(g, a, if web { "Rename" } else { "Rename the file" }, spots);
+        self.headline(
+            g,
+            a,
+            if known {
+                "What AcoustID knows it as"
+            } else if web {
+                "Rename"
+            } else {
+                "Rename the file"
+            },
+            spots,
+        );
         let mut y = 56.0;
         for (i, name) in ["Title", "Artist"].into_iter().enumerate() {
             g.text(name, rect(16.0, y, a.w - 32.0, 20.0), style(13.0, 400, p.dim));
@@ -1608,6 +1632,12 @@ impl Player {
             Do::Sound(i) => self.pick_tone(i),
             // It followed the pointer already.
             Do::Band(_) => (),
+            Do::Ear if listen::person(&self.dir).is_some() => {
+                listen::leave(&self.dir);
+                self.say("AcoustID is no longer connected");
+                self.draw_cards();
+            }
+            Do::Ear => self.join_ear(None),
             Do::Files => self.ask_files(),
             Do::Folder => self.ask_folder(),
             Do::Report => self.report_now(),
@@ -1691,10 +1721,20 @@ impl Player {
                 let rows = all.as_array().into_iter().flatten().map(|r| (text(&r[0]), text(&r[1]))).collect();
                 self.open(What::Details { path, rows });
             }
+            Act::Listen => {
+                let Some(key) = listen::key(&self.dir) else { return };
+                let Some(user) = listen::person(&self.dir) else { return self.join_ear(Some(path.to_owned())) };
+                let (path, proxy) = (path.to_owned(), self.proxy.clone());
+                thread::spawn(move || {
+                    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                    let _ = proxy.send_event(Action::Heard(path.clone(), said(listen::who(&key, &user, &path))));
+                });
+                self.say("Listening…");
+            }
             Act::Rename => {
                 let t = &self.files[i];
                 let fields = [Field::new(&t.title, true), Field::new(&t.artist, false)];
-                self.open(What::Rename { path, fields, on: 0 });
+                self.open(What::Rename { path, known: false, fields, on: 0 });
             }
             Act::Recycle => {
                 // A video that is shown holds its file.
@@ -1750,6 +1790,46 @@ impl Player {
         };
         if !words.is_empty() {
             self.say(words);
+        }
+    }
+    /// AcoustID answers only who has allowed it, in the browser and only once. What was to be heard is heard then.
+    fn join_ear(&mut self, song: Option<PathBuf>) {
+        let Some(key) = listen::key(&self.dir) else { return };
+        if std::mem::replace(&mut self.joins, true) {
+            return self.say("Allow it in the browser first");
+        }
+        let (dir, proxy) = (self.dir.clone(), self.proxy.clone());
+        thread::spawn(move || {
+            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            let new = said(listen::join(&dir, &key, |page| {
+                if let Err(e) = song::browse(page) {
+                    eprintln!("No browser opens {e}");
+                }
+            }));
+            let _ = proxy.send_event(Action::Joined(new.clone().map(drop)));
+            if let (Ok(user), Some(path)) = (new, song) {
+                let what = said(listen::who(&key, &user, &path));
+                let _ = proxy.send_event(Action::Heard(path, what));
+            }
+        });
+        self.say("AcoustID asks for your permission once, in the browser");
+    }
+    pub(super) fn joined(&mut self, done: Result<(), String>) {
+        self.joins = false;
+        self.say(done.as_ref().map_or_else(|e| e.as_str(), |_| "AcoustID is connected"));
+        self.draw_cards();
+    }
+    /// What AcoustID says about a song.
+    pub(super) fn known(&mut self, path: PathBuf, what: Result<Option<(String, String)>, String>) {
+        let Some(i) = self.place_of(&path) else { return };
+        match what {
+            Err(e) => self.say(&e),
+            Ok(None) => self.say("Nobody knows this recording"),
+            Ok(Some((title, artist))) if self.files[i].title == title && self.files[i].artist == artist => self.say(&format!("It is {artist} - {title}")),
+            Ok(Some((title, artist))) => {
+                self.close_all();
+                self.open(What::Rename { path, known: true, fields: [Field::new(&title, true), Field::new(&artist, false)], on: 0 });
+            }
         }
     }
     fn rename(&mut self) {
@@ -2095,6 +2175,10 @@ pub(super) fn menu_high(all: &[Option<Item>]) -> f32 {
     all.iter().map(|i| if i.is_some() { 29.0 } else { 11.0 }).sum()
 }
 
+/// Why AcoustID did not answer, in words for the window.
+fn said<T>(what: Result<T, Box<dyn std::error::Error>>) -> Result<T, String> {
+    what.map_err(|e| Some(e.to_string()).filter(|e| e.starts_with("AcoustID")).unwrap_or_else(|| "AcoustID could not be reached".into()))
+}
 #[cfg(test)]
 mod tests {
     use super::*;

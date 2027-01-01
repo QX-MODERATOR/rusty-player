@@ -15,6 +15,7 @@ mod history;
 mod hush;
 mod inherit;
 mod keep;
+mod listen;
 mod lists;
 mod lyrics;
 mod music;
@@ -208,6 +209,10 @@ enum Action {
     Film,
     Transport(String),
     Add(Vec<PathBuf>),
+    /// What AcoustID says about a song, or why it could not be asked.
+    Heard(PathBuf, Result<Option<(String, String)>, String>),
+    /// AcoustID may be asked now, or why not.
+    Joined(Result<(), String>),
     /// This song has another cover now.
     Cover(PathBuf),
     /// Folders looked through and songs found until now.

@@ -1,4 +1,10 @@
-# Rusty Music 0.1.31 (beta)
+# Rusty Music 0.1.32 (beta)
+
+**Songs known by their sound, for who has a key.**
+
+- ***Listen and identify* is back** for those who put a key for AcoustID into the folder of Rusty Music, and allow it once in the browser. Nobody else sees any of it, and nobody needs an account
+
+Since 0.1.30:
 
 **Pages for artists, covers everywhere, and a view for the whole screen.**
 

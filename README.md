@@ -76,6 +76,7 @@ There is no account and no telemetry. This program will not transfer any informa
 | YouTube Music, YouTube | what you write in the search bar at the top or on the desktop, also while you write it, or in the search on your phone; for a radio, a page of an artist or a suggestion, the artist or the song | do not use it; *Settings → Suggest songs* |
 | [Spotify](https://www.spotify.com) | the number of a song or a list you paste, or found in your Chrome history | do not add songs from there |
 | [EMQX](https://www.emqx.com), [HiveMQ](https://www.hivemq.com) | while you listen together: your internet address, and encrypted notes that they cannot read | do not use it |
+| [AcoustID](https://acoustid.org) | only if you put a key for it into `%LOCALAPPDATA%\Rusty Player Native\acoustid.key` and allow it in your browser: a code made of the sound and the length of songs, never the sound itself | do not put a key there |
 | [GitHub](https://github.com) | whether there is a newer version, of the player and of yt-dlp | *Settings → Update automatically*; do not play songs from the web |
 | [NuGet](https://www.nuget.org), GitHub | nothing about you; the engine and the larger model for the voice are fetched from there | do not switch on the voice |
 
