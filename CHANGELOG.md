@@ -1,12 +1,21 @@
-# Rusty Music 0.1.32 (beta)
+# Rusty Music 0.1.33 (beta)
 
-**Songs known by their sound, for who has a key.**
+**A home page, mixes for every mood, and songs that meet on the beat.**
+
+- **A home page:** go on where you left off, see what you played lately, your artists, and what they brought out. It opens when the player starts; a click on *Rusty Music* at the top or Ctrl+H brings it back. *Settings → Start with the home page* turns that off
+- **Mixes for a mood:** Calm, Energy, Focus and Night, out of YouTube Music and those of your own songs that are as calm or as lively as that. The *Daily* mix has what you play most, and songs that go with it. Each goes on without end
+- **Mix on the beat:** the next song comes in with a bar of the one before and is as fast as that at first, like a disc jockey does it. It happens when both have a clear beat and are about equally fast; other songs blend as before
+- **Lyrics in your language:** a small line under each line that is sung, in Arabic, English and six more languages. Choose it in *Settings → Translation*
+- **A mini player** above all windows: the cover, the line that is sung, and the buttons. Carry it anywhere. *Settings → Show above all windows*, or the key I
+- **Follow an artist** on their page, and you hear when they have something new
+- **Favourites offline:** *Download favourites* keeps them on this PC by itself. You choose how much room songs may take; those you have not heard for the longest time make room first
+- **Your song in Discord,** for who puts the number of a Discord application into `discord.id` in the folder of Rusty Music
+
+Since 0.1.31: **songs known by their sound, for who has a key.**
 
 - ***Listen and identify* is back** for those who put a key for AcoustID into the folder of Rusty Music, and allow it once in the browser. Nobody else sees any of it, and nobody needs an account
 
-Since 0.1.30:
-
-**Pages for artists, covers everywhere, and a view for the whole screen.**
+Since 0.1.30: **pages for artists, covers everywhere, and a view for the whole screen.**
 
 - **A page for every artist:** click the name of an artist. Their picture, the songs that are played most, albums, singles, others like them, and the songs of theirs you have. *Radio* plays only that artist
 - **Real covers everywhere:** songs from YouTube show their picture at once, also in the queue and in lists

@@ -15,12 +15,12 @@ const PATIENCE: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 pub(super) struct Radio {
-    turn: u32,
+    pub(super) turn: u32,
     /// Since when somebody is asked, and whether it is for the beginning.
-    asked: Option<Instant>,
-    begins: bool,
+    pub(super) asked: Option<Instant>,
+    pub(super) begins: bool,
     /// What it will be called, while the one before still plays.
-    name: String,
+    pub(super) name: String,
 }
 
 fn dice() -> usize {
@@ -49,13 +49,13 @@ impl Player {
         }
         crate::tune_in(self.proxy.clone(), self.radio.turn, seed);
     }
-    fn begin_radio(&mut self, name: &str, songs: Vec<PathBuf>) {
+    pub(super) fn begin_radio(&mut self, name: &str, songs: Vec<PathBuf>) {
         self.set_radio(name, songs);
         let all = self.on_shelf(Shelf::Radio);
         self.play_all(Shelf::Radio, &all, self.shuffled);
         self.lies.take();
         self.show_shelf(Shelf::Radio);
-        self.answer(&format!("{name} radio"));
+        self.answer(&mixes::title_of(name));
     }
     /// Only the songs of this artist that are here.
     pub(super) fn begin_mix(&mut self, name: &str) {

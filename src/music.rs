@@ -48,7 +48,7 @@ pub struct Known {
     pub from: String,
 }
 /// An album or a playlist there, or somebody who sings.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Whole {
     pub id: String,
     pub name: String,
@@ -227,6 +227,31 @@ fn page_of(name: &str) -> Tried<Option<(String, Value)>> {
     let other = |w: &str| w.is_ascii() != name.is_ascii();
     let Some((who, id)) = people.iter().find(|p| sings(&p.0, name)).or(people.first().filter(|p| other(&p.0))) else { return Ok(None) };
     Ok(Some((who.clone(), ask("browse", false, json!({"browseId": id}))?)))
+}
+/// Songs for a mood: out of so many of the lists with these names, or if they are gone, out of others of that page.
+pub fn mood(place: &str, names: &[&str], many: usize, dice: usize) -> Tried<Vec<Known>> {
+    let moods = ask("browse", false, json!({"browseId": "FEmusic_moods_and_genres"}))?;
+    let button = all(&moods, "musicNavigationButtonRenderer").into_iter().find(|b| runs(&b["buttonText"]) == place).ok_or("there is no such mood")?;
+    let to = &button["clickCommand"]["browseEndpoint"];
+    let page = ask("browse", false, json!({"browseId": to["browseId"], "params": to["params"]}))?;
+    let one = |v: &Value| {
+        let id = all(v, "playlistId").into_iter().filter_map(|i| i.as_str()).find(|i| i.starts_with("RDCLAK5uy_"))?;
+        Some((runs(&v["title"]).trim().to_owned(), id.to_owned()))
+    };
+    let mut lists: Vec<(String, String)> = all(&page, "musicTwoRowItemRenderer").into_iter().filter_map(one).collect();
+    lists.sort();
+    lists.dedup();
+    if lists.iter().any(|l| names.contains(&&l.0[..])) {
+        lists.retain(|l| names.contains(&&l.0[..]));
+    }
+    scatter(&mut lists, dice);
+    let mut songs = vec![];
+    for (_, id) in lists.iter().take(many) {
+        let page = ask("browse", false, json!({"browseId": format!("VL{id}")}))?;
+        songs.extend(all(&page, "musicResponsiveListItemRenderer").into_iter().filter_map(|r| theirs(r, "")));
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    Ok(once(songs))
 }
 /// What is known about somebody who sings.
 #[derive(Debug, Clone, Default, PartialEq)]

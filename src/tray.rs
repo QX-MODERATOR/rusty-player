@@ -98,11 +98,14 @@ impl Tray {
     }
     /// Say where the player has gone.
     pub fn explain(&self) {
+        self.tell("Rusty Music keeps playing", "Click this icon to open it again, or right-click it to quit.");
+    }
+    pub fn tell(&self, title: &str, text: &str) {
         let mut d = about(self.0);
         d.uFlags |= NIF_INFO;
         d.dwInfoFlags = NIIF_USER;
-        write(&mut d.szInfoTitle, "Rusty Music keeps playing");
-        write(&mut d.szInfo, "Click this icon to open it again, or right-click it to quit.");
+        write(&mut d.szInfoTitle, title);
+        write(&mut d.szInfo, text);
         let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) };
     }
 }

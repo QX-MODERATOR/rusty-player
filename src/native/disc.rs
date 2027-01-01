@@ -2095,13 +2095,18 @@ impl Player {
     /// How often to look where the other windows are.
     pub(super) fn looks(&self) -> Option<Duration> {
         // Of a window that moves it hears sooner.
-        (self.wants_desk() || self.wants_quest() || self.playing).then_some(if self.desk.as_ref().is_some_and(|d| d.turns()) { crate::QUICK } else { crate::LOOK })
+        (self.wants_desk() || self.wants_quest() || self.wants_mini() || self.mini.is_some() || self.playing).then_some(if self.desk.as_ref().is_some_and(|d| d.turns()) {
+            crate::QUICK
+        } else {
+            crate::LOOK
+        })
     }
     pub(super) fn look(&mut self, target: &EventLoopWindowTarget<Action>) {
         // One that is tried out lies behind the others, and is to be seen in pictures.
         self.sight = quest::quiet() || remote::in_sight(self.window.hwnd());
         (self.power, self.rate) = (crate::power::now(), super::pulse::rate());
         self.look_quest();
+        self.look_mini();
         if !self.wants_desk() {
             self.desk = None;
             return;

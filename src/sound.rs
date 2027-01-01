@@ -1,6 +1,7 @@
 //! What is heard. Every song is a `Voice`: a thread decodes it, brings it to the rate of the output and to
 //! the speed that was asked for, and keeps half a second ready. One more thread mixes the voices for Windows.
 use crate::{
+    beats::{self, Beats, Meet},
     far::{self, Far},
     hush::Hush,
     opus,
@@ -265,7 +266,8 @@ impl Stretch {
         Stretch { speed, held: vec![], at: 0.0, on: vec![] }
     }
     fn run(&mut self, new: Vec<Pair>) -> Vec<Pair> {
-        if self.speed == 1.0 {
+        // Once it has begun it goes on, or what it holds would be lost.
+        if self.speed == 1.0 && self.held.is_empty() {
             return new;
         }
         self.held.extend(new);
@@ -306,10 +308,11 @@ impl Stretch {
 /// What the thread that decodes and the one that mixes have in common.
 struct Flow {
     ready: VecDeque<Pair>,
-    /// The second of the song where counting began, and what was heard since.
+    /// The second of the song that is heard, and how fast it goes on, which is the speed and the pace together.
     from: f64,
-    heard: u64,
+    rate: f64,
     speed: f64,
+    pace: Option<Pace>,
     seek: Option<f64>,
     length: f64,
     done: bool,
@@ -318,12 +321,27 @@ struct Flow {
 }
 impl Flow {
     fn at(&self) -> f64 {
-        let t = self.seek.unwrap_or(self.from + self.heard as f64 * self.speed / RATE as f64);
+        let t = self.seek.unwrap_or(self.from);
         if self.length > 0.0 {
             t.min(self.length)
         } else {
             t
         }
+    }
+}
+/// At first a song may be a little faster or slower, to go with the one before. Then it slowly becomes itself.
+struct Pace {
+    by: f64,
+    /// So many samples it stays like this, and how many there were.
+    hold: u64,
+    made: u64,
+}
+/// As many samples it takes to be itself.
+const SETTLES: u64 = RATE as u64 * 9;
+impl Pace {
+    fn now(&self) -> f64 {
+        let over = (self.made.saturating_sub(self.hold) as f64 / SETTLES as f64).min(1.0);
+        self.by + (1.0 - self.by) * over
     }
 }
 struct Voice {
@@ -335,6 +353,8 @@ struct Voice {
     loud: f32,
     /// How loud it shall be; it gets there within a moment.
     goal: f32,
+    /// It waits for a bar of the one before.
+    waits: Option<Meet>,
 }
 impl Drop for Voice {
     fn drop(&mut self) {
@@ -382,7 +402,7 @@ fn decode(open: Open, id: u64, flow: &(Mutex<Flow>, Condvar), tell: &dyn Fn(Hear
                 }
             }
             f.ready.clear();
-            (f.seek, f.from, f.heard, f.done, f.told) = (None, to, 0, false, false);
+            (f.seek, f.from, f.rate, f.done, f.told) = (None, to, f.speed, false, false);
             stretch = Stretch::new(f.speed);
             resample = Resample::new(song.rate);
             over = false;
@@ -394,15 +414,27 @@ fn decode(open: Open, id: u64, flow: &(Mutex<Flow>, Condvar), tell: &dyn Fn(Hear
             None => {
                 over = true;
                 // What is still held comes out.
-                vec![[0.0; 2]; if stretch.speed == 1.0 { resample.half } else { 2 * PIECE + REACH }]
+                vec![[0.0; 2]; if stretch.speed == 1.0 && stretch.held.is_empty() { resample.half } else { 2 * PIECE + REACH }]
             }
         };
         if resample.from != song.rate {
             resample = Resample::new(song.rate);
         }
+        {
+            let mut f = lock(&flow.0);
+            let pace = f.pace.as_ref().map_or(1.0, Pace::now);
+            f.rate = f.speed * pace;
+            stretch.speed = f.rate;
+            if pace == 1.0 {
+                f.pace = None;
+            }
+        }
         let new = stretch.run(resample.run(new));
         let mut f = lock(&flow.0);
         if f.seek.is_none() {
+            if let Some(p) = &mut f.pace {
+                p.made += new.len() as u64;
+            }
             f.ready.extend(new);
             f.done = over;
         }
@@ -434,8 +466,16 @@ impl Mix {
     /// More of the songs, and which of them ended.
     fn pull(&mut self, out: &mut [Pair]) -> Vec<u64> {
         let mut ended = vec![];
+        let late = self.meets(out.len());
+        // What waits is not heard, so the pictures go on with the one before.
+        let shown = self.voices.iter().rposition(|v| v.waits.is_none());
         let last = self.voices.len().wrapping_sub(1);
         for (n, v) in self.voices.iter_mut().enumerate() {
+            if v.waits.is_some() {
+                continue;
+            }
+            let late = if n == last { late } else { 0 };
+            let out = &mut out[late..];
             let mut f = lock(&v.flow.0);
             if f.seek.is_some() {
                 continue;
@@ -447,11 +487,11 @@ impl Mix {
                 v.loud += (v.goal - v.loud) * 5e-5;
                 o[0] += s[0] * by;
                 o[1] += s[1] * by;
-                if n == last {
+                if Some(n) == shown {
                     self.seen.push_back(s);
                 }
             }
-            f.heard += take as u64;
+            f.from += take as f64 * f.rate / RATE as f64;
             if f.done && f.ready.is_empty() && !f.told {
                 f.told = true;
                 ended.push(v.id);
@@ -463,6 +503,27 @@ impl Mix {
         }
         self.hush.run(out);
         ended
+    }
+    /// A song that waits for the bar of the one before begins when that comes. Says after how many samples.
+    fn meets(&mut self, many: usize) -> usize {
+        let Some((v, rest)) = self.voices.split_last_mut() else { return 0 };
+        let Some(m) = v.waits else { return 0 };
+        let before = rest.last().map(|o| lock(&o.flow.0)).filter(|f| !f.told && f.seek.is_none()).map(|f| (f.from, f.rate));
+        let Some((at, rate)) = before else {
+            // Nobody is there any more.
+            (v.waits, v.fade, v.step) = (None, 1.0, 0.0);
+            return 0;
+        };
+        let bar = m.bar + ((at - m.bar) / m.long).ceil() * m.long;
+        let after = ((bar - at) / rate * RATE as f64).round() as usize;
+        let ready = Some(lock(&v.flow.0)).is_some_and(|f| f.seek.is_none() && f.ready.len() >= many.max(READY / 2));
+        if after >= many || !ready {
+            return 0;
+        }
+        let per = 1.0 / (RATE as f32 * m.over as f32);
+        rest.iter_mut().for_each(|o| o.step = -per);
+        (v.waits, v.step) = (None, per * 2.0);
+        after
     }
     /// How much could be had at once.
     fn there(&self) -> usize {
@@ -478,7 +539,7 @@ impl Mix {
     fn at(&self) -> (f64, f64) {
         let Some(v) = self.voices.last() else { return (0.0, 0.0) };
         let f = lock(&v.flow.0);
-        (if f.seek.is_some() { f.at() } else { (f.at() - self.far.line.len() as f64 / RATE as f64 * f.speed).max(0.0) }, f.length)
+        (if f.seek.is_some() { f.at() } else { (f.at() - self.far.line.len() as f64 / RATE as f64 * f.rate).max(0.0) }, f.length)
     }
     /// Fills `out`, and says which songs ended.
     fn fill(&mut self, out: &mut [Pair]) -> Vec<u64> {
@@ -578,7 +639,16 @@ impl Sound {
     }
     /// Another song. With `blend` it comes in over so many seconds while the one before goes.
     pub fn load(&mut self, id: u64, open: Open, loud: f32, blend: Option<f32>) {
-        let flow = Flow { ready: VecDeque::new(), from: 0.0, heard: 0, speed: self.speed, seek: (self.speed != 1.0).then_some(0.0), length: 0.0, done: false, told: false, gone: false };
+        self.add(id, open, loud, blend, None);
+    }
+    /// Another song, whose bars lie on those of the one that plays.
+    pub fn join(&mut self, id: u64, open: Open, loud: f32, m: Meet) {
+        self.add(id, open, loud, Some(m.over as f32), Some(m));
+    }
+    fn add(&mut self, id: u64, open: Open, loud: f32, blend: Option<f32>, meet: Option<Meet>) {
+        let seek = meet.map(|m| m.from).or((self.speed != 1.0).then_some(0.0));
+        let pace = meet.map(|m| Pace { by: m.pace, hold: (m.over * RATE as f64) as u64, made: 0 });
+        let flow = Flow { ready: VecDeque::new(), from: 0.0, rate: self.speed, speed: self.speed, pace, seek, length: 0.0, done: false, told: false, gone: false };
         let flow = Arc::new((Mutex::new(flow), Condvar::new()));
         let (theirs, tell) = (flow.clone(), self.tell.clone());
         thread::spawn(move || {
@@ -591,7 +661,11 @@ impl Sound {
         });
         let per = |s: f32| 1.0 / (RATE as f32 * s.max(0.01));
         self.with(|m| {
+            // Who waited for a bar until now is not wanted any more.
+            m.voices.retain(|v| v.waits.is_none());
             match blend {
+                // Both change when the bar comes.
+                Some(_) if meet.is_some() => (),
                 Some(s) => m.voices.iter_mut().for_each(|v| v.step = -per(s)),
                 None => {
                     // The end of the one before is still heard, but not of one that was left.
@@ -602,7 +676,7 @@ impl Sound {
                 }
             }
             // Twice as fast in as out, or there would be a hole.
-            m.voices.push(Voice { id, flow, fade: if blend.is_some() { 0.0 } else { 1.0 }, step: blend.map_or(0.0, |s| per(s / 2.0)), loud, goal: loud });
+            m.voices.push(Voice { id, flow, fade: if blend.is_some() { 0.0 } else { 1.0 }, step: blend.map_or(0.0, |s| per(s / 2.0)), loud, goal: loud, waits: meet });
             m.seen.clear();
         });
     }
@@ -671,14 +745,14 @@ impl Sound {
         self.with(|m| m.voices.last_mut().map(|v| v.goal = by));
     }
     pub fn seek(&self, to: f64) {
-        self.flow(|f| f.seek = Some(to.max(0.0)));
+        self.flow(|f| (f.seek, f.pace) = (Some(to.max(0.0)), None));
         self.with(|m| m.far.cut());
     }
     pub fn speed(&mut self, by: f64) {
         self.speed = by;
         let at = self.at().0;
         self.flow(|f| {
-            f.seek = Some(at);
+            (f.seek, f.pace) = (Some(at), None);
             f.speed = by;
         });
         self.with(|m| m.far.cut());
@@ -731,17 +805,19 @@ pub struct Study {
     pub loud: f32,
     /// How loud each of 1008 parts is, for the grooves of a record.
     pub grooves: Vec<f32>,
+    pub beats: Beats,
 }
 impl Study {
     /// As small as it can be kept.
     pub fn pack(&self) -> Vec<u8> {
         let part = |v: &f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-        self.loud.to_le_bytes().into_iter().chain(self.look.iter().chain(&self.grooves).map(part)).collect()
+        self.loud.to_le_bytes().into_iter().chain(self.look.iter().chain(&self.grooves).map(part)).chain(self.beats.pack()).collect()
     }
     pub fn unpack(all: &[u8]) -> Option<Study> {
-        let (loud, rest) = all.split_first_chunk::<4>().filter(|a| a.1.len() == PARTS + GROOVES)?;
+        let (loud, rest) = all.split_first_chunk::<4>().filter(|a| a.1.len() == PARTS + GROOVES + beats::SIZE)?;
+        let (rest, beats) = rest.split_at(PARTS + GROOVES);
         let all: Vec<f32> = rest.iter().map(|v| *v as f32 / 255.0).collect();
-        Some(Study { look: all[..PARTS].into(), loud: f32::from_le_bytes(*loud), grooves: all[PARTS..].into() })
+        Some(Study { look: all[..PARTS].into(), loud: f32::from_le_bytes(*loud), grooves: all[PARTS..].into(), beats: Beats::unpack(beats)? })
     }
     /// Which parts are loud and which are quiet, in so many points, from 0 to 1. What most of a song has is the middle.
     pub fn hills(grooves: &[f32], many: usize) -> Vec<f32> {
@@ -770,12 +846,26 @@ impl Study {
 pub fn length(path: &Path) -> Option<f64> {
     Song::open(file(path.into())().ok()?).ok().map(|s| s.length).filter(|l| *l > 0.0)
 }
+/// Only the beat at its beginning, for which the rest need not be there.
+pub fn begin_of(open: Open) -> Tried<beats::Beat> {
+    let mut song = Song::open(open()?)?;
+    let mut ear = beats::Listener::new(song.rate);
+    while let Some(new) = song.next()? {
+        ear.hear(&new);
+        if ear.seconds() > 45.0 {
+            break;
+        }
+    }
+    Ok(ear.done().head)
+}
 pub fn study(open: Open) -> Tried<Study> {
     let mut song = Song::open(open()?)?;
     // The power and the peak of every moment.
     let mut all: Vec<(f32, f32)> = vec![];
     let mut held: Vec<Pair> = vec![];
+    let mut ear = beats::Listener::new(song.rate);
     while let Some(new) = song.next()? {
+        ear.hear(&new);
         held.extend(new);
         let whole = held.len() / MOMENT * MOMENT;
         for m in held.drain(..whole).collect::<Vec<_>>().chunks(MOMENT) {
@@ -795,7 +885,7 @@ pub fn study(open: Open) -> Tried<Study> {
     let look = (0..PARTS).map(|i| part(i, PARTS).iter().fold(0f32, |p, a| p.max(a.1))).collect();
     let mean = |p: &[(f32, f32)]| p.iter().map(|a| a.0).sum::<f32>() / p.len() as f32;
     let grooves = (0..GROOVES).map(|i| mean(part(i, GROOVES)).powf(0.25)).collect();
-    Ok(Study { look, loud: level(&powers, peak), grooves })
+    Ok(Study { look, loud: level(&powers, peak), grooves, beats: ear.done() })
 }
 const PARTS: usize = 240;
 const GROOVES: usize = 1008;
@@ -965,7 +1055,7 @@ mod tests {
     use super::*;
     #[test]
     fn what_was_heard_of_a_song_can_be_kept() {
-        let s = Study { look: vec![0.2; PARTS], loud: 0.8, grooves: (0..GROOVES).map(|i| if i < GROOVES / 2 { 0.2 } else { 0.8 }).collect() };
+        let s = Study { look: vec![0.2; PARTS], loud: 0.8, grooves: (0..GROOVES).map(|i| if i < GROOVES / 2 { 0.2 } else { 0.8 }).collect(), beats: Beats::default() };
         let same = Study::unpack(&s.pack()).unwrap();
         assert!(same.loud == s.loud && same.look.len() == PARTS && (same.grooves[GROOVES - 1] - 0.8).abs() < 0.01);
         assert!(Study::unpack(b"half").is_none());
@@ -1019,11 +1109,11 @@ mod tests {
         }
     }
     fn voice(open: Open, tell: impl Fn(Heard) + Send + 'static) -> Voice {
-        let flow = Flow { ready: VecDeque::new(), from: 0.0, heard: 0, speed: 1.0, seek: None, length: 0.0, done: false, told: false, gone: false };
+        let flow = Flow { ready: VecDeque::new(), from: 0.0, rate: 1.0, speed: 1.0, pace: None, seek: None, length: 0.0, done: false, told: false, gone: false };
         let flow = Arc::new((Mutex::new(flow), Condvar::new()));
         let f = flow.clone();
         thread::spawn(move || decode(open, 1, &f, &tell).map_err(|e| e.to_string()));
-        Voice { id: 1, flow, fade: 1.0, step: 0.0, loud: 1.0, goal: 1.0 }
+        Voice { id: 1, flow, fade: 1.0, step: 0.0, loud: 1.0, goal: 1.0, waits: None }
     }
     fn ready(v: &Voice) {
         for _ in 0..400 {
@@ -1145,6 +1235,68 @@ mod tests {
         std::fs::remove_file(to).unwrap();
     }
     #[test]
+    #[ignore = "asks YouTube"]
+    fn songs_have_their_beat() {
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let dir: PathBuf = std::env::var("RUSTY_DIR").unwrap().into();
+        for (id, name) in [
+            ("YQHsXMglC9A", "Hello 79"),
+            ("JGwWNGJdvx8", "Shape of You 96"),
+            ("OPf0YbXqDm0", "Uptown Funk 115"),
+            ("4NRXx6U8ABQ", "Blinding Lights 171"),
+            ("kJQP7kiw5Fk", "Despacito 89"),
+            ("2Vv-BfVoq4g", "Perfect 63 or 95"),
+            ("fJ9rUzIMcZQ", "Bohemian Rhapsody"),
+        ] {
+            // One of them, so that several can be tried at the same time.
+            if std::env::var("RUSTY_SONG").is_ok_and(|s| s != id) {
+                continue;
+            }
+            let to = dir.join(format!("{id}.m4a"));
+            if !to.exists() {
+                let done = File::create(&to).map_err(Into::into).and_then(|mut f| crate::tube::whole(&dir, id, &mut f, &|_| true));
+                if let Err(e) = done {
+                    eprintln!("{name}: {e}");
+                    let _ = std::fs::remove_file(&to);
+                    continue;
+                }
+            }
+            match study(file(to)).map(|s| s.beats) {
+                Ok(b) => eprintln!("{name}: {:.1} {:.2} {:.2} | {:.1} {:.2} {:.2} | {:.2}", b.head.bpm, b.head.bar, b.head.sure, b.tail.bpm, b.tail.bar, b.tail.sure, b.lively),
+                Err(e) => eprintln!("{name}: {e}"),
+            }
+        }
+    }
+    #[test]
+    fn the_next_song_comes_with_the_bar() {
+        // Clicks, two a second in the first and a little slower in the second.
+        let clicks = |gap: usize| -> Vec<Pair> { (0..48000 * 12).map(|i| [if i % gap < 40 { 0.5 } else { 0.0 }; 2]).collect() };
+        let (a, b) = (wav("bar-a", &clicks(24000), 48000), wav("bar-b", &clicks(25000), 48000));
+        let mut s = Sound::new(|_| ());
+        s.volume(0.0);
+        s.load(1, file(a.clone()), 1.0, None);
+        s.join(2, file(b.clone()), 1.0, Meet { bar: 0.0, long: 2.0, from: 25000.0 / 48000.0, pace: 25000.0 / 24000.0, over: 4.0 });
+        let end = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < end && !s.with(|m| m.voices.iter().all(|v| lock(&v.flow.0).ready.len() >= READY)) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let mut out = vec![];
+        for _ in 0..600 {
+            let mut some = vec![[0.0; 2]; 480];
+            s.with(|m| m.pull(&mut some));
+            out.extend(some);
+            thread::sleep(Duration::from_millis(1));
+        }
+        s.with(|m| assert!(m.voices[1].waits.is_none() && m.voices[1].fade == 1.0));
+        // Each click of the second lies on one of the first, also where both are heard.
+        let peaks: Vec<usize> = (1..out.len()).filter(|i| out[*i][0] > 0.05 && out[i.saturating_sub(2000)..*i].iter().all(|s| s[0] <= 0.05)).collect();
+        assert!(peaks.len() >= 11 && peaks.iter().all(|p| (p + 600) % 24000 < 1200), "{peaks:?}");
+        drop(s);
+        for p in [a, b] {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+    #[test]
     fn songs_are_equally_loud() {
         let of = |by: f32| {
             let mut s: Vec<Pair> = wave(44100, 300.0, 88200).iter().map(|p| p.map(|x| x * by)).collect();
@@ -1154,7 +1306,7 @@ mod tests {
             std::fs::remove_file(to).unwrap();
             r
         };
-        let Study { look, loud: quiet, grooves } = of(0.2);
+        let Study { look, loud: quiet, grooves, .. } = of(0.2);
         let loud = of(1.4).loud;
         assert!(grooves.len() == GROOVES && (grooves[100] - 0.0707f32.sqrt()).abs() < 0.01 && grooves[900] < 0.001);
         // Half of it is silent, which does not count.

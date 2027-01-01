@@ -175,7 +175,7 @@ impl Player {
             Shelf::Loved => "Favourites".into(),
             Shelf::Most => "Most played".into(),
             Shelf::Rested => "Not heard for a month".into(),
-            Shelf::Radio => format!("{} radio", self.lists.radio().name),
+            Shelf::Radio => mixes::title_of(&self.lists.radio().name),
             Shelf::Mates => "Heard together".into(),
             Shelf::Own(i) => self.lists.own().get(i).map_or(String::new(), |l| l.name.clone()),
         }
@@ -205,6 +205,7 @@ impl Player {
             self.lists.take(Shelf::Loved, &path);
         } else {
             self.lists.put(Shelf::Loved, &path);
+            self.keep_favourites();
         }
         self.keep_lists();
     }

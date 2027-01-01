@@ -1,10 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod alike;
+mod beats;
 mod call;
 mod color;
 mod cover;
 mod desk;
 mod diary;
+mod discord;
 mod draw;
 mod ear;
 mod facts;
@@ -23,6 +25,7 @@ mod name;
 mod native;
 mod online;
 mod opus;
+mod people;
 mod phone;
 mod pin;
 mod power;
@@ -36,6 +39,7 @@ mod song;
 mod sound;
 mod suggest;
 mod timbre;
+mod tongue;
 mod tray;
 mod tube;
 mod update;
@@ -127,6 +131,37 @@ fn meet(tell: tao::event_loop::EventLoopProxy<Action>, turn: u32, name: String) 
         get_pictures(&pictures, &MET, turn, |i, p| drop(tell.send_event(Action::SingerArt(turn, i, p))));
     });
 }
+/// One artist after the other, without hurry. Then the pictures that are wanted for the home page.
+fn ask_people(tell: tao::event_loop::EventLoopProxy<Action>, names: Vec<String>) {
+    std::thread::spawn(move || {
+        for (i, name) in names.into_iter().enumerate() {
+            if i > 0 {
+                std::thread::sleep(Duration::from_millis(900));
+            }
+            match music::person(&name) {
+                Ok(found) => drop(tell.send_event(Action::Met(name, found.map(Box::new)))),
+                Err(e) => eprintln!("Nothing about an artist {e}"),
+            }
+        }
+    });
+}
+/// Small square pictures, by their addresses.
+fn show_people(tell: tao::event_loop::EventLoopProxy<Action>, dir: PathBuf, urls: Vec<String>) {
+    let next = Arc::new(Mutex::new(urls));
+    for _ in 0..4 {
+        let (next, tell, dir) = (next.clone(), tell.clone(), dir.clone());
+        std::thread::spawn(move || {
+            let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+            loop {
+                let Some(url) = next.lock().unwrap().pop() else { return };
+                if let Some(p) = people::picture(&dir, &music::sized(&url, FACE, FACE)).and_then(|b| draw::decode_to(&b, FACE, FACE).ok()) {
+                    let _ = tell.send_event(Action::Face(url, p));
+                }
+            }
+        });
+    }
+}
+const FACE: u32 = 264;
 /// The number of the last search. Pictures for others are not fetched any more.
 static SOUGHT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// How others go on who begin like this.
@@ -256,7 +291,7 @@ enum Action {
     /// It is nearly morning.
     Dawn,
     /// What a whole file looks like, and how much louder it has to be.
-    Studied(PathBuf, sound::Study),
+    Studied(PathBuf, Box<sound::Study>),
     /// A cover as pixels, so many on each side.
     Picture(PathBuf, u32, Vec<u8>),
     /// Somebody wants this song.
@@ -277,6 +312,16 @@ enum Action {
     Meant(String, Option<Box<music::Known>>),
     /// The picture of one of them.
     TuneArt(u32, usize, Vec<u8>),
+    /// The songs of a mix, and the beat of the song that comes next.
+    Mixed(u32, Vec<PathBuf>),
+    Beat(PathBuf, beats::Beat),
+    /// What the lines of a song mean, for the song with this number.
+    Meaning(u64, Vec<String>),
+    /// Something on the small player.
+    Mini(native::mini::Touch),
+    /// What is known about an artist who was asked for by this name, and a small picture for the home page.
+    Met(String, Option<Box<music::Person>>),
+    Face(String, Vec<u8>),
     /// Songs that go well with this one.
     Hints(PathBuf, Vec<PathBuf>),
     /// What is known about an artist, if there is anything, and one of the pictures.

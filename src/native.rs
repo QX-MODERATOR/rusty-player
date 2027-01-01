@@ -7,8 +7,11 @@ mod chorus;
 mod dawn;
 mod disc;
 mod film;
+mod home;
 mod library;
 mod mates;
+pub mod mini;
+mod mixes;
 mod motion;
 mod news;
 mod pulse;
@@ -561,6 +564,17 @@ struct Player {
     ideas_came: bool,
     /// Songs of YouTube that go well with this one, for when there are too few here.
     hints: (Option<PathBuf>, Vec<PathBuf>),
+    /// The beat at the end of this song, and that at the beginning of the next one, and how they meet.
+    tail: Option<crate::beats::Beat>,
+    head: Option<(PathBuf, crate::beats::Beat)>,
+    meets: Option<(PathBuf, crate::beats::Meet)>,
+    home: home::Home,
+    mini: Option<mini::Mini>,
+    /// What the lines of the song mean, one for each.
+    meant: Vec<String>,
+    /// Who is told what plays, and the song they know of.
+    discord: Option<(crate::discord::Discord, Option<u64>)>,
+    people: crate::people::People,
     /// It is waited until AcoustID is allowed.
     joins: bool,
     news: News,
@@ -720,8 +734,19 @@ impl Player {
         (self.tick, self.peaks) = (-1, [0.0; 2]);
         (self.overview, self.grooves, self.listened) = (None, None, Listened::default());
         self.hills.clear();
+        self.tail = None;
+        self.meant.clear();
         self.up_next.retain(|p| *p != path);
-        self.sound.load(self.turn, opened(&self.dir, &path), self.loud_of(&path), blend);
+        let (open, loud) = (opened(&self.dir, &path), self.loud_of(&path));
+        match self.meets.take().filter(|m| blend.is_some() && m.0 == path) {
+            Some((_, m)) => {
+                if cfg!(debug_assertions) {
+                    eprintln!("On the beat {m:?} at {:?}", self.sound.at());
+                }
+                self.sound.join(self.turn, open, loud, m);
+            }
+            None => self.sound.load(self.turn, open, loud, blend),
+        }
         self.play(play);
         let _ = self.painter.send((path.clone(), 0));
         if let Some(at) = self.shown().iter().position(|n| *n == i) {
@@ -1339,7 +1364,13 @@ impl Player {
         spots.push((bar, Spot::Move));
         let logo = bar.x + 13.0;
         if let Some(b) = &self.logo().filter(|_| w > 500.0) {
-            g.image(b, rect(logo, bar.cy() - 16.0, 32.0, 32.0), 0.0, 1.0);
+            let home = Spot::Do(Do::Home(home::On::Open));
+            let wide = if w > 920.0 { 140.0 } else { 38.0 };
+            let r = rect(logo - 4.0, bar.cy() - 19.0, wide, 38.0);
+            g.fill(r, 13.0, p.text.alpha(0.09 * self.warm(home)));
+            let size = 32.0 * self.size_of(home);
+            g.image(b, rect(logo, bar.cy() - 16.0, 32.0, 32.0).center(size, size), 0.0, 1.0);
+            spots.push((r, home));
         }
         if w > 920.0 {
             g.text("Rusty Music", rect(logo + 40.0, bar.y, 120.0, bar.h), style(16.0, 600, p.text));
@@ -2164,7 +2195,7 @@ impl Player {
                             .collect();
                         let place = rect(12.0, y, wide, 0.0);
                         let shown = !own.contains(&i);
-                        let high = match words.len() {
+                        let mut high = match words.len() {
                             0 => {
                                 if let Some(p) = pause.filter(|_| on == Some(i)) {
                                     let side = match all[i..].iter().find_map(|v| v.words.first()) {
@@ -2180,6 +2211,13 @@ impl Player {
                             _ if big => g.verse(&words, place, letter, 700, shown),
                             _ => g.verse(&words, place, letter, 600, shown),
                         };
+                        if let Some(means) = me.meant.get(i).filter(|m| !m.is_empty()) {
+                            let (all, small) = ([(&means[..], quiet.alpha((quiet.a * 0.82).min(edge * 0.72)))], (letter * 0.62).max(12.5));
+                            let place = rect(12.0, y + high + 3.0 * k, wide, 0.0);
+                            // On the side where the line is.
+                            high += 3.0 * k
+                                + if middle { g.verse_mid(&all, place, small, 500, true) } else { g.verse_at(&all, place, small, 500, !v.words.first().is_some_and(|w| crate::draw::leftwards(&w.0))) };
+                        }
                         if highs.2.len() == i {
                             highs.2.push(high);
                         }
@@ -2507,6 +2545,9 @@ impl Player {
             self.act(Spot::Settings);
             return;
         }
+        if code == KeyCode::KeyH && self.keys.control_key() {
+            return self.act(Spot::Do(Do::Home(home::On::Open)));
+        }
         if code == KeyCode::KeyK && self.keys.control_key() {
             return self.open_tunes();
         }
@@ -2598,6 +2639,7 @@ impl Player {
                 'f' => Spot::Full,
                 'e' => Spot::Do(Do::Tones),
                 'v' if self.now.is_some() => Spot::Voice,
+                'i' => Spot::Do(Do::Toggle("mini")),
                 _ => return,
             },
         };
@@ -2634,6 +2676,36 @@ impl Player {
             let _ = proxy.send_event(Action::Words(path, words));
         });
     }
+    /// The language the lyrics are explained in.
+    fn tongue(&self) -> usize {
+        (self.prefs.number("tongue", 0.0) as usize).min(crate::tongue::ALL.len() - 1)
+    }
+    fn find_meaning(&mut self) {
+        self.meaning_came(self.turn, vec![]);
+        let to = crate::tongue::ALL[self.tongue()].1;
+        let Sheet::Timed(all) = &self.sheet else { return };
+        if to.is_empty() {
+            return;
+        }
+        let lines: Vec<String> = all.iter().map(|v| v.words.iter().map(|w| &w.0[..]).collect::<Vec<_>>().join(" ")).collect();
+        let (dir, proxy, turn) = (self.dir.clone(), self.proxy.clone(), self.turn);
+        thread::spawn(move || {
+            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            match crate::tongue::meaning(&dir, &lines, to) {
+                Ok(all) => drop(proxy.send_event(Action::Meaning(turn, all))),
+                Err(e) => eprintln!("No translation {e}"),
+            }
+        });
+    }
+    fn meaning_came(&mut self, turn: u64, all: Vec<String>) {
+        if turn == self.turn && self.meant != all {
+            self.meant = all;
+            // Every line has another height now.
+            *self.highs.borrow_mut() = Default::default();
+            self.sung = None;
+            self.again(1 << WORDS);
+        }
+    }
     /// Whisper listens to it, if it is a file, nobody else knows the words, and it may.
     fn write_words(&mut self) {
         let Some(t) = self.track().filter(|t| web::of(&t.path).is_none()) else { return };
@@ -2658,22 +2730,17 @@ impl Player {
     fn study(&self, length: f64) {
         let Some(t) = self.track().filter(|_| length <= 1800.0) else { return };
         let (path, proxy, dir) = (t.path.clone(), self.proxy.clone(), self.dir.clone());
-        // What was found out about a song of the web is kept.
-        let kept = web::of(&path).map(|w| (w.1.to_owned(), dir.join("looks").join(remote::file_id(&path))));
+        let id = web::of(&path).map(|w| w.1.to_owned());
         thread::spawn(move || {
             let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-            let Some((id, place)) = kept else {
-                return match sound::study(sound::file(path.clone())) {
-                    Ok(all) => drop(proxy.send_event(Action::Studied(path, all))),
-                    Err(e) => eprintln!("Cannot study a song {e}"),
-                };
-            };
-            if let Some(all) = fs::read(&place).ok().and_then(|b| sound::Study::unpack(&b)) {
-                return drop(proxy.send_event(Action::Studied(path, all)));
+            // What was found out about a song is kept.
+            if let Some(all) = fs::read(mixes::look_of(&dir, &path)).ok().and_then(|b| sound::Study::unpack(&b)) {
+                return drop(proxy.send_event(Action::Studied(path, all.into())));
             }
-            let open = match keep::file(&dir, &path) {
-                Some(f) => Some(sound::file(f)),
-                None => {
+            let open = match (id, keep::file(&dir, &path)) {
+                (None, _) => Some(sound::file(path.clone())),
+                (_, Some(f)) => Some(sound::file(f)),
+                (Some(id), None) => {
                     // Who only looks for a song goes on sooner, and then the rest of it is not fetched.
                     thread::sleep(Duration::from_secs(5));
                     tube::beside(&id)
@@ -2681,15 +2748,15 @@ impl Player {
             };
             match open.map(sound::study) {
                 Some(Ok(all)) => {
-                    let _ = fs::create_dir_all(dir.join("looks")).and_then(|()| fs::write(&place, all.pack()));
-                    let _ = proxy.send_event(Action::Studied(path, all));
+                    mixes::keep_look(&dir, &path, &all);
+                    let _ = proxy.send_event(Action::Studied(path, all.into()));
                 }
-                Some(Err(e)) => eprintln!("Cannot study a song of the web {e}"),
+                Some(Err(e)) => eprintln!("Cannot study a song {e}"),
                 None => (),
             }
         });
     }
-    fn studied(&mut self, path: PathBuf, sound::Study { look, loud, grooves }: sound::Study) {
+    fn studied(&mut self, path: PathBuf, sound::Study { look, loud, grooves, beats }: sound::Study) {
         let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         if web::of(&path).is_none() && self.prefs.all["loud"][&name].as_f64() != Some(loud as f64) {
             let mut known = self.prefs.all["loud"].as_object().cloned().unwrap_or_default();
@@ -2702,6 +2769,7 @@ impl Player {
         }
         if self.track().is_some_and(|t| t.path == path) {
             self.sound.loud(self.loud_of(&path));
+            self.tail = Some(beats.tail);
             self.hills = sound::Study::hills(&grooves, 180);
             (self.overview, self.grooves) = (Some(look), Some(grooves.into()));
             self.dirty = true;
@@ -2772,16 +2840,19 @@ impl Player {
     fn step(&mut self) {
         let (at, length) = self.sound.at();
         let left = (length - at) / self.speed;
-        if self.ready && self.playing && length >= 30.0 && left < 30.0 {
+        if self.ready && self.playing && length >= 30.0 && left < 40.0 {
             // The queue may have changed since it began.
             if self.expected != Some(self.turn) {
                 self.expected = Some(self.turn);
                 self.prepare();
+                self.ask_beat();
             }
+            let meets = self.meeting();
             let all = self.around();
             let to = self.onwards(&all, 1);
             let last = self.repeat == 0 && !self.shuffled && to >= all.len() as i64;
-            if left <= BLEND
+            // It begins with a bar, for which it may have to wait.
+            if left <= meets.as_ref().map_or(BLEND, |m| m.1.over + m.1.long + 0.4)
                 && !self.blended
                 && self.repeat != 2
                 && !last
@@ -2794,7 +2865,19 @@ impl Player {
                 self.blended = true;
                 // Quickly, before something that is not mixed with anything.
                 let then = self.up_next.first().cloned().or_else(|| all.get(to as usize).filter(|_| !self.shuffled).and_then(|n| self.files.get(*n)).map(|t| t.path.clone()));
-                self.next(1, true, Some(if then.is_some_and(|p| alone(&p)) { 0.6 } else { BLEND as f32 }));
+                let over = meets.as_ref().map(|m| m.1.over as f32);
+                self.meets = meets;
+                self.next(
+                    1,
+                    true,
+                    Some(if let Some(over) = over {
+                        over
+                    } else if then.is_some_and(|p| alone(&p)) {
+                        0.6
+                    } else {
+                        BLEND as f32
+                    }),
+                );
             }
         }
         self.move_pictures(self.ready && !self.prefs.on("calm", false));
@@ -3183,6 +3266,14 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
         ideas_came: false,
         hints: Default::default(),
         joins: false,
+        tail: None,
+        head: None,
+        meets: None,
+        home: Default::default(),
+        mini: None,
+        meant: vec![],
+        discord: None,
+        people: crate::people::People::load(dir.join("people.json")),
         news: News::new(),
         library: Library::new(),
         chrome: history::chrome().is_some(),
@@ -3202,6 +3293,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
     p.picture(Path::new(""), 64);
     p.theme();
     let first = given.is_empty() && asked.is_none();
+    let greets = first && !away && !small && !behind;
     if given.is_empty() {
         // Where it was left, but silent.
         let place: Option<crate::Place> = fs::read(p.dir.join("place.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
@@ -3227,6 +3319,12 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
         p.window.set_focus();
     }
     p.welcome();
+    p.learn_songs();
+    p.discord_changed();
+    if p.prefs.on("home", true) && greets && !p.files.is_empty() {
+        p.go_home();
+        p.draw_cards();
+    }
     history::clear(&p.dir);
     if first && !away && p.chrome && p.prefs.all["chrome"].is_null() {
         p.library.offer = Some(Instant::now() + Duration::from_millis(1500));
@@ -3261,7 +3359,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                 Action::Same(name, id) => p.same_found(name, id),
                 Action::Listed(all) => p.list_came(all),
                 Action::Film => p.film_ready(),
-                Action::Studied(path, all) => p.studied(path, all),
+                Action::Studied(path, all) => p.studied(path, *all),
                 Action::Frame => {
                     p.pulse.came();
                     p.ripe = true;
@@ -3293,6 +3391,12 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                 Action::TuneArt(turn, i, picture) => p.tune_art(turn, i, picture),
                 Action::Heard(path, what) => p.known(path, what),
                 Action::Joined(done) => p.joined(done),
+                Action::Mixed(turn, songs) => p.mix_came(turn, songs),
+                Action::Beat(path, beat) => p.head = Some((path, beat)),
+                Action::Meaning(turn, all) => p.meaning_came(turn, all),
+                Action::Mini(what) => p.touch_mini(what),
+                Action::Met(name, found) => p.met(&name, found.as_deref()),
+                Action::Face(url, picture) => p.face_came(url, picture),
                 Action::Hints(path, all) => p.hints_came(path, all),
                 Action::Singer(turn, found) => p.singer_came(turn, found.map(|f| *f)),
                 Action::SingerArt(turn, i, picture) => p.singer_art(turn, i, picture),
@@ -3368,6 +3472,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                         Ok(v) => Sheet::Timed(v.into()),
                         Err(plain) => Sheet::Plain(plain),
                     };
+                    p.find_meaning();
                     p.dirty = true;
                 }
                 Action::Words(path, None) if p.track().is_some_and(|t| t.path == path) => p.write_words(),
@@ -3382,10 +3487,13 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                         }
                         Some(e) => {
                             eprintln!("Cannot keep a song {e}");
-                            p.fetched.remove(&path);
-                            p.say("This song could not be downloaded. Please try again");
+                            let asked = p.fetched.remove(&path);
+                            if asked {
+                                p.say("This song could not be downloaded. Please try again");
+                            }
                         }
                     }
+                    p.one_kept(&path, gone.is_some());
                     (p.dirty, p.fresh) = (true, true);
                 }
                 Action::Keeping => {
@@ -3546,6 +3654,9 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                 p.ask_tunes();
                 p.run_dawn();
                 p.run_mates();
+                p.run_people();
+                p.run_mini();
+                p.run_discord();
                 if p.rests.as_ref().is_some_and(|r| r.1 <= Instant::now()) {
                     p.rested();
                 }
@@ -3586,6 +3697,7 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                         p.library.offer,
                         p.dawn_due(),
                         p.mates_due(),
+                        p.people_due(),
                         ghosts,
                         p.desk.as_ref().and_then(|d| d.view.due()),
                         p.inside.as_ref().and_then(|i| i.due()),

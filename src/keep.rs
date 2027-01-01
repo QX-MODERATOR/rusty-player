@@ -40,6 +40,8 @@ pub struct Keeper {
     dir: PathBuf,
     /// Those that are here, by the names of their files, and how much there is of those that are on their way.
     here: HashSet<String>,
+    /// How much room they take, until that changes.
+    size: std::cell::Cell<Option<u64>>,
     coming: Coming,
     ask: Sender<PathBuf>,
 }
@@ -84,7 +86,7 @@ impl Keeper {
                 let _ = tell.send_event(Action::Kept(song, gone));
             }
         });
-        Keeper { dir, here, coming, ask }
+        Keeper { dir, here, size: Default::default(), coming, ask }
     }
     pub fn has(&self, song: &Path) -> bool {
         name(song).is_some_and(|n| self.here.contains(&n))
@@ -100,8 +102,18 @@ impl Keeper {
             }
         }
     }
+    pub fn busy(&self) -> bool {
+        !self.coming.lock().unwrap().is_empty()
+    }
+    /// In bytes, all of them together.
+    pub fn size(&self) -> u64 {
+        let all = self.size.get().unwrap_or_else(|| self.here.iter().filter_map(|n| fs::metadata(folder(&self.dir).join(n)).ok()).map(|m| m.len()).sum());
+        self.size.set(Some(all));
+        all
+    }
     /// It is here now.
     pub fn came(&mut self, song: &Path) {
+        self.size.set(None);
         self.here.extend(name(song));
     }
     pub fn forget(&mut self, song: &Path) -> std::io::Result<()> {
@@ -110,6 +122,7 @@ impl Keeper {
         if self.here.contains(&n) {
             fs::remove_file(folder(&self.dir).join(&n))?;
             self.here.remove(&n);
+            self.size.set(None);
         }
         Ok(())
     }

@@ -11,13 +11,14 @@
 - **Finds your music.** *Find my songs* looks through all disks, usually in a few seconds. Voice messages, sounds of games and recordings are left out, and so are copies.
 - **Remembers what you played in Chrome,** if you want. *Songs from Chrome* finds the music among the YouTube and Spotify pages in your history and leaves out other videos and reels. You choose which to add to the queue, and they play in Rusty Music.
 - **Shows covers.** From the file, from a picture beside it, or from Deezer. A song without one gets a drawing that is always the same.
-- **Sounds good.** Songs blend into each other and are equally loud, and a sleep timer ends the evening quietly. In the morning your queue can wake you, slowly getting louder. An equalizer with ready sounds and ten sliders remembers what you like for each pair of headphones, and a button at the top sends the music to others. The files are not changed.
+- **Sounds good.** Songs blend into each other, on the beat where that fits, and are equally loud, and a sleep timer ends the evening quietly. In the morning your queue can wake you, slowly getting louder. An equalizer with ready sounds and ten sliders remembers what you like for each pair of headphones, and a button at the top sends the music to others. The files are not changed.
+- **A home page with mixes:** what you played lately, your artists and what they brought out, a mix for the day and one for each mood, out of your own songs and YouTube's. Follow an artist to hear of new music.
 - **Finds any song:** write its name in the bar at the top, press Enter, and it plays from YouTube in the program.
-- **Shows lyrics** whose words jump and shine with the singer, from the file itself, [LRCLIB](https://lrclib.net) or YouTube Music, also for Arabic songs. Click a word to play from there. *Rusty Music AI* writes missing ones itself with [Whisper](https://github.com/ggml-org/whisper.cpp), on your PC.
+- **Shows lyrics** whose words jump and shine with the singer, from the file itself, [LRCLIB](https://lrclib.net) or YouTube Music, also for Arabic songs. Click a word to play from there. A small line under each can say it in your language. *Rusty Music AI* writes missing ones itself with [Whisper](https://github.com/ggml-org/whisper.cpp), on your PC.
 - **Fills the whole screen,** for a party or a TV: the cover, large lyrics and the colours of the cover, which move with the music. A button makes the singer quieter so that you can sing. A right click on the lyrics makes a picture of the lines you like.
 - **A page for every artist.** Click a name for the songs that are played most, the albums, your own songs of theirs and a radio.
-- **Keeps songs from the web offline,** if you want: one by one from their menu, or all that you play. It is off until you switch it on. YouTube's terms do not allow downloading without permission, so this is your decision.
-- **Goes on when you close it,** beside the clock.
+- **Keeps songs from the web offline,** if you want: one by one from their menu, all that you play, or your favourites, in as much room as you allow. It is off until you switch it on. YouTube's terms do not allow downloading without permission, so this is your decision.
+- **Goes on when you close it,** beside the clock, or as a small player above all windows with the line that is sung.
 - **A record in three dimensions** in the window, and **on your desktop**, behind your windows, that turns and glows with the music. Put the needle on to play and take it off to pause, turn the record to another part of the song, double-click to keep a moment, scroll to flick through what you played last. *Settings → Show on desktop* turns it off, and *Show over windows* lays it over other programs, clear of their buttons. Its words turn dark or light with what is behind them; for that the program looks at the brightness of that part of the screen, which never leaves your PC.
 - **A search bar of glass on your desktop** that looks like a part of the wallpaper. Click it, write, and it grows into a card with your own songs, and songs, artists, albums and playlists from YouTube Music. Drag it and the record wherever you like.
 - **Updates itself,** never in the middle of a song. You can turn that off.
@@ -44,6 +45,8 @@ Download `rusty-music.exe` from the [releases](https://github.com/QX-MODERATOR/r
 | --- | --- |
 | Space | Play or pause |
 | N / P | Next or previous |
+| Ctrl+H | The home page |
+| I | The mini player |
 | Left / Right | Five seconds back or forward |
 | Up / Down | Volume |
 | M | Mute |
@@ -74,6 +77,9 @@ There is no account and no telemetry. This program will not transfer any informa
 | [YouTube](https://www.youtube.com) | the names of songs Deezer has no cover for, and which songs from the web you play, or are likely to play next; how many like the song that plays | *Settings → Find covers*; do not add songs from the web |
 | [LRCLIB](https://lrclib.net), YouTube Music | artist and title of songs you play | *Settings → Find lyrics* |
 | YouTube Music, YouTube | what you write in the search bar at the top or on the desktop, also while you write it, or in the search on your phone; for a radio, a page of an artist or a suggestion, the artist or the song | do not use it; *Settings → Suggest songs* |
+| YouTube Music | for the home page and its mixes, the artists you hear most, those you follow once a day, and some of your songs | *Settings → Start with the home page*; do not follow anybody, and do not play a mix |
+| [Google Translate](https://translate.google.com) | the lyrics of the songs you play, once each | off until you choose a language in *Settings → Translation* |
+| [Discord](https://discord.com) | the name, artist and cover of the song that plays, through the Discord on this PC | off until you put a `discord.id` into the folder below and switch it on |
 | [Spotify](https://www.spotify.com) | the number of a song or a list you paste, or found in your Chrome history | do not add songs from there |
 | [EMQX](https://www.emqx.com), [HiveMQ](https://www.hivemq.com) | while you listen together: your internet address, and encrypted notes that they cannot read | do not use it |
 | [AcoustID](https://acoustid.org) | only if you put a key for it into `%LOCALAPPDATA%\Rusty Player Native\acoustid.key` and allow it in your browser: a code made of the sound and the length of songs, never the sound itself | do not put a key there |

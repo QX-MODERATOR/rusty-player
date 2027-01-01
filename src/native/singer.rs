@@ -13,6 +13,8 @@ use crate::{
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum On {
     Radio,
+    /// Be told when they have something new.
+    Follow,
     /// The own songs, in any order, or all of them in the list.
     Mix,
     All,
@@ -36,9 +38,9 @@ pub(super) struct Singer {
     before: Vec<String>,
 }
 const WIDE: f32 = 720.0;
-const HEAD: f32 = 36.0;
-const SIDE: f32 = 20.0;
-const GAP: f32 = 14.0;
+pub(super) const HEAD: f32 = 36.0;
+pub(super) const SIDE: f32 = 20.0;
+pub(super) const GAP: f32 = 14.0;
 /// The large picture has this size, and its card that form.
 const WALL: (u32, u32) = (1440, 560);
 /// So many of each.
@@ -63,7 +65,7 @@ enum Part {
     Ghosts,
 }
 /// How many stand beside each other, and how wide each is.
-fn columns(wide: f32) -> (usize, f32) {
+pub(super) fn columns(wide: f32) -> (usize, f32) {
     let n = ((wide - 2.0 * SIDE + GAP) / (118.0 + GAP)).floor().max(2.0);
     (n as usize, (wide - 2.0 * SIDE + GAP) / n - GAP)
 }
@@ -120,6 +122,15 @@ impl Player {
                 self.close_all();
                 // As the own songs call them, or those would not be found.
                 self.tune_in(Seed::Artist(self.singer.name.clone()));
+            }
+            On::Follow => {
+                let on = !self.people.of(&name).is_some_and(|o| o.follows);
+                self.people.follow(&name, on);
+                if let Some(p) = &self.singer.found {
+                    // What is there now is no news.
+                    self.people.learn(&name, Some(p), suggest::now());
+                }
+                self.say(&if on { format!("You will hear when {name} has new music") } else { format!("{name} is no longer followed") });
             }
             On::Mix => {
                 self.close_all();
@@ -236,8 +247,10 @@ impl Player {
         let own = self.own_of(&s.name);
         let mut x = SIDE;
         let b = y + 14.0;
-        for (on, icon, label, main) in [(On::Radio, "tile-record", "Radio", true), (On::Mix, "shuffle", "Shuffle yours", false)] {
-            if on == On::Mix && own.len() < 2 {
+        let follows = self.people.of(name).is_some_and(|o| o.follows);
+        let follow = if follows { ("tick", "Following") } else { ("tile-bell", "Follow") };
+        for (on, icon, label, main) in [(On::Radio, "tile-record", "Radio", true), (On::Follow, follow.0, follow.1, false), (On::Mix, "shuffle", "Shuffle yours", false)] {
+            if on == On::Mix && own.len() < 2 || on == On::Follow && s.found.is_none() {
                 continue;
             }
             let spot = Spot::Do(Do::Singer(on));

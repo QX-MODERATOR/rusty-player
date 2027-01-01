@@ -22,7 +22,8 @@ const SLEEP: [(&str, u64); 11] = [
 ];
 /// The last seconds get quieter.
 const DROWSY: f32 = 20.0;
-const KEYS: [(&str, &str); 18] = [
+const KEYS: [(&str, &str); 20] = [
+    ("Home page", "Ctrl+H"),
     ("Find a song", "Ctrl+K"),
     ("Play or pause", "Space / K"),
     ("Previous / next", "P / N"),
@@ -34,6 +35,7 @@ const KEYS: [(&str, &str); 18] = [
     ("Lyrics sooner / later", "[ / ]"),
     ("Full screen", "F"),
     ("Quiet voice", "V"),
+    ("Mini player", "I"),
     ("Equalizer", "E"),
     ("Shuffle / repeat", "S / R"),
     ("Queue / search", "Q / Ctrl+F"),
@@ -56,6 +58,9 @@ pub(super) enum Which {
     BarSize,
     BarLook,
     BarPlace,
+    /// In which language the lyrics are explained, and how much room songs may take.
+    Tongue,
+    Space,
     /// Whose Chrome.
     Person,
 }
@@ -94,6 +99,8 @@ pub(super) enum Do {
     NoPast,
     /// Something on the page of an artist.
     Singer(singer::On),
+    /// And on the first page.
+    Home(home::On),
     /// An artist, an album or a playlist, and a song to be here without playing it.
     Star(usize),
     Whole(usize),
@@ -328,6 +335,7 @@ pub(super) enum What {
     Tune,
     /// The page of an artist.
     Singer,
+    Home,
     Pick {
         which: Which,
         by: Rect,
@@ -367,7 +375,7 @@ impl Card {
         self.scroll = 0.0;
     }
     fn is_singer(&self) -> bool {
-        matches!(self.what, What::Singer)
+        matches!(self.what, What::Singer | What::Home)
     }
     /// It has a head that stays when the rest is turned.
     fn has_top(&self) -> bool {
@@ -644,10 +652,14 @@ impl Player {
         let covers = if c.is_chrome() { self.chrome_covers(scroll, c.area.h) } else { HashMap::new() };
         let past = if matches!(c.what, What::Year) { self.year_covers() } else { vec![] };
         let own = if matches!(c.what, What::Tune) { self.tune_covers() } else { HashMap::new() };
-        let sung = if c.is_singer() { self.singer_covers() } else { vec![] };
+        let sung = match c.what {
+            What::Singer => self.singer_covers(),
+            What::Home => self.home_covers(),
+            _ => vec![],
+        };
         let (scale, p, a, mut spots) = (self.scale(), self.palette, c.area, vec![]);
         let round = match c.what {
-            What::Settings | What::Buttons | What::Keys | What::Tones | What::Teach | What::Finder | What::Chrome | What::Tune | What::Singer => 24.0,
+            What::Settings | What::Buttons | What::Keys | What::Tones | What::Teach | What::Finder | What::Chrome | What::Tune | What::Singer | What::Home => 24.0,
             What::Song { .. } | What::Queue { .. } | What::Outs { .. } | What::Shelves { .. } | What::Into { .. } | What::Words { .. } => 14.0,
             _ => 16.0,
         };
@@ -690,6 +702,7 @@ impl Player {
                 What::Chrome => me.draw_chrome(g, a, y, &covers, &mut spots),
                 What::Tune => me.draw_tunes(g, a, y, &own, &mut spots),
                 What::Singer => me.draw_singer(g, a, y, &sung, &mut spots),
+                What::Home => me.draw_home(g, a, y, &sung, &mut spots),
                 What::Pick { which, .. } => me.draw_pick(g, a, y, *which, &mut spots),
             }
         });
@@ -752,6 +765,10 @@ impl Player {
                 let (wide, high) = self.singer_room();
                 middle(wide, high)
             }
+            What::Home => {
+                let (wide, high) = self.home_room();
+                middle(wide, high)
+            }
             What::Tune => self.tunes_room(),
             What::News => {
                 let (text, notes) = self.news_high(340f32.min(w - 32.0));
@@ -794,8 +811,8 @@ impl Player {
         vec![
             Group {
                 title: "Playback",
-                cells: vec![switch("tile-blend", 0xff375f, "Blend songs", "blend", on("blend", true)), switch("tile-loud", 0xff9500, "Same loudness", "level", on("level", true)), equal, sleep],
-                note: "Recitations are never blended. Same loudness works for files, not for songs from YouTube.",
+                cells: vec![Some(switch("tile-blend", 0xff375f, "Blend songs", "blend", on("blend", true))), on("blend", true).then(|| switch("motion", 0x0a84ff, "Mix on the beat", "dj", on("dj", true))), Some(switch("tile-loud", 0xff9500, "Same loudness", "level", on("level", true))), Some(equal), Some(sleep)].into_iter().flatten().collect(),
+                note: "On the beat, the next song comes in with a bar of the one before, and is as fast as that at first. That works if both have a clear beat and are about equally fast; the others are blended as usual. Recitations are never blended. Same loudness works for files, not for songs from YouTube.",
             },
             Group {
                 title: "Morning",
@@ -819,8 +836,8 @@ impl Player {
             },
             Group {
                 title: "Lyrics",
-                cells: vec![value("tile-words", 0xff375f, "Moving words", Which::Sway), switch("tile-sun", 0xff9500, "Light behind the words", "wordLight", on("wordLight", true))],
-                note: "Words jump as high as the voice is loud, in the colours of the cover. Click a word to play the song from there.",
+                cells: vec![value("tile-words", 0xff375f, "Moving words", Which::Sway), value("tile-letters", 0x0a84ff, "Translation", Which::Tongue), switch("tile-sun", 0xff9500, "Light behind the words", "wordLight", on("wordLight", true))],
+                note: "Words jump as high as the voice is loud, in the colours of the cover. Click a word to play the song from there. For a translation under each line, the lyrics are sent to Google Translate, once for each song.",
             },
             Group {
                 title: "Desktop",
@@ -835,6 +852,11 @@ impl Player {
                     all
                 },
                 note: "A record on the wallpaper, behind your windows. Carry it anywhere by the ring around it, or by the arrows that appear beside its buttons; a double-click there sends it back into its corner. Put the needle on to play and take it off to pause, turn the record to another part of the song, double-click to keep a moment, and scroll to flick through what you played last. Over windows it keeps clear of their buttons to close, maximize and minimize; without controls every click goes through it.",
+            },
+            Group {
+                title: "Mini player",
+                cells: vec![switch("tile-screen", 0x34c759, "Show above all windows", "mini", on("mini", false))],
+                note: "A small strip with the cover, the line that is sung and the buttons. Carry it anywhere; click the cover for the large window. It hides while a film or a game fills the screen. The key I shows and hides it.",
             },
             Group {
                 title: "Search on the desktop",
@@ -864,18 +886,28 @@ impl Player {
             },
             Group {
                 title: "Songs from the web",
-                cells: vec![switch("offline", 0x5ac8fa, "Download played songs", "offline", on("offline", false))],
-                note: "Downloaded songs play without the internet and begin at once. They need about 1 MB a minute, stay in Rusty Music, and are for your own ears only. The arrow beside a song in the queue downloads just that one; a tick says that it is here. A right click removes it again.",
+                cells: vec![
+                    switch("offline", 0x5ac8fa, "Download played songs", "offline", on("offline", false)),
+                    switch("heart", 0xff2d55, "Download favourites", "keeps", on("keeps", false)),
+                    value("tile-layers", 0x8e8e93, "Room for them", Which::Space),
+                    Cell { tile: "chart", color: 0x34c759, label: "Used".into(), kind: Kind::Says(format!("{:.0} MB", self.keeper.size() as f64 / 1e6)), act: None },
+                ],
+                note: "Downloaded songs play without the internet and begin at once. They need about 1 MB a minute, stay in Rusty Music, and are for your own ears only. The arrow beside a song in the queue downloads just that one; a tick says that it is here. A right click removes it again. When the room is full, those you have not heard for the longest time go first; favourites stay.",
             },
             Group {
                 title: "For you",
-                cells: vec![switch("tile-star", 0xff2d92, "Suggest songs", "suggest", on("suggest", true)), switch("chart", 0x5e5ce6, "Remember listening time", "diary", on("diary", true)), go("tile-star", 0xff9500, "Your year in music", Do::Years)],
-                note: "Counts on this PC what you play, for this and for the lists “Most played” and “Not heard for a month”. Point at the record on the desktop, and three songs that could come next appear around it. If the queue has too few, the name of the song that plays is sent to YouTube Music for more. Listening time is kept for each day on this PC only, for a look back at your year. Switching either off forgets it.",
+                cells: vec![switch("tile-grid", 0x5856d6, "Start with the home page", "home", on("home", true)), switch("tile-star", 0xff2d92, "Suggest songs", "suggest", on("suggest", true)), switch("chart", 0x5e5ce6, "Remember listening time", "diary", on("diary", true)), go("tile-star", 0xff9500, "Your year in music", Do::Years)],
+                note: "The home page opens with a click on the name of the player too. It asks YouTube Music about the artists you hear most, and once a day about those you follow. Mixes ask it for songs that suit a mood, and for some that go with yours. Suggestions count on this PC what you play, for this and for the lists “Most played” and “Not heard for a month”. Point at the record on the desktop, and three songs that could come next appear around it. If the queue has too few, the name of the song that plays is sent to YouTube Music for more. Listening time is kept for each day on this PC only, for a look back at your year. Switching either off forgets it.",
             },
             Group {
                 title: "Together",
                 cells: vec![Cell { tile: "tile-mates", color: 0xff2d55, label: "Listen together".into(), kind: Kind::State(self.mates_state()), act: Some(Do::Mates) }],
                 note: "Hear the same as a friend somewhere else, at the same moment. Only the names of songs and where they are in them are sent, not the music, and only while you do this. They are encrypted: only who has your invitation can read them, not the public servers (EMQX and HiveMQ) that pass them on. For a file of yours, the same song is looked for at YouTube, so that your friend can hear it.",
+            },
+            Group {
+                title: "Friends",
+                cells: crate::discord::number(&self.dir).map(|_| switch("tile-mates", 0x5865f2, "Show the song in Discord", "discord", on("discord", false))).into_iter().collect(),
+                note: "While a song plays, your friends see its name, its artist and its cover beside your name there. Discord has to be open on this PC.",
             },
             Group {
                 title: "Phone",
@@ -935,6 +967,9 @@ impl Player {
                 note: "",
             },
         ]
+        .into_iter()
+        .filter(|g: &Group| !g.cells.is_empty())
+        .collect()
     }
     fn buttons(&self) -> Vec<Group> {
         let cells = self.order().into_iter().enumerate().map(|(n, i)| Cell { tile: "", color: 0, label: TOOLS[i].1.into(), kind: Kind::Place(n), act: Some(Do::Show(i)) }).collect();
@@ -953,6 +988,8 @@ impl Player {
             Which::BarSize => (own(&["Small", "Regular", "Wide"]), self.bar_choice("barSize", 1)),
             Which::BarLook => (own(&["Frosted", "Clear", "Tinted"]), self.bar_choice("barLook", 0)),
             Which::BarPlace => (own(&["Top", "Middle", "Bottom"]), self.bar_choice("barPlace", 0)),
+            Which::Tongue => (own(&crate::tongue::ALL.map(|t| t.0)), self.tongue()),
+            Which::Space => (own(&home::ROOMS.map(|r| r.0)), (self.prefs.number("space", 0.0) as usize).min(home::ROOMS.len() - 1)),
             Which::Person => (self.library.people.iter().map(|p| p.1.clone()).collect(), self.library.people.iter().position(|p| p.0 == self.library.who).unwrap_or(0)),
         }
     }
@@ -1441,7 +1478,7 @@ impl Player {
         match what {
             Do::Done => self.close(),
             Do::Toggle(name) => {
-                let on = !self.prefs.on(name, !matches!(name, "calm" | "deskOver" | "offline" | "phone" | "call"));
+                let on = !self.prefs.on(name, !matches!(name, "calm" | "deskOver" | "offline" | "phone" | "call" | "mini" | "keeps" | "discord"));
                 self.prefs.set(name, on);
                 match name {
                     "calm" => self.set_calm(on),
@@ -1472,6 +1509,9 @@ impl Player {
                             self.open(What::Phone);
                         }
                     }
+                    "mini" => self.mini_changed(),
+                    "keeps" => self.keep_favourites(),
+                    "discord" => self.discord_changed(),
                     "call" => self.calls_changed(),
                     "learns" => self.calls_learn(),
                     "named" => self.calls_names(),
@@ -1502,6 +1542,15 @@ impl Player {
                     Which::BarPlace => {
                         self.prefs.set("barPlace", i);
                         self.quest_home();
+                    }
+                    Which::Tongue => {
+                        self.prefs.set("tongue", i);
+                        self.find_meaning();
+                    }
+                    Which::Space => {
+                        self.prefs.set("space", i);
+                        self.make_room();
+                        self.keep_favourites();
                     }
                     Which::Person => {
                         if let Some(who) = self.library.people.get(i).map(|p| p.0.clone()) {
@@ -1667,6 +1716,7 @@ impl Player {
             Do::NoPast => self.forget_words(),
             Do::Star(i) => self.play_star(i),
             Do::Singer(on) => self.with_singer(on),
+            Do::Home(on) => self.with_home(on),
             Do::Whole(i) => self.get_whole(i),
             Do::Take(i) => self.fetch_found(i),
             Do::DeskHome => self.desk_home(),
