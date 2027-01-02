@@ -1,6 +1,7 @@
-//! The sound of songs at YouTube, without a page. `yt-dlp` knows where it is; it is fetched once, looked at
-//! for a new version every few days, and lies in the folder `tools`. When YouTube asks for a riddle to be
-//! solved, `QuickJS` is fetched to solve it. The sound itself is read piece by piece while it plays.
+//! RustyPipe looks up YouTube audio. Only if it cannot supply a playable stream do we
+//! fetch or run yt-dlp, with QuickJS as a last resort. Both feed the same range reader.
+mod pipe;
+
 use crate::{online, sound};
 use serde_json::{json, Value};
 use std::{
@@ -107,10 +108,12 @@ struct Place {
 fn place(line: &str) -> Option<Place> {
     let mut p = line.trim().splitn(3, ' ');
     let (size, length, url) = (p.next()?, p.next()?, p.next()?);
-    let host = url.strip_prefix("https://")?.split('/').next()?;
-    host.ends_with(".googlevideo.com").then(|| Place { url: url.into(), size: size.parse().unwrap_or(0), length: length.parse().unwrap_or(0.0) })
+    media_url(url).then(|| Place { url: url.into(), size: size.parse().unwrap_or(0), length: length.parse().unwrap_or(0.0) })
 }
-/// It takes one or two seconds, or a little more on a slow line.
+fn media_url(url: &str) -> bool {
+    let Some((host, _)) = url.strip_prefix("https://").and_then(|s| s.split_once('/')) else { return false };
+    host.ends_with(".googlevideo.com") && host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+}
 const PATIENCE: Duration = Duration::from_secs(30);
 /// Only kinds that `sound` can read, the best first: Opus keeps the high notes that the other one leaves out.
 const KINDS: &str = "774/141/251/bestaudio[acodec=opus]/140/bestaudio[ext=m4a]";
@@ -128,56 +131,6 @@ fn start(tool: &Path, solver: Option<&Path>) -> io::Result<Child> {
     c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(CREATE_NO_WINDOW.0 | BELOW_NORMAL_PRIORITY_CLASS.0).spawn()
 }
 
-/// It takes longer to start than to ask, so one is started before it is needed, and waits until it hears which video
-/// is meant. Without a word it ends by itself, also when the player is gone.
-struct Spare {
-    one: Option<Child>,
-    /// Until then there shall be one.
-    until: Option<Instant>,
-    runs: bool,
-}
-static SPARE: (Mutex<Spare>, Condvar) = (Mutex::new(Spare { one: None, until: None, runs: false }), Condvar::new());
-fn spare() -> std::sync::MutexGuard<'static, Spare> {
-    SPARE.0.lock().unwrap_or_else(|e| e.into_inner())
-}
-/// Somebody may want a song in a moment, or in so many seconds.
-pub fn warm(dir: &Path, seconds: u64) {
-    // It is only fetched for a song that is really played.
-    if !dir.join("tools").join(FINDER.file).exists() {
-        return;
-    }
-    let mut s = spare();
-    s.until = s.until.max(Some(Instant::now() + Duration::from_secs(seconds)));
-    if std::mem::replace(&mut s.runs, true) {
-        return;
-    }
-    let dir = dir.to_owned();
-    thread::spawn(move || {
-        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        loop {
-            // Nobody should wait for that with the lock.
-            let new = if spare().one.is_none() { FINDER.path(&dir, false).and_then(|t| Ok(start(&t, None)?)).inspect_err(|e| eprintln!("None waits {e}")).ok() } else { None };
-            let mut s = spare();
-            let failed = new.is_none() && s.one.is_none();
-            s.one = s.one.take().or(new);
-            loop {
-                let left = s.until.map_or(Duration::ZERO, |t| t.saturating_duration_since(Instant::now()));
-                if left.is_zero() || failed {
-                    (s.one, s.until, s.runs) = (None, None, false);
-                    return;
-                }
-                if s.one.is_none() {
-                    break;
-                }
-                s = SPARE.1.wait_timeout(s, left).unwrap_or_else(|e| e.into_inner()).0;
-            }
-        }
-    });
-}
-/// It may have ended for a reason of its own.
-fn alive(mut c: Child) -> Option<Child> {
-    matches!(c.try_wait(), Ok(None)).then_some(c)
-}
 /// YouTube takes those who ask too much for a machine, and then refuses everything for a while. To go on asking would
 /// only make that longer, so it is left alone, longer each time. Until when, and for how long that was.
 static REFUSED: Mutex<Option<(Instant, Duration)>> = Mutex::new(None);
@@ -209,9 +162,7 @@ fn ask(tool: &Path, solver: Option<&Path>, id: &str) -> Tried<Place> {
     if let Some(left) = refused() {
         return Err(refusal_text(left).into());
     }
-    let waits = if solver.is_none() { spare().one.take().and_then(alive) } else { None };
-    SPARE.1.notify_all();
-    let mut child = waits.map_or_else(|| start(tool, solver), Ok)?;
+    let mut child = start(tool, solver)?;
     let (tell, told) = channel();
     if let Some(mut to) = child.stdin.take() {
         writeln!(to, "https://www.youtube.com/watch?v={id}")?;
@@ -235,10 +186,7 @@ fn ask(tool: &Path, solver: Option<&Path>, id: &str) -> Tried<Place> {
     }
     thread::spawn(move || child.wait());
     match said {
-        Ok(p) => {
-            *refusal() = None;
-            Ok(p)
-        }
+        Ok(p) => Ok(p),
         Err(RecvTimeoutError::Timeout) => Err("YouTube does not answer".into()),
         Err(_) => {
             let why = why(&bad.join().unwrap_or_default());
@@ -296,37 +244,13 @@ fn remember(dir: &Path) {
         let since = |t: SystemTime| t.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         k.iter().map(|(id, (p, t))| json!({"id": id, "url": p.url, "size": p.size, "length": p.length, "at": since(*t)})).collect()
     });
+    let _ = fs::create_dir_all(dir.join("tools"));
     let _ = fs::write(list(dir), Value::from(all).to_string());
 }
 #[cfg(test)]
 pub fn forget() {
     known(|k| k.clear());
     planned().ready.clear();
-}
-/// Where the sound is. `solve`: ask with everything there is, because it was refused before.
-fn find(dir: &Path, id: &str, solve: bool) -> Tried<Place> {
-    static READ: Once = Once::new();
-    READ.call_once(|| known(|k| k.extend(remembered(&fs::read(list(dir)).unwrap_or_default()))));
-    if let Some(p) = known(|k| k.get(id).filter(|p| young(p)).map(|p| p.0.clone())) {
-        return Ok(p);
-    }
-    // Most songs come without a riddle, and much sooner.
-    let tool = FINDER.path(dir, false)?;
-    let easy = if solve { Err("".into()) } else { ask(&tool, None, id) };
-    let p = easy.or_else(|first: Box<dyn std::error::Error>| {
-        let said = first.to_string();
-        if said.contains("not available") || is_refusal(&said) {
-            return Err(first);
-        }
-        // Perhaps YouTube changed something, and the new version knows it.
-        ask(&FINDER.path(dir, true)?, Some(&SOLVER.path(dir, false)?), id)
-    })?;
-    known(|k| {
-        k.retain(|_, p| young(p));
-        k.insert(id.into(), (p.clone(), SystemTime::now()))
-    });
-    remember(dir);
-    Ok(p)
 }
 /// The number of the video with a song that is only known by name.
 pub fn same(name: &str) -> Tried<String> {
@@ -393,7 +317,7 @@ fn prepare(dir: &Path, song: &Path) -> Tried<()> {
         }
         p.busy = Some(id.clone());
     }
-    let done = good(dir, &id);
+    let done = good(dir, &id, None);
     let mut p = planned();
     p.busy = None;
     PLAN.1.notify_all();
@@ -419,63 +343,97 @@ fn part(url: &str, from: u64, many: u64) -> Tried<(Vec<u8>, Option<u64>)> {
         online::part(url, from, many)
     })
 }
-/// An address that works, how large the file is, and its first piece. YouTube has some that only give the first
-/// minute, about one in six, so the end is asked for as well; a new one is most likely good.
-fn good(dir: &Path, id: &str) -> Tried<Start> {
-    let once = |solve: bool| -> Tried<_> {
-        let p = find(dir, id, solve)?;
-        let whole = || -> Tried<_> {
-            let end = |size: u64| part(&p.url, size - 1000, 1000);
-            // Both at once.
-            let (first, whole) = thread::scope(|s| {
-                let last = (p.size > PIECE).then(|| {
-                    s.spawn(|| {
-                        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-                        end(p.size).is_ok()
-                    })
-                });
-                (part(&p.url, 0, PIECE), last.is_some_and(|l| l.join().unwrap_or(false)))
-            });
-            let (first, all) = first?;
-            let size = all.unwrap_or(p.size);
-            if size == 0 {
-                return Err("YouTube did not say how long it is".into());
-            }
-            if size > PIECE && !(whole && size == p.size) {
-                end(size)?;
-            }
-            Ok((size, first))
-        };
-        match whole() {
-            Ok((size, first)) => Ok((p, size, first)),
-            Err(e) => {
-                known(|k| k.remove(id));
-                Err(e)
-            }
+/// Some addresses only serve the first minute. Check both ends before caching a new one.
+fn probe(mut p: Place, expected: Option<u64>) -> Tried<Start> {
+    let end = |size: u64| -> Tried<()> {
+        let (bytes, _) = part(&p.url, size - 1000, 1000)?;
+        if bytes.len() != 1000 {
+            return Err("YouTube did not send the end of the song".into());
         }
+        Ok(())
     };
-    let mut last = None;
-    for solve in [false, false, false, true] {
+    let (first, whole) = thread::scope(|s| {
+        let last = (p.size > PIECE).then(|| {
+            s.spawn(|| {
+                let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                end(p.size).is_ok()
+            })
+        });
+        (part(&p.url, 0, PIECE), last.is_some_and(|l| l.join().unwrap_or(false)))
+    });
+    let (first, all) = first?;
+    let size = all.unwrap_or(p.size);
+    if size == 0 || first.len() as u64 != size.min(PIECE) {
+        return Err("YouTube did not send the first piece of the song".into());
+    }
+    if expected.is_some_and(|old| old != size) {
+        return Err("it is another file now".into());
+    }
+    if size > PIECE && !(whole && size == p.size) {
+        end(size)?;
+    }
+    p.size = size;
+    Ok((p, size, first))
+}
+
+/// A lookup only counts as a success when the returned file can actually be read.
+fn resolve(primary: impl FnOnce() -> Tried<Place>, fallback: impl Fn(bool) -> Tried<Place>, check: impl Fn(Place) -> Tried<Start>) -> Tried<Start> {
+    match primary().and_then(&check) {
+        Err(e) if !is_refusal(&e.to_string()) => {}
+        done => return done,
+    }
+    match fallback(false).and_then(&check) {
+        Err(e) if !is_refusal(&e.to_string()) && !e.to_string().contains("not available") => fallback(true).and_then(check),
+        done => done,
+    }
+}
+
+fn good(dir: &Path, id: &str, expected: Option<u64>) -> Tried<Start> {
+    if !online::connected() {
+        return Err("No internet connection".into());
+    }
+    static READ: Once = Once::new();
+    READ.call_once(|| known(|k| k.extend(remembered(&fs::read(list(dir)).unwrap_or_default()))));
+    if let Some(p) = known(|k| k.get(id).filter(|p| young(p)).map(|p| p.0.clone())) {
+        if let Ok(start) = probe(p, expected) {
+            return Ok(start);
+        }
+        known(|k| k.remove(id));
+    }
+    if let Some(left) = refused() {
+        return Err(refusal_text(left).into());
+    }
+    let fallback = |solve| {
         if !online::connected() {
             return Err("No internet connection".into());
         }
-        match once(solve) {
-            Err(e) if !e.to_string().contains("not available") && !is_refusal(&e.to_string()) => last = Some(e),
-            done => return done,
+        if let Some(left) = refused() {
+            return Err(refusal_text(left).into());
         }
-    }
-    Err(last.unwrap_or_else(|| "YouTube does not answer".into()))
+        let tool = FINDER.path(dir, solve)?;
+        let solver = solve.then(|| SOLVER.path(dir, false)).transpose()?;
+        ask(&tool, solver.as_deref(), id)
+    };
+    let start = resolve(|| pipe::find(id), fallback, |p| probe(p, expected))?;
+    *refusal() = None;
+    known(|k| {
+        k.retain(|_, p| young(p));
+        k.insert(id.into(), (start.0.clone(), SystemTime::now()))
+    });
+    remember(dir);
+    Ok(start)
 }
+
 pub fn song(dir: PathBuf, id: String) -> sound::Open {
     Box::new(move || {
-        let (p, size, first) = ready(&id).map_or_else(|| good(&dir, &id), Ok)?;
+        let (p, size, first) = ready(&id).map_or_else(|| good(&dir, &id, None), Ok)?;
         let length = (p.length > 0.0).then_some(p.length);
         let named = id.clone();
         // An address may also become old while the song is paused.
         let anew = move || {
             known(|k| k.remove(&id));
             planned().ready.retain(|r| r.0 != id);
-            good(&dir, &id).ok().filter(|n| n.1 == size).map(|n| n.0.url)
+            good(&dir, &id, Some(size)).ok().map(|n| n.0.url)
         };
         let far = Far::new(p.url, size, first, anew);
         *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((named, Arc::downgrade(&far.pieces), size));
@@ -498,7 +456,7 @@ pub fn beside(id: &str) -> Option<sound::Open> {
 
 /// All of a song, to be kept. `still` is told how much is there, and says whether somebody wants it.
 pub fn whole(dir: &Path, id: &str, to: &mut fs::File, still: &dyn Fn(f32) -> bool) -> Tried<()> {
-    let (mut p, size, first) = ready(id).map_or_else(|| good(dir, id), Ok)?;
+    let (mut p, size, first) = ready(id).map_or_else(|| good(dir, id, None), Ok)?;
     to.write_all(&first)?;
     let (mut at, mut tries) = (first.len() as u64, 0);
     while at < size {
@@ -516,7 +474,7 @@ pub fn whole(dir: &Path, id: &str, to: &mut fs::File, still: &dyn Fn(f32) -> boo
                     return Err(other.err().unwrap_or_else(|| "nothing came".into()));
                 }
                 known(|k| k.remove(id));
-                p = good(dir, id).ok().filter(|n| n.1 == size).ok_or("it is another file now")?.0;
+                p = good(dir, id, Some(size))?.0;
             }
         }
     }
@@ -674,6 +632,65 @@ mod tests {
         assert_eq!(place("NA 264 https://rr1.googlevideo.com/v").unwrap().size, 0);
         assert!(place("1 2 https://example.com/x.googlevideo.com").is_none() && place("ERROR").is_none());
         assert!(place("1 2 http://rr1.googlevideo.com/v").is_none());
+        assert!(place("1 2 https://example.com?.googlevideo.com/v").is_none());
+        assert!(place("1 2 https://example.com\\rr1.googlevideo.com/v").is_none());
+    }
+    fn candidate(name: &str) -> Place {
+        Place { url: format!("https://{name}.googlevideo.com/audio"), size: 1, length: 1.0 }
+    }
+    #[test]
+    fn rustypipe_success_never_starts_the_fallback() {
+        let start = resolve(|| Ok(candidate("pipe")), |_| panic!("unexpected yt-dlp"), |p| Ok((p, 1, vec![1]))).unwrap();
+        assert_eq!(start.0, candidate("pipe"));
+    }
+    #[test]
+    fn missing_or_unreadable_streams_fall_back() {
+        for primary in [Err("timeout".into()), Ok(candidate("broken"))] {
+            let start = resolve(
+                || primary,
+                |solve| {
+                    assert!(!solve);
+                    Ok(candidate("fallback"))
+                },
+                |p| if p == candidate("broken") { Err("403".into()) } else { Ok((p, 1, vec![1])) },
+            )
+            .unwrap();
+            assert_eq!(start.0, candidate("fallback"));
+        }
+    }
+    #[test]
+    fn quickjs_is_the_last_resort() {
+        let attempts = std::cell::RefCell::new(Vec::new());
+        let start = resolve(
+            || Err("no audio".into()),
+            |solve| {
+                attempts.borrow_mut().push(solve);
+                if solve {
+                    Ok(candidate("solved"))
+                } else {
+                    Err("no URL".into())
+                }
+            },
+            |p| Ok((p, 1, vec![1])),
+        )
+        .unwrap();
+        assert_eq!(attempts.into_inner(), [false, true]);
+        assert_eq!(start.0, candidate("solved"));
+    }
+    #[test]
+    fn refusals_stop_both_engines() {
+        let err = resolve(|| Err(REFUSES.into()), |_| panic!("unexpected yt-dlp"), |_| unreachable!()).unwrap_err();
+        assert!(is_refusal(&err.to_string()));
+        let err = resolve(
+            || Err("no audio".into()),
+            |solve| {
+                assert!(!solve);
+                Err(REFUSES.into())
+            },
+            |_| unreachable!(),
+        )
+        .unwrap_err();
+        assert!(is_refusal(&err.to_string()));
     }
     #[test]
     fn addresses_are_remembered_for_some_hours() {
@@ -711,9 +728,6 @@ mod tests {
         };
         println!("cold {:?}", begin("9Bp8jTqyjJI"));
         known(|k| k.clear());
-        warm(&dir, 20);
-        thread::sleep(Duration::from_secs(3));
-        println!("one waited {:?}", begin("9Bp8jTqyjJI"));
         let next = ["f3JzHb6XGUc", "JGwWNGJdvx8"];
         plan(&dir, next.iter().map(|id| crate::web::path("youtube", id, "a - b")).collect());
         let t = Instant::now();

@@ -463,8 +463,6 @@ struct Player {
     expected: Option<u64>,
     /// The song that chance has chosen to come next.
     drawn: Option<PathBuf>,
-    /// A song the pointer rests on, and since when.
-    rests: Option<(PathBuf, Instant)>,
     keeper: Keeper,
     /// Those somebody pressed the button for, and wants to hear about.
     fetched: std::collections::HashSet<PathBuf>,
@@ -896,13 +894,6 @@ impl Player {
         // Only one: YouTube refuses those who ask for too much, and most of the others would never be heard.
         next.truncate(1);
         tube::plan(&self.dir, next);
-    }
-    /// The hand is on a song, so it may be the next.
-    fn rested(&mut self) {
-        if self.rests.take().is_some() {
-            // That asks nobody yet.
-            tube::warm(&self.dir, 20);
-        }
     }
     fn seek(&mut self, to: f64) {
         self.sound.seek(to);
@@ -2339,14 +2330,6 @@ impl Player {
                 self.touch(over);
             }
             self.over = over;
-            let song = match over {
-                Some(Spot::Row(i)) => self.files.get(i).map(|t| t.path.clone()),
-                Some(Spot::Idea(i)) => self.ideas.get(i).map(|t| t.0.clone()),
-                Some(Spot::Do(Do::Found(i))) => self.tunes.path(i),
-                Some(Spot::Do(Do::Own(i))) => self.files.get(i).map(|t| t.path.clone()),
-                _ => None,
-            };
-            self.rests = song.filter(|p| web::of(p).is_some()).map(|p| (p, Instant::now() + Duration::from_millis(350)));
             self.fresh |= !self.cards.is_empty();
             self.hide_tip();
         }
@@ -3198,7 +3181,6 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
         ready: false,
         expected: None,
         drawn: None,
-        rests: None,
         keeper: Keeper::new(&dir, proxy.clone()),
         fetched: Default::default(),
         power: power::now(),
@@ -3670,9 +3652,6 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                 p.run_people();
                 p.run_mini();
                 p.run_discord();
-                if p.rests.as_ref().is_some_and(|r| r.1 <= Instant::now()) {
-                    p.rested();
-                }
                 if p.tip_at.is_some_and(|t| t <= Instant::now()) {
                     p.show_tip();
                 }
@@ -3698,7 +3677,6 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                         p.playing.then_some(frame),
                         p.message,
                         p.tip_at,
-                        p.rests.as_ref().map(|r| r.1),
                         p.fetches_from(),
                         p.tunes.due,
                         p.tunes.hint,
