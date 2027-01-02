@@ -187,7 +187,7 @@ impl Player {
         ROOMS[(self.prefs.number("space", 0.0) as usize).min(ROOMS.len() - 1)].1 * 1_000_000
     }
     pub(super) fn keep_favourites(&mut self) {
-        if !self.prefs.on("keeps", false) || self.keeper.busy() || self.power.battery || !online::connected() {
+        if !self.prefs.on("keeps", false) || self.keeper.busy() || self.power.battery || tube::refused().is_some() || !online::connected() {
             return;
         }
         let room = self.room_for_songs();
@@ -201,7 +201,7 @@ impl Player {
     }
     /// One is here, or could not be had.
     pub(super) fn one_kept(&mut self, song: &Path, gone: bool) {
-        if gone {
+        if gone && tube::refused().is_none() {
             self.home.failed.insert(song.into());
         }
         self.make_room();

@@ -1484,7 +1484,9 @@ impl Player {
         let goal = self.playing as u8 as f32;
         g.circle(line.x + 4.0, line.cy(), 4.0, p.dim.mix(p.accent, self.glide(Go::On(Spot::Move), goal, goal, 65.0)));
         let web = web::of(&t.path).is_some();
-        let status = if self.dead {
+        let status = if self.dead && web && tube::refused().is_some() {
+            "YouTube refuses just now"
+        } else if self.dead {
             "Press play to try again"
         } else if !self.ready && web {
             "Fetching from YouTube"
@@ -2816,6 +2818,12 @@ impl Player {
                     self.say("No internet connection");
                     return;
                 }
+                // The next one would be refused as well.
+                if tube::is_refusal(&why) {
+                    self.play(false);
+                    self.say(&why);
+                    return;
+                }
                 // It was heard until now, so another address will do. To go on with the next would surprise.
                 if web && self.ready && !self.mended {
                     return self.mend();
@@ -2964,6 +2972,9 @@ fn opened(dir: &Path, path: &Path) -> sound::Open {
     let (dir, path) = (dir.to_owned(), path.to_owned());
     Box::new(move || {
         keep::video(&path).and_then(|id| tube::song(dir.clone(), id)()).or_else(|e| {
+            if tube::is_refusal(&e.to_string()) {
+                return Err(e);
+            }
             eprintln!("Looking for another video, {e}");
             let other = keep::another(&path).ok_or(e)?;
             tube::song(dir, other)()

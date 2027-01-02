@@ -178,7 +178,37 @@ pub fn warm(dir: &Path, seconds: u64) {
 fn alive(mut c: Child) -> Option<Child> {
     matches!(c.try_wait(), Ok(None)).then_some(c)
 }
+/// YouTube takes those who ask too much for a machine, and then refuses everything for a while. To go on asking would
+/// only make that longer, so it is left alone, longer each time. Until when, and for how long that was.
+static REFUSED: Mutex<Option<(Instant, Duration)>> = Mutex::new(None);
+const REFUSES: &str = "YouTube refuses this internet connection for now";
+fn refusal() -> std::sync::MutexGuard<'static, Option<(Instant, Duration)>> {
+    REFUSED.lock().unwrap_or_else(|e| e.into_inner())
+}
+/// For how long nobody is asked any more.
+pub fn refused() -> Option<Duration> {
+    refusal().map(|r| r.0.saturating_duration_since(Instant::now())).filter(|d| !d.is_zero())
+}
+fn note_refusal() {
+    let mut r = refusal();
+    // Several that were on their way count as one.
+    if r.is_none_or(|r| r.0 <= Instant::now()) {
+        let long = r.map_or(Duration::from_secs(120), |r| (r.1 * 2).min(Duration::from_secs(3600)));
+        *r = Some((Instant::now() + long, long));
+    }
+}
+/// What is said then.
+pub fn refusal_text(left: Duration) -> String {
+    format!("{REFUSES}. Please try again in {} min", left.as_secs().div_ceil(60).max(1))
+}
+/// Whether that is why a song did not come.
+pub fn is_refusal(why: &str) -> bool {
+    why.starts_with(REFUSES)
+}
 fn ask(tool: &Path, solver: Option<&Path>, id: &str) -> Tried<Place> {
+    if let Some(left) = refused() {
+        return Err(refusal_text(left).into());
+    }
     let waits = if solver.is_none() { spare().one.take().and_then(alive) } else { None };
     SPARE.1.notify_all();
     let mut child = waits.map_or_else(|| start(tool, solver), Ok)?;
@@ -205,9 +235,19 @@ fn ask(tool: &Path, solver: Option<&Path>, id: &str) -> Tried<Place> {
     }
     thread::spawn(move || child.wait());
     match said {
-        Ok(p) => Ok(p),
+        Ok(p) => {
+            *refusal() = None;
+            Ok(p)
+        }
         Err(RecvTimeoutError::Timeout) => Err("YouTube does not answer".into()),
-        Err(_) => Err(why(&bad.join().unwrap_or_default()).into()),
+        Err(_) => {
+            let why = why(&bad.join().unwrap_or_default());
+            if is_refusal(&why) {
+                note_refusal();
+                return Err(refusal_text(refused().unwrap_or_default()).into());
+            }
+            Err(why.into())
+        }
     }
 }
 /// What went wrong, in a few words.
@@ -216,7 +256,7 @@ fn why(said: &str) -> String {
     let l = line.to_lowercase();
     let has = |all: &[&str]| all.iter().any(|w| l.contains(w));
     if has(&["not a bot", "429"]) {
-        "YouTube does not answer this PC just now"
+        REFUSES
     } else if has(&["age", "sign in"]) {
         "YouTube asks for an account for this one"
     } else if has(&["country"]) {
@@ -274,7 +314,8 @@ fn find(dir: &Path, id: &str, solve: bool) -> Tried<Place> {
     let tool = FINDER.path(dir, false)?;
     let easy = if solve { Err("".into()) } else { ask(&tool, None, id) };
     let p = easy.or_else(|first: Box<dyn std::error::Error>| {
-        if first.to_string().contains("not available") {
+        let said = first.to_string();
+        if said.contains("not available") || is_refusal(&said) {
             return Err(first);
         }
         // Perhaps YouTube changed something, and the new version knows it.
@@ -424,7 +465,7 @@ fn good(dir: &Path, id: &str) -> Tried<Start> {
             return Err("No internet connection".into());
         }
         match once(solve) {
-            Err(e) if !e.to_string().contains("not available") => last = Some(e),
+            Err(e) if !e.to_string().contains("not available") && !is_refusal(&e.to_string()) => last = Some(e),
             done => return done,
         }
     }
@@ -659,7 +700,8 @@ mod tests {
     #[test]
     fn failures_are_said_in_words() {
         assert!(why("ERROR: [youtube] x: Video unavailable").contains("not available"));
-        assert!(why("ERROR: Sign in to confirm you’re not a bot").contains("just now"));
+        assert!(is_refusal(&why("ERROR: Sign in to confirm you’re not a bot")) && is_refusal(&refusal_text(Duration::from_secs(61))));
+        assert!(refusal_text(Duration::from_secs(61)).ends_with("2 min"));
         assert!(why("ERROR: Sign in to confirm your age").contains("account"));
     }
     /// `RUSTY_TOOLS` is a folder with `tools`. Each song is begun as usual, and another one after it was made ready.

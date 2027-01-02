@@ -1,6 +1,10 @@
-# Rusty Music 0.1.33 (beta)
+# Rusty Music 0.1.34 (beta)
 
-**A home page, mixes for every mood, and songs that meet on the beat.**
+**Says it when YouTube refuses, instead of fetching for ever.**
+
+- **No more endless "Fetching from YouTube":** now and then YouTube refuses every song for an internet connection for a while. The player went on asking, which looked as if it was stuck. Now it stops, says so, and leaves YouTube alone for some minutes, longer each time. Songs on this PC and downloaded ones play as always
+
+Since 0.1.32: **a home page, mixes for every mood, and songs that meet on the beat.**
 
 - **A home page:** go on where you left off, see what you played lately, your artists, and what they brought out. It opens when the player starts; a click on *Rusty Music* at the top or Ctrl+H brings it back. *Settings → Start with the home page* turns that off
 - **Mixes for a mood:** Calm, Energy, Focus and Night, out of YouTube Music and those of your own songs that are as calm or as lively as that. The *Daily* mix has what you play most, and songs that go with it. Each goes on without end
