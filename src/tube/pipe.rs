@@ -5,22 +5,36 @@ use rustypipe::{
     error::{Error, ExtractionError, UnavailabilityReason},
     model::{AudioCodec, AudioFormat, AudioStream, AudioTrackType},
 };
-use std::{sync::LazyLock, time::Duration};
+use std::{
+    sync::{Arc, LazyLock, Mutex},
+    time::Duration,
+};
 use tokio::runtime::{Builder, Runtime};
 
 const LOOKUP: Duration = Duration::from_secs(8);
 
-fn engine() -> Tried<(Runtime, RustyPipe)> {
-    let runtime = Builder::new_multi_thread().worker_threads(1).enable_all().build()?;
-    // Keep client state in memory. Never look for helpers or credentials in the working directory.
-    let client = runtime.block_on(async { RustyPipe::builder().no_storage().no_reporter().no_botguard().unauthenticated().build() })?;
-    Ok((runtime, client))
-}
-
 pub(super) fn find(id: &str) -> Tried<Place> {
-    static ENGINE: LazyLock<Result<(Runtime, RustyPipe), String>> = LazyLock::new(|| engine().map_err(|e| e.to_string()));
-    let (runtime, client) = ENGINE.as_ref().map_err(String::as_str)?;
-    let result = runtime.block_on(async { tokio::time::timeout(LOOKUP, client.query().player(id)).await })?;
+    static RUNTIME: LazyLock<std::io::Result<Runtime>> = LazyLock::new(|| Builder::new_multi_thread().worker_threads(1).enable_all().build());
+    static CLIENT: Mutex<Option<Arc<RustyPipe>>> = Mutex::new(None);
+    let runtime = RUNTIME.as_ref().map_err(ToString::to_string)?;
+    let shared = || CLIENT.lock().unwrap_or_else(|e| e.into_inner());
+    let client = {
+        let mut slot = shared();
+        if let Some(client) = slot.as_ref() {
+            client.clone()
+        } else {
+            let _enter = runtime.enter();
+            let client = Arc::new(RustyPipe::builder().no_storage().no_reporter().no_botguard().unauthenticated().build()?);
+            *slot = Some(client.clone());
+            client
+        }
+    };
+    let result = runtime.block_on(async { tokio::time::timeout(LOOKUP, client.query().player(id)).await });
+    if matches!(result, Err(_) | Ok(Err(Error::Http(_) | Error::HttpStatus(408 | 500..=599, _)))) {
+        // Don't evict a replacement already opened by a concurrent request.
+        shared().take_if(|active| Arc::ptr_eq(active, &client));
+    }
+    let result = result?;
     let player = match result {
         Err(
             Error::HttpStatus(429, _) | Error::Extraction(ExtractionError::Unavailable { reason: UnavailabilityReason::IpBan | UnavailabilityReason::Captcha | UnavailabilityReason::TryAgain, .. }),

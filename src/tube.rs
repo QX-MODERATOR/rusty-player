@@ -133,22 +133,38 @@ fn start(tool: &Path, solver: Option<&Path>) -> io::Result<Child> {
 
 /// YouTube takes those who ask too much for a machine, and then refuses everything for a while. To go on asking would
 /// only make that longer, so it is left alone, longer each time. Until when, and for how long that was.
-static REFUSED: Mutex<Option<(Instant, Duration)>> = Mutex::new(None);
+#[derive(Clone, Copy)]
+struct Cooldown {
+    until: Instant,
+    delay: Duration,
+    media: bool,
+}
+static REFUSED: Mutex<Option<Cooldown>> = Mutex::new(None);
 const REFUSES: &str = "YouTube refuses this internet connection for now";
-fn refusal() -> std::sync::MutexGuard<'static, Option<(Instant, Duration)>> {
+fn refusal() -> std::sync::MutexGuard<'static, Option<Cooldown>> {
     REFUSED.lock().unwrap_or_else(|e| e.into_inner())
 }
 /// For how long nobody is asked any more.
 pub fn refused() -> Option<Duration> {
-    refusal().map(|r| r.0.saturating_duration_since(Instant::now())).filter(|d| !d.is_zero())
+    refusal().and_then(|r| r.until.checked_duration_since(Instant::now()))
+}
+/// Spread retries over time, with no extra requests or delay on successful transfers.
+fn jitter(ms: u64) -> Duration {
+    use std::hash::{BuildHasher, RandomState};
+    Duration::from_millis(RandomState::new().hash_one(()) % (ms + 1))
+}
+fn cooldown(previous: Option<Cooldown>, now: Instant, media: bool, retry_after: Duration) -> Cooldown {
+    // Several requests already in flight count as one. A later Retry-After can extend the pause.
+    let requested = now.checked_add(retry_after).unwrap_or(now);
+    if let Some(old) = previous.filter(|r| r.until > now) {
+        return Cooldown { until: old.until.max(requested), media: old.media || media, ..old };
+    }
+    let delay = previous.map_or(Duration::from_secs(120), |r| (r.delay * 2).min(Duration::from_secs(3600)));
+    Cooldown { until: (now + delay + jitter(15_000)).max(requested), delay, media }
 }
 fn note_refusal() {
     let mut r = refusal();
-    // Several that were on their way count as one.
-    if r.is_none_or(|r| r.0 <= Instant::now()) {
-        let long = r.map_or(Duration::from_secs(120), |r| (r.1 * 2).min(Duration::from_secs(3600)));
-        *r = Some((Instant::now() + long, long));
-    }
+    *r = Some(cooldown(*r, Instant::now(), false, Duration::ZERO));
 }
 /// What is said then.
 pub fn refusal_text(left: Duration) -> String {
@@ -336,11 +352,28 @@ fn ready(id: &str) -> Option<Start> {
     }
     p.ready.iter().find(|r| r.0 == id && r.2.elapsed() < GOOD).map(|r| r.1.clone())
 }
-/// Twice, as the server refuses a piece now and then.
+/// A lookup refusal can leave a playing song intact. A media server's 429 stops range requests too.
+fn piece(url: &str, from: u64, many: u64) -> Tried<(Vec<u8>, Option<u64>)> {
+    if let Some(left) = refusal().filter(|r| r.media).and_then(|r| r.until.checked_duration_since(Instant::now())) {
+        return Err(refusal_text(left).into());
+    }
+    online::part(url, from, many).map_err(|e| {
+        let Some(limit) = e.downcast_ref::<online::RateLimited>() else { return e };
+        let mut r = refusal();
+        let now = Instant::now();
+        let pause = cooldown(*r, now, true, limit.0);
+        *r = Some(pause);
+        refusal_text(pause.until.duration_since(now)).into()
+    })
+}
+/// Retry a failed transfer once on a new connection, unless YouTube asked us to wait.
 fn part(url: &str, from: u64, many: u64) -> Tried<(Vec<u8>, Option<u64>)> {
-    online::part(url, from, many).or_else(|_| {
-        thread::sleep(Duration::from_millis(300));
-        online::part(url, from, many)
+    piece(url, from, many).or_else(|e| {
+        if is_refusal(&e.to_string()) {
+            return Err(e);
+        }
+        thread::sleep(Duration::from_millis(200) + jitter(200));
+        piece(url, from, many)
     })
 }
 /// Some addresses only serve the first minute. Check both ends before caching a new one.
@@ -415,7 +448,8 @@ fn good(dir: &Path, id: &str, expected: Option<u64>) -> Tried<Start> {
         ask(&tool, solver.as_deref(), id)
     };
     let start = resolve(|| pipe::find(id), fallback, |p| probe(p, expected))?;
-    *refusal() = None;
+    // A successful request that was already in flight must not cancel a newer refusal.
+    refusal().take_if(|r| r.until <= Instant::now());
     known(|k| {
         k.retain(|_, p| young(p));
         k.insert(id.into(), (start.0.clone(), SystemTime::now()))
@@ -468,6 +502,7 @@ pub fn whole(dir: &Path, id: &str, to: &mut fs::File, still: &dyn Fn(f32) -> boo
                 to.write_all(&b)?;
                 (at, tries) = (at + b.len() as u64, 0);
             }
+            Err(e) if is_refusal(&e.to_string()) => return Err(e),
             other => {
                 tries += 1;
                 if tries > 3 {
@@ -532,7 +567,7 @@ fn fill(mut url: String, size: u64, pieces: &(Mutex<Pieces>, Condvar), anew: imp
             p = pieces.1.wait(p).unwrap_or_else(|e| e.into_inner());
         };
         drop(p);
-        let came = online::part(&url, next * PIECE, PIECE.min(size - next * PIECE));
+        let came = piece(&url, next * PIECE, PIECE.min(size - next * PIECE));
         let mut p = pieces.0.lock().unwrap_or_else(|e| e.into_inner());
         match came {
             Ok((bytes, _)) => {
@@ -547,13 +582,13 @@ fn fill(mut url: String, size: u64, pieces: &(Mutex<Pieces>, Condvar), anew: imp
             }
             Err(e) => {
                 tries += 1;
-                if tries > 5 {
+                if tries > 5 || is_refusal(&e.to_string()) {
                     p.failed = Some(e.to_string());
                     pieces.1.notify_all();
                     return;
                 }
                 drop(p);
-                thread::sleep(Duration::from_millis(200 << tries));
+                thread::sleep(Duration::from_millis(150 << tries) + jitter(100 << tries));
                 if tries % 2 == 0 {
                     url = anew().unwrap_or(url);
                 }
@@ -691,6 +726,33 @@ mod tests {
         )
         .unwrap_err();
         assert!(is_refusal(&err.to_string()));
+    }
+    #[test]
+    fn simultaneous_refusals_only_increase_the_wait_once() {
+        let now = Instant::now();
+        let first = cooldown(None, now, false, Duration::ZERO);
+        assert!((120..=135).contains(&first.until.duration_since(now).as_secs()));
+        assert!(!first.media);
+        let same = cooldown(Some(first), now, true, Duration::ZERO);
+        assert!(same.media);
+        assert_eq!((same.until, same.delay), (first.until, first.delay));
+        let extended = cooldown(Some(same), now, true, Duration::from_secs(600));
+        assert_eq!(extended.until, now + Duration::from_secs(600));
+        let next = cooldown(Some(extended), extended.until, false, Duration::ZERO);
+        assert_eq!(next.delay, Duration::from_secs(240));
+        assert!(!next.media);
+    }
+
+    #[test]
+    fn backoff_is_bounded_but_respects_a_longer_server_pause() {
+        let mut pause = cooldown(None, Instant::now(), false, Duration::ZERO);
+        for _ in 0..10 {
+            pause = cooldown(Some(pause), pause.until, false, Duration::ZERO);
+        }
+        assert_eq!(pause.delay, Duration::from_secs(3600));
+        let requested = Duration::from_secs(7200);
+        let later = cooldown(Some(pause), pause.until, true, requested);
+        assert_eq!(later.until, pause.until + requested);
     }
     #[test]
     fn addresses_are_remembered_for_some_hours() {
