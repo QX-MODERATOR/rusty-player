@@ -13,7 +13,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::{
         mpsc::{channel, RecvTimeoutError},
-        Arc, Condvar, Mutex, Once,
+        Arc, Condvar, Mutex, Once, OnceLock,
     },
     thread,
     time::{Duration, Instant, SystemTime},
@@ -119,7 +119,7 @@ const PATIENCE: Duration = Duration::from_secs(30);
 const KINDS: &str = "774/141/251/bestaudio[acodec=opus]/140/bestaudio[ext=m4a]";
 fn start(tool: &Path, solver: Option<&Path>) -> io::Result<Child> {
     let mut c = Command::new(tool);
-    c.args(["--ignore-config", "--no-playlist", "--no-warnings", "--no-js-runtimes", "--socket-timeout", "15"]);
+    c.args(["--ignore-config", "--no-playlist", "--no-warnings", "--no-js-runtimes", "--socket-timeout", "15", "--extractor-retries", "0"]);
     if let Some(s) = solver {
         // The last one, a video, is often refused, so it is only taken if nothing helps.
         c.arg("--js-runtimes").arg(format!("quickjs:{}", s.display())).arg("-f").arg(format!("{KINDS}/best[ext=mp4][acodec^=mp4a]"));
@@ -214,14 +214,20 @@ fn ask(tool: &Path, solver: Option<&Path>, id: &str) -> Tried<Place> {
         }
     }
 }
+/// Check the error message, not the video ID, which can itself contain the digits 429.
+fn blocked(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    ["not a bot", "unusual traffic", "too many requests", "http error 429", "http 429", "rate limit exceeded"].iter().any(|s| lower.contains(s))
+}
 /// What went wrong, in a few words.
 fn why(said: &str) -> String {
+    if said.lines().any(|line| line.starts_with("ERROR") && blocked(line)) {
+        return REFUSES.into();
+    }
     let line = said.lines().rfind(|l| l.starts_with("ERROR")).unwrap_or("YouTube did not answer");
     let l = line.to_lowercase();
     let has = |all: &[&str]| all.iter().any(|w| l.contains(w));
-    if has(&["not a bot", "429"]) {
-        REFUSES
-    } else if has(&["age", "sign in"]) {
+    if has(&["age-restricted", "confirm your age", "sign in"]) {
         "YouTube asks for an account for this one"
     } else if has(&["country"]) {
         "This video is not available in this country"
@@ -266,7 +272,7 @@ fn remember(dir: &Path) {
 #[cfg(test)]
 pub fn forget() {
     known(|k| k.clear());
-    planned().ready.clear();
+    STARTS.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 /// The number of the video with a song that is only known by name.
 pub fn same(name: &str) -> Tried<String> {
@@ -275,6 +281,9 @@ pub fn same(name: &str) -> Tried<String> {
     if let Some(id) = all().get_or_insert_default().get(name) {
         return Ok(id.clone());
     }
+    if let Some(left) = refused() {
+        return Err(refusal_text(left).into());
+    }
     let id = online::whole(name)?.ok_or("YouTube does not have this song")?;
     all().get_or_insert_default().insert(name.into(), id.clone());
     Ok(id)
@@ -282,17 +291,64 @@ pub fn same(name: &str) -> Tried<String> {
 
 /// Its place, how large it is, and its first piece: with these it begins at once.
 type Start = (Place, u64, Vec<u8>);
-/// Songs that may come soon, the first one first, and those that are ready.
+/// Playback, preloading and offline saving share one lookup and one pair of range probes per video.
+type Lookup = OnceLock<Result<Start, String>>;
+struct Pending {
+    id: String,
+    begun: Instant,
+    lookup: Arc<Lookup>,
+}
+type Starts = Mutex<Vec<Pending>>;
+static STARTS: Starts = Mutex::new(vec![]);
+const READY: usize = 8;
+const REUSE: Duration = Duration::from_secs(90);
+
+fn shared_start(starts: &Starts, id: &str, fetch: impl FnOnce() -> Tried<Start>) -> Tried<Start> {
+    let lookup = {
+        let mut all = starts.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|p| p.lookup.get().is_none() || p.begun.elapsed() < REUSE);
+        if let Some(p) = all.iter().find(|p| p.id == id) {
+            p.lookup.clone()
+        } else {
+            if all.len() >= READY {
+                if let Some(i) = all.iter().position(|p| p.lookup.get().is_some()) {
+                    all.remove(i);
+                }
+            }
+            let lookup = Arc::new(OnceLock::new());
+            all.push(Pending { id: id.into(), begun: Instant::now(), lookup: lookup.clone() });
+            lookup
+        }
+    };
+    // Never hold the list lock over network I/O. A different song can start immediately.
+    match lookup.get_or_init(|| fetch().map_err(|e| e.to_string())) {
+        Ok(start) => Ok(start.clone()),
+        Err(e) => {
+            starts.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| !Arc::ptr_eq(&p.lookup, &lookup));
+            Err(e.clone().into())
+        }
+    }
+}
+fn begin(dir: &Path, id: &str) -> Tried<Start> {
+    if let Some(left) = media_pause() {
+        return Err(refusal_text(left).into());
+    }
+    shared_start(&STARTS, id, || good(dir, id, None))
+}
+fn renew(dir: &Path, id: &str, size: u64) -> Tried<Place> {
+    STARTS.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| p.id != id);
+    known(|k| k.remove(id));
+    Ok(good(dir, id, Some(size))?.0)
+}
+
+/// Songs that may come soon, the first one first.
 struct Plan {
     wanted: Vec<PathBuf>,
-    busy: Option<String>,
     runs: bool,
-    ready: Vec<(String, Start, Instant)>,
 }
-static PLAN: (Mutex<Plan>, Condvar) = (Mutex::new(Plan { wanted: vec![], busy: None, runs: false, ready: vec![] }), Condvar::new());
-const READY: usize = 8;
+static PLAN: Mutex<Plan> = Mutex::new(Plan { wanted: vec![], runs: false });
 fn planned() -> std::sync::MutexGuard<'static, Plan> {
-    PLAN.0.lock().unwrap_or_else(|e| e.into_inner())
+    PLAN.lock().unwrap_or_else(|e| e.into_inner())
 }
 /// Make these ready, one after the other, and forget what else was wanted.
 pub fn plan(dir: &Path, songs: Vec<PathBuf>) {
@@ -308,7 +364,6 @@ pub fn plan(dir: &Path, songs: Vec<PathBuf>) {
         loop {
             let song = {
                 let mut p = planned();
-                p.ready.retain(|r| r.2.elapsed() < GOOD);
                 if p.wanted.is_empty() {
                     p.runs = false;
                     return;
@@ -322,39 +377,18 @@ pub fn plan(dir: &Path, songs: Vec<PathBuf>) {
     });
 }
 fn prepare(dir: &Path, song: &Path) -> Tried<()> {
-    if crate::keep::file(dir, song).is_some() {
+    if refused().is_some() || crate::keep::file(dir, song).is_some() {
         return Ok(());
     }
     let id = crate::keep::video(song)?;
-    {
-        let mut p = planned();
-        if p.ready.iter().any(|r| r.0 == id) {
-            return Ok(());
-        }
-        p.busy = Some(id.clone());
-    }
-    let done = good(dir, &id, None);
-    let mut p = planned();
-    p.busy = None;
-    PLAN.1.notify_all();
-    let start = done?;
-    if p.ready.len() >= READY {
-        p.ready.remove(0);
-    }
-    p.ready.push((id, start, Instant::now()));
-    Ok(())
-}
-/// What was made ready. If that is just being done, it is waited for.
-fn ready(id: &str) -> Option<Start> {
-    let mut p = planned();
-    while p.busy.as_deref() == Some(id) {
-        p = PLAN.1.wait(p).unwrap_or_else(|e| e.into_inner());
-    }
-    p.ready.iter().find(|r| r.0 == id && r.2.elapsed() < GOOD).map(|r| r.1.clone())
+    begin(dir, &id).map(|_| ())
 }
 /// A lookup refusal can leave a playing song intact. A media server's 429 stops range requests too.
+fn media_pause() -> Option<Duration> {
+    refusal().filter(|r| r.media).and_then(|r| r.until.checked_duration_since(Instant::now()))
+}
 fn piece(url: &str, from: u64, many: u64) -> Tried<(Vec<u8>, Option<u64>)> {
-    if let Some(left) = refusal().filter(|r| r.media).and_then(|r| r.until.checked_duration_since(Instant::now())) {
+    if let Some(left) = media_pause() {
         return Err(refusal_text(left).into());
     }
     online::part(url, from, many).map_err(|e| {
@@ -460,15 +494,11 @@ fn good(dir: &Path, id: &str, expected: Option<u64>) -> Tried<Start> {
 
 pub fn song(dir: PathBuf, id: String) -> sound::Open {
     Box::new(move || {
-        let (p, size, first) = ready(&id).map_or_else(|| good(&dir, &id, None), Ok)?;
+        let (p, size, first) = begin(&dir, &id)?;
         let length = (p.length > 0.0).then_some(p.length);
         let named = id.clone();
         // An address may also become old while the song is paused.
-        let anew = move || {
-            known(|k| k.remove(&id));
-            planned().ready.retain(|r| r.0 != id);
-            good(&dir, &id, Some(size)).ok().map(|n| n.0.url)
-        };
+        let anew = move || renew(&dir, &id, size).ok().map(|p| p.url);
         let far = Far::new(p.url, size, first, anew);
         *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((named, Arc::downgrade(&far.pieces), size));
         Ok(sound::Source { media: Box::new(far), length })
@@ -490,7 +520,10 @@ pub fn beside(id: &str) -> Option<sound::Open> {
 
 /// All of a song, to be kept. `still` is told how much is there, and says whether somebody wants it.
 pub fn whole(dir: &Path, id: &str, to: &mut fs::File, still: &dyn Fn(f32) -> bool) -> Tried<()> {
-    let (mut p, size, first) = ready(id).map_or_else(|| good(dir, id, None), Ok)?;
+    if let Some(left) = refused() {
+        return Err(refusal_text(left).into());
+    }
+    let (mut p, size, first) = begin(dir, id)?;
     to.write_all(&first)?;
     let (mut at, mut tries) = (first.len() as u64, 0);
     while at < size {
@@ -508,8 +541,7 @@ pub fn whole(dir: &Path, id: &str, to: &mut fs::File, still: &dyn Fn(f32) -> boo
                 if tries > 3 {
                     return Err(other.err().unwrap_or_else(|| "nothing came".into()));
                 }
-                known(|k| k.remove(id));
-                p = good(dir, id, Some(size))?.0;
+                p = renew(dir, id, size)?;
             }
         }
     }
@@ -672,6 +704,39 @@ mod tests {
     }
     fn candidate(name: &str) -> Place {
         Place { url: format!("https://{name}.googlevideo.com/audio"), size: 1, length: 1.0 }
+    }
+    #[test]
+    fn playback_preload_and_save_share_a_lookup() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Barrier,
+        };
+        let starts = Starts::default();
+        let calls = AtomicUsize::new(0);
+        let start = Barrier::new(3);
+        thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(|| {
+                    start.wait();
+                    let data = shared_start(&starts, "song", || {
+                        calls.fetch_add(1, Ordering::Relaxed);
+                        Ok((candidate("pipe"), 1, vec![42]))
+                    })
+                    .unwrap();
+                    assert_eq!(data.2, [42]);
+                });
+            }
+        });
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        starts.lock().unwrap()[0].begun -= REUSE;
+        assert!(shared_start(&starts, "song", || Err("timed out".into())).is_err());
+        assert!(shared_start(&starts, "song", || Ok((candidate("fresh"), 1, vec![2]))).is_ok());
+    }
+    #[test]
+    fn a_challenge_in_an_earlier_error_stops_retries() {
+        assert!(is_refusal(&why("ERROR: HTTP Error 429: Too Many Requests\nERROR: no formats")));
+        assert!(is_refusal(&why("ERROR: Our systems detected unusual traffic")));
+        assert!(!is_refusal(&why("ERROR: [youtube] abc429defgh: Video unavailable")));
     }
     #[test]
     fn rustypipe_success_never_starts_the_fallback() {

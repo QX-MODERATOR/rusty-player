@@ -223,8 +223,12 @@ impl Player {
                 let open = match (web::of(&path), keep::file(&dir, &path)) {
                     (None, _) => sound::file(path.clone()),
                     (_, Some(f)) => sound::file(f),
-                    // Its first part, which is not much.
-                    _ => tube::song(dir.clone(), keep::video(&path)?),
+                    _ => {
+                        if let Some(left) = tube::refused() {
+                            return Err(tube::refusal_text(left).into());
+                        }
+                        tube::song(dir.clone(), keep::video(&path)?)
+                    }
                 };
                 sound::begin_of(open)
             });
@@ -235,7 +239,10 @@ impl Player {
         });
     }
     /// The song that follows when this one ends.
-    fn follows_now(&self) -> Option<PathBuf> {
+    pub(super) fn follows_now(&self) -> Option<PathBuf> {
+        if self.repeat == 2 || self.sleeps_after() {
+            return None;
+        }
         if let Some(p) = self.up_next.first() {
             return Some(p.clone());
         }
@@ -244,6 +251,9 @@ impl Player {
         }
         let all = self.around();
         let to = self.onwards(&all, 1);
+        if self.repeat == 0 && to >= all.len() as i64 {
+            return None;
+        }
         all.get(to.rem_euclid(all.len().max(1) as i64) as usize).and_then(|i| self.files.get(*i)).map(|t| t.path.clone())
     }
     /// How the next one is laid on this one, if both have a beat that allows it.

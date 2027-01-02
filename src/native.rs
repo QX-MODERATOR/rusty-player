@@ -874,26 +874,21 @@ impl Player {
         let dice = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() as usize / 100);
         left.get(dice % left.len().max(1)).copied()
     }
-    /// Where a song of the web is takes seconds to find out, so it is done for those that come next.
+    /// Pick the shuffle order for the queue and listening room without fetching the audio yet.
+    fn draw_next(&mut self) {
+        let Some(now) = self.now else { return };
+        if self.shuffled && self.drawn.as_ref().is_none_or(|p| self.files.get(now).is_some_and(|t| t.path == *p)) {
+            self.drawn = self.draw_lot(now).map(|i| self.files[i].path.clone());
+        }
+    }
+    /// Only the next song needs preparing. Don't skip over a local song to look for a web track.
     fn prepare(&mut self) {
         if let Some(next) = self.their_next() {
             return tube::plan(&self.dir, next.into_iter().take(1).collect());
         }
-        let (Some(now), all) = (self.now, self.around()) else { return };
-        let mut next = self.up_next.clone();
-        if self.shuffled {
-            if self.drawn.as_ref().is_none_or(|p| self.files.get(now).is_some_and(|t| t.path == *p)) {
-                self.drawn = self.draw_lot(now).map(|i| self.files[i].path.clone());
-            }
-            next.extend(self.drawn.clone());
-        } else {
-            let to = self.onwards(&all, 1).max(0) as usize;
-            next.extend((0..all.len().min(4).saturating_sub(1)).map(|i| self.files[all[(to + i) % all.len()]].path.clone()));
-        }
-        next.retain(|p| web::of(p).is_some());
-        // Only one: YouTube refuses those who ask for too much, and most of the others would never be heard.
-        next.truncate(1);
-        tube::plan(&self.dir, next);
+        self.draw_next();
+        let next = self.follows_now().filter(|p| web::of(p).is_some());
+        tube::plan(&self.dir, next.into_iter().collect());
     }
     fn seek(&mut self, to: f64) {
         self.sound.seek(to);
@@ -1598,6 +1593,9 @@ impl Player {
     }
     /// Who likes the song that is on.
     fn ask_counts(&mut self) {
+        if tube::refused().is_some() {
+            return;
+        }
         // The names of files go only out if their covers may be looked for, too.
         let may = |t: &&Track| self.prefs.on("counts", true) && (web::of(&t.path).is_some() || self.prefs.on("online", true));
         if let Some((path, name)) = self.track().filter(may).map(|t| (t.path.clone(), t.name())) {
@@ -2781,8 +2779,14 @@ impl Player {
                     self.facts.lasts(&path, length);
                 }
                 self.ask_counts();
-                self.prepare();
-                if self.prefs.on("offline", false) {
+                // Longer tracks already prepare the next song in their final 40 seconds.
+                // Don't request another video for each track the listener skips.
+                if length < 30.0 {
+                    self.prepare();
+                } else if self.their_next().is_none() {
+                    self.draw_next();
+                }
+                if self.prefs.on("offline", false) && tube::refused().is_none() {
                     if let Some(t) = self.track() {
                         self.keeper.keep(&t.path);
                     }

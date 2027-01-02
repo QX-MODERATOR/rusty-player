@@ -1,5 +1,5 @@
 //! A shared client and runtime for the blocking playback and download threads.
-use super::{media_url, note_refusal, refusal_text, refused, Place, Tried};
+use super::{blocked, media_url, note_refusal, refusal_text, refused, Place, Tried};
 use rustypipe::{
     client::RustyPipe,
     error::{Error, ExtractionError, UnavailabilityReason},
@@ -24,7 +24,7 @@ pub(super) fn find(id: &str) -> Tried<Place> {
             client.clone()
         } else {
             let _enter = runtime.enter();
-            let client = Arc::new(RustyPipe::builder().no_storage().no_reporter().no_botguard().unauthenticated().build()?);
+            let client = Arc::new(RustyPipe::builder().no_storage().no_reporter().no_botguard().unauthenticated().n_http_retries(1).build()?);
             *slot = Some(client.clone());
             client
         }
@@ -34,17 +34,25 @@ pub(super) fn find(id: &str) -> Tried<Place> {
         // Don't evict a replacement already opened by a concurrent request.
         shared().take_if(|active| Arc::ptr_eq(active, &client));
     }
-    let result = result?;
-    let player = match result {
-        Err(
-            Error::HttpStatus(429, _) | Error::Extraction(ExtractionError::Unavailable { reason: UnavailabilityReason::IpBan | UnavailabilityReason::Captcha | UnavailabilityReason::TryAgain, .. }),
-        ) => {
-            note_refusal();
-            return Err(refusal_text(refused().unwrap_or_default()).into());
+    let player = result?.map_err(|e| -> Box<dyn std::error::Error> {
+        if !refusal(&e) {
+            return e.into();
         }
-        other => other?,
-    };
+        note_refusal();
+        refusal_text(refused().unwrap_or_default()).into()
+    })?;
     select(&player.audio_streams, player.details.duration).ok_or_else(|| "RustyPipe found no playable audio".into())
+}
+
+fn refusal(error: &Error) -> bool {
+    match error {
+        Error::HttpStatus(429, _) => true,
+        Error::Extraction(ExtractionError::Unavailable { reason, msg }) => {
+            matches!(reason, UnavailabilityReason::IpBan | UnavailabilityReason::Captcha | UnavailabilityReason::TryAgain) || blocked(msg)
+        }
+        Error::HttpStatus(_, message) => blocked(message),
+        _ => false,
+    }
 }
 
 fn select(streams: &[AudioStream], duration: u32) -> Option<Place> {
@@ -82,6 +90,15 @@ mod tests {
         let id = std::env::var("RUSTY_TEST_VIDEO_ID").unwrap();
         let audio = find(&id).unwrap();
         assert!(media_url(&audio.url));
+    }
+
+    #[test]
+    fn challenges_are_distinct_from_restrictions_on_one_video() {
+        let unavailable = |reason, msg: &str| Error::Extraction(ExtractionError::Unavailable { reason, msg: msg.into() });
+        assert!(refusal(&Error::HttpStatus(429, "".into())));
+        assert!(refusal(&unavailable(UnavailabilityReason::Captcha, "")));
+        assert!(refusal(&unavailable(UnavailabilityReason::Unplayable, "Sign in to confirm you’re not a bot")));
+        assert!(!refusal(&unavailable(UnavailabilityReason::AgeRestricted, "Sign in to confirm your age")));
     }
 
     fn stream(itag: u32, format: &str, codec: &str) -> AudioStream {
