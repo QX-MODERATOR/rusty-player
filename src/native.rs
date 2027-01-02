@@ -463,8 +463,6 @@ struct Player {
     expected: Option<u64>,
     /// The song that chance has chosen to come next.
     drawn: Option<PathBuf>,
-    /// A song the pointer rests on, and since when.
-    rests: Option<(PathBuf, Instant)>,
     keeper: Keeper,
     /// Those somebody pressed the button for, and wants to hear about.
     fetched: std::collections::HashSet<PathBuf>,
@@ -876,33 +874,21 @@ impl Player {
         let dice = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() as usize / 100);
         left.get(dice % left.len().max(1)).copied()
     }
-    /// Where a song of the web is takes seconds to find out, so it is done for those that come next.
+    /// Pick the shuffle order for the queue and listening room without fetching the audio yet.
+    fn draw_next(&mut self) {
+        let Some(now) = self.now else { return };
+        if self.shuffled && self.drawn.as_ref().is_none_or(|p| self.files.get(now).is_some_and(|t| t.path == *p)) {
+            self.drawn = self.draw_lot(now).map(|i| self.files[i].path.clone());
+        }
+    }
+    /// Only the next song needs preparing. Don't skip over a local song to look for a web track.
     fn prepare(&mut self) {
         if let Some(next) = self.their_next() {
             return tube::plan(&self.dir, next.into_iter().take(1).collect());
         }
-        let (Some(now), all) = (self.now, self.around()) else { return };
-        let mut next = self.up_next.clone();
-        if self.shuffled {
-            if self.drawn.as_ref().is_none_or(|p| self.files.get(now).is_some_and(|t| t.path == *p)) {
-                self.drawn = self.draw_lot(now).map(|i| self.files[i].path.clone());
-            }
-            next.extend(self.drawn.clone());
-        } else {
-            let to = self.onwards(&all, 1).max(0) as usize;
-            next.extend((0..all.len().min(4).saturating_sub(1)).map(|i| self.files[all[(to + i) % all.len()]].path.clone()));
-        }
-        next.retain(|p| web::of(p).is_some());
-        // Only one: YouTube refuses those who ask for too much, and most of the others would never be heard.
-        next.truncate(1);
-        tube::plan(&self.dir, next);
-    }
-    /// The hand is on a song, so it may be the next.
-    fn rested(&mut self) {
-        if self.rests.take().is_some() {
-            // That asks nobody yet.
-            tube::warm(&self.dir, 20);
-        }
+        self.draw_next();
+        let next = self.follows_now().filter(|p| web::of(p).is_some());
+        tube::plan(&self.dir, next.into_iter().collect());
     }
     fn seek(&mut self, to: f64) {
         self.sound.seek(to);
@@ -1607,6 +1593,9 @@ impl Player {
     }
     /// Who likes the song that is on.
     fn ask_counts(&mut self) {
+        if tube::refused().is_some() {
+            return;
+        }
         // The names of files go only out if their covers may be looked for, too.
         let may = |t: &&Track| self.prefs.on("counts", true) && (web::of(&t.path).is_some() || self.prefs.on("online", true));
         if let Some((path, name)) = self.track().filter(may).map(|t| (t.path.clone(), t.name())) {
@@ -2339,14 +2328,6 @@ impl Player {
                 self.touch(over);
             }
             self.over = over;
-            let song = match over {
-                Some(Spot::Row(i)) => self.files.get(i).map(|t| t.path.clone()),
-                Some(Spot::Idea(i)) => self.ideas.get(i).map(|t| t.0.clone()),
-                Some(Spot::Do(Do::Found(i))) => self.tunes.path(i),
-                Some(Spot::Do(Do::Own(i))) => self.files.get(i).map(|t| t.path.clone()),
-                _ => None,
-            };
-            self.rests = song.filter(|p| web::of(p).is_some()).map(|p| (p, Instant::now() + Duration::from_millis(350)));
             self.fresh |= !self.cards.is_empty();
             self.hide_tip();
         }
@@ -2798,8 +2779,14 @@ impl Player {
                     self.facts.lasts(&path, length);
                 }
                 self.ask_counts();
-                self.prepare();
-                if self.prefs.on("offline", false) {
+                // Longer tracks already prepare the next song in their final 40 seconds.
+                // Don't request another video for each track the listener skips.
+                if length < 30.0 {
+                    self.prepare();
+                } else if self.their_next().is_none() {
+                    self.draw_next();
+                }
+                if self.prefs.on("offline", false) && tube::refused().is_none() {
                     if let Some(t) = self.track() {
                         self.keeper.keep(&t.path);
                     }
@@ -3198,7 +3185,6 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
         ready: false,
         expected: None,
         drawn: None,
-        rests: None,
         keeper: Keeper::new(&dir, proxy.clone()),
         fetched: Default::default(),
         power: power::now(),
@@ -3670,9 +3656,6 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                 p.run_people();
                 p.run_mini();
                 p.run_discord();
-                if p.rests.as_ref().is_some_and(|r| r.1 <= Instant::now()) {
-                    p.rested();
-                }
                 if p.tip_at.is_some_and(|t| t <= Instant::now()) {
                     p.show_tip();
                 }
@@ -3698,7 +3681,6 @@ pub fn run(dir: PathBuf, mut given: Vec<PathBuf>, name: pin::Name) -> Result<(),
                         p.playing.then_some(frame),
                         p.message,
                         p.tip_at,
-                        p.rests.as_ref().map(|r| r.1),
                         p.fetches_from(),
                         p.tunes.due,
                         p.tunes.hint,

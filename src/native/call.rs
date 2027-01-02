@@ -165,8 +165,6 @@ impl Player {
                 self.dirty = true;
             }
             Told::Name => {
-                // A song may be wanted.
-                tube::warm(&self.dir, 30);
                 self.sound.low(true);
                 self.answer("I'm listening…");
             }

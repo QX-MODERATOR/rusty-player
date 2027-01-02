@@ -83,7 +83,7 @@ There is no account and no telemetry. This program will not transfer any informa
 | [Spotify](https://www.spotify.com) | the number of a song or a list you paste, or found in your Chrome history | do not add songs from there |
 | [EMQX](https://www.emqx.com), [HiveMQ](https://www.hivemq.com) | while you listen together: your internet address, and encrypted notes that they cannot read | do not use it |
 | [AcoustID](https://acoustid.org) | only if you put a key for it into `%LOCALAPPDATA%\Rusty Player Native\acoustid.key` and allow it in your browser: a code made of the sound and the length of songs, never the sound itself | do not put a key there |
-| [GitHub](https://github.com) | whether there is a newer version, of the player and of yt-dlp | *Settings → Update automatically*; do not play songs from the web |
+| [GitHub](https://github.com) | player updates and, if YouTube playback needs them, downloads and updates for yt-dlp and QuickJS | *Settings → Update automatically*; do not play songs from the web |
 | [NuGet](https://www.nuget.org), GitHub | nothing about you; the engine and the larger model for the voice are fetched from there | do not switch on the voice |
 
 **Your Chrome history** is read only after you click *Allow*, and only while you have its window open. A copy of the history file is made in the folder below, only the YouTube and Spotify pages are read from it, and it is deleted right after. Nothing of it is kept or sent, except the songs you add or play, and the numbers of uncertain videos if you click *Let YouTube sort these*. *Stop reading* takes the permission back.
@@ -104,7 +104,7 @@ cargo run --release
 
 The program is then `target\release\rusty-music.exe`. `cargo test` and `cargo clippy --all-targets` check it.
 
-All of it is Rust: Windows puts the layers of the window together (`src/native`), the graphics card draws the record (`src/native/disc`), and the sound is decoded by [Symphonia](https://github.com/pdeljanov/Symphonia). Songs from YouTube are found with [yt-dlp](https://github.com/yt-dlp/yt-dlp), which the player fetches when it is needed first. The logo is rendered by the small path tracer in [`assets/logo`](assets/logo).
+All of it is Rust: Windows puts the layers of the window together (`src/native`), the graphics card draws the record (`src/native/disc`), and the sound is decoded by [Symphonia](https://github.com/pdeljanov/Symphonia). The built-in [RustyPipe](https://github.com/TeamPiped/rustypipe) client finds YouTube audio for playback, preloading and offline saves. If it cannot find a working stream, the player tries [yt-dlp](https://github.com/yt-dlp/yt-dlp) and downloads it on first use. If YouTube rate-limits requests, both engines wait. The logo is rendered by the small path tracer in [`assets/logo`](assets/logo).
 
 ## Code signing policy
 

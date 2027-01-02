@@ -283,26 +283,55 @@ const PATIENCE: Duration = Duration::from_secs(12);
 fn broken() -> Option<bool> {
     fs::metadata(std::env::var_os("RUSTY_BREAK")?).ok().map(|m| m.len() > 0)
 }
+#[derive(Debug)]
+pub struct RateLimited(pub Duration);
+impl std::fmt::Display for RateLimited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the server answered 429")
+    }
+}
+impl std::error::Error for RateLimited {}
+
+fn retry_after(headers: &windows::Web::Http::Headers::HttpResponseHeaderCollection) -> Result<Duration> {
+    let after = headers.RetryAfter()?;
+    // Windows reports both forms of Retry-After in 100 ns ticks. Prefer the server's clock.
+    let ticks = if let Ok(delta) = after.Delta() {
+        delta.Value()?.Duration
+    } else {
+        let until = after.Date()?.Value()?.UniversalTime;
+        let now = headers
+            .Date()
+            .and_then(|d| d.Value())
+            .map_or_else(|_| 116_444_736_000_000_000 + (std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos() / 100) as i64, |date| date.UniversalTime);
+        until.saturating_sub(now)
+    };
+    Ok(Duration::from_millis((ticks.max(0) as u64).div_ceil(10_000)))
+}
+
 /// So many bytes of a file from there on, and how many it has.
 pub fn part(url: &str, from: u64, many: u64) -> Tried<(Vec<u8>, Option<u64>)> {
     #[cfg(debug_assertions)]
     if broken().is_some() {
         return Err("it is broken".into());
     }
-    // The same connection for every piece.
-    thread_local!(static CLIENT: std::cell::OnceCell<HttpClient> = const { std::cell::OnceCell::new() });
-    let client = CLIENT.with(|c| match c.get() {
-        Some(c) => Ok(c.clone()),
-        None => client().inspect(|new| drop(c.set(new.clone()))),
-    })?;
+    // Reuse healthy connections. On any early return the next attempt gets a fresh client.
+    thread_local!(static CLIENT: std::cell::Cell<Option<HttpClient>> = const { std::cell::Cell::new(None) });
+    let client = CLIENT.take().map_or_else(client, Ok)?;
     let ask = HttpRequestMessage::Create(&HttpMethod::Get()?, &Uri::CreateUri(&HSTRING::from(url))?)?;
     ask.Headers()?.TryAppendWithoutValidation(h!("Range"), &HSTRING::from(format!("bytes={from}-{}", from + many - 1)))?;
     let answer = soon!(client.SendRequestAsync(&ask)?);
+    if answer.StatusCode()? == HttpStatusCode::TooManyRequests {
+        return Err(RateLimited(answer.Headers().and_then(|h| retry_after(&h)).unwrap_or_default()).into());
+    }
     if answer.StatusCode()? != HttpStatusCode::PartialContent {
         return Err(format!("the server answered {}", answer.StatusCode()?.0).into());
     }
     let whole = answer.Content()?.Headers()?.ContentRange()?.Length().and_then(|l| l.Value()).ok();
     let bytes = read(&soon!(answer.Content()?.ReadAsBufferAsync()?))?;
+    if bytes.is_empty() || whole.is_some_and(|size| bytes.len() as u64 != many.min(size.saturating_sub(from))) {
+        return Err("the server sent an incomplete piece".into());
+    }
+    CLIENT.set(Some(client));
     Ok((bytes, whole))
 }
 /// Whether there is an internet to ask.
@@ -519,6 +548,19 @@ pub fn extra(name: &str, title: &str, artist: &str) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn retry_after_accepts_seconds_and_server_dates() {
+        use super::*;
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        for value in ["180", "Wed, 21 Oct 2015 07:31:00 GMT"] {
+            let response = windows::Web::Http::HttpResponseMessage::new().unwrap();
+            let headers = response.Headers().unwrap();
+            headers.TryAppendWithoutValidation(h!("Date"), h!("Wed, 21 Oct 2015 07:28:00 GMT")).unwrap();
+            headers.TryAppendWithoutValidation(h!("Retry-After"), &HSTRING::from(value)).unwrap();
+            assert_eq!(retry_after(&headers).unwrap(), Duration::from_secs(180));
+        }
+    }
+
     #[test]
     fn a_page_says_how_many_like_it() {
         let page = r#""viewCount":"3295522871","x":{"externalVideoId":"other","likeCount":"5"},"externalVideoId":"YQHsXMglC9A","likeCount":"19420411"}"#;

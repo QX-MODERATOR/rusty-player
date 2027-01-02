@@ -81,12 +81,6 @@ impl Line {
     }
 }
 
-impl Tunes {
-    /// The song that was found there.
-    pub(super) fn path(&self, i: usize) -> Option<PathBuf> {
-        self.found.as_ref()?.songs.get(i).map(path_of)
-    }
-}
 impl Player {
     pub(super) fn open_tunes(&mut self) {
         if self.cards.last().is_some_and(|c| matches!(c.what(), What::Tune)) {
@@ -132,9 +126,6 @@ impl Player {
             t.art.clear();
         }
         t.words = words;
-        if t.asks {
-            tube::warm(&self.dir, 60);
-        }
         self.over = None;
         self.own_tunes();
         for c in self.cards.iter_mut() {
@@ -181,9 +172,6 @@ impl Player {
         t.art.clear();
         t.found = Some(all);
         self.fresh = true;
-        // Most often it is the first one that is wanted.
-        let best = self.tunes.path(0).filter(|_| self.tunes.own.is_empty());
-        self.rests = best.map(|p| (p, Instant::now() + Duration::from_millis(700)));
         if self.tunes.first {
             self.play_first();
         }
