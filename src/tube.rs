@@ -354,15 +354,10 @@ const READY: usize = 8;
 fn planned() -> std::sync::MutexGuard<'static, Plan> {
     PLAN.0.lock().unwrap_or_else(|e| e.into_inner())
 }
-/// Make these ready, one after the other, and forget what else was wanted. `first`: they only come before the others.
-pub fn plan(dir: &Path, songs: Vec<PathBuf>, first: bool) {
+/// Make these ready, one after the other, and forget what else was wanted.
+pub fn plan(dir: &Path, songs: Vec<PathBuf>) {
     let mut p = planned();
-    if first {
-        let rest = std::mem::replace(&mut p.wanted, songs);
-        p.wanted.extend(rest);
-    } else {
-        p.wanted = songs;
-    }
+    p.wanted = songs;
     if p.runs || p.wanted.is_empty() {
         return;
     }
@@ -720,7 +715,7 @@ mod tests {
         thread::sleep(Duration::from_secs(3));
         println!("one waited {:?}", begin("9Bp8jTqyjJI"));
         let next = ["f3JzHb6XGUc", "JGwWNGJdvx8"];
-        plan(&dir, next.iter().map(|id| crate::web::path("youtube", id, "a - b")).collect(), false);
+        plan(&dir, next.iter().map(|id| crate::web::path("youtube", id, "a - b")).collect());
         let t = Instant::now();
         while planned().runs && t.elapsed().as_secs() < 50 {
             thread::sleep(Duration::from_millis(100));

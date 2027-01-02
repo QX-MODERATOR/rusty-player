@@ -879,7 +879,7 @@ impl Player {
     /// Where a song of the web is takes seconds to find out, so it is done for those that come next.
     fn prepare(&mut self) {
         if let Some(next) = self.their_next() {
-            return tube::plan(&self.dir, next, false);
+            return tube::plan(&self.dir, next.into_iter().take(1).collect());
         }
         let (Some(now), all) = (self.now, self.around()) else { return };
         let mut next = self.up_next.clone();
@@ -893,13 +893,15 @@ impl Player {
             next.extend((0..all.len().min(4).saturating_sub(1)).map(|i| self.files[all[(to + i) % all.len()]].path.clone()));
         }
         next.retain(|p| web::of(p).is_some());
-        next.truncate(if self.power.battery { 1 } else { 3 });
-        tube::plan(&self.dir, next, false);
+        // Only one: YouTube refuses those who ask for too much, and most of the others would never be heard.
+        next.truncate(1);
+        tube::plan(&self.dir, next);
     }
     /// The hand is on a song, so it may be the next.
     fn rested(&mut self) {
-        if let Some((p, _)) = self.rests.take() {
-            tube::plan(&self.dir, vec![p], true);
+        if self.rests.take().is_some() {
+            // That asks nobody yet.
+            tube::warm(&self.dir, 20);
         }
     }
     fn seek(&mut self, to: f64) {

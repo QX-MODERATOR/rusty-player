@@ -45,6 +45,7 @@ pub struct Keeper {
     coming: Coming,
     ask: Sender<PathBuf>,
 }
+const PAUSE: std::time::Duration = std::time::Duration::from_secs(6);
 impl Keeper {
     pub fn new(dir: &Path, tell: EventLoopProxy<Action>) -> Keeper {
         let all = fs::read_dir(folder(dir)).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok());
@@ -84,6 +85,8 @@ impl Keeper {
                     Err(e) => Some(e.to_string()),
                 };
                 let _ = tell.send_event(Action::Kept(song, gone));
+                // A whole list at once is what YouTube refuses people for.
+                std::thread::sleep(PAUSE);
             }
         });
         Keeper { dir, here, size: Default::default(), coming, ask }

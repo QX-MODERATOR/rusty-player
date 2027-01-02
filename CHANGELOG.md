@@ -3,6 +3,7 @@
 **Says it when YouTube refuses, instead of fetching for ever.**
 
 - **No more endless "Fetching from YouTube":** now and then YouTube refuses every song for an internet connection for a while. The player went on asking, which looked as if it was stuck. Now it stops, says so, and leaves YouTube alone for some minutes, longer each time. Songs on this PC and downloaded ones play as always
+- **Asks YouTube for much less:** one song is made ready ahead instead of three, a song under the mouse is not fetched any more, and downloads of a list take a short break between songs
 
 Since 0.1.32: **a home page, mixes for every mood, and songs that meet on the beat.**
 
